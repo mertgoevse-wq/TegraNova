@@ -10,7 +10,8 @@ from tested behaviour.
 - **Evidence honesty**: TASK_LEDGER no longer claims LoRA, extension or video runtime code that
   does not exist, and cites only files in the tree (`scripts/check_claims.py` enforces this).
   GPU_OPERATOR_MATRIX downgrades every kernel without a committed test to `IMPLEMENTED`.
-  ROADMAP/PROJECT_STATE/README corrected (no background generation thread, no LoRA parser).
+  ROADMAP/PROJECT_STATE/README corrected (no background generation thread; the earlier no-LoRA
+  statement was replaced by the CPU LoRA entry below).
 - **Chat**: one shared system prompt for console and host UI; a context too small to fit the
   request now shows a clear notice instead of sending an impossible request; trimming returns an
   empty prompt for a non-positive budget or a budget below the template overhead.
@@ -72,7 +73,7 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
   GPU_OPERATOR_MATRIX, TASK_LEDGER, PROJECT_STATE, NEXT_ACTION, HANDOFF, TEST_REPORT, BENCHMARKS,
   SECURITY, THIRD_PARTY_NOTICES, CHANGELOG, upstream research, German install/troubleshooting/model
   guides.
-- **Tests**: 65 host tests / 669 checks covering JSON, SHA-256, fs, quant kernels, hub URL/parse/errors, chat
+- **Tests**: 69 host tests / 699 checks covering JSON, SHA-256, fs, quant kernels, hub URL/parse/errors, chat
   history trimming, download
   resume/hash/atomic/cancel, API routing/auth/shapes through the in-process handler **and a real
   socket**, UI state/input/settings.

@@ -19,7 +19,7 @@ AGENTS.md, PROJECT_STATE.md and NEXT_ACTION.md, then this file for the physical-
 # host
 cmake -S . -B build/host -G "Visual Studio 17 2022" -A x64
 cmake --build build/host --config Release
-./build/host/Release/tn_tests.exe            # expect 669 checks / 65 tests / 0 failures
+./build/host/Release/tn_tests.exe            # expect 699 checks / 69 tests / 0 failures
 
 # real inference (host)
 ./build/host/Release/tegranova.exe run \

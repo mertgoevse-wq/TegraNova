@@ -44,15 +44,10 @@ struct TensorFixture {
 struct AdapterFixture {
     std::string arch = "llama";
     float alpha = 4.0f;
+    bool write_alpha = true;
     bool adapter_type = true;
     std::vector<TensorFixture> tensors;
 };
-
-std::string align32(const std::string& b) {
-    std::string out = b;
-    while (out.size() % 32 != 0) out.push_back('\0');
-    return out;
-}
 
 // Minimal GGUF v3 writer for adapter fixtures; mirrors the documented layout.
 bool write_adapter(const std::string& path, const AdapterFixture& fx) {
@@ -60,7 +55,7 @@ bool write_adapter(const std::string& path, const AdapterFixture& fx) {
     put_u32(out, 0x46554747u);
     put_u32(out, 3);
     put_u64(out, fx.tensors.size());
-    const uint64_t kv_count = fx.adapter_type ? 4 : 3;
+    const uint64_t kv_count = 2 + (fx.write_alpha ? 1 : 0) + (fx.adapter_type ? 1 : 0);
     put_u64(out, kv_count);
     put_str(out, "general.architecture");
     put_u32(out, 8);  // string
@@ -68,9 +63,11 @@ bool write_adapter(const std::string& path, const AdapterFixture& fx) {
     put_str(out, "general.name");
     put_u32(out, 8);
     put_str(out, "fixture-lora");
-    put_str(out, "adapter.lora.alpha");
-    put_u32(out, 6);  // float32
-    put_f32(out, fx.alpha);
+    if (fx.write_alpha) {
+        put_str(out, "adapter.lora.alpha");
+        put_u32(out, 6);  // float32
+        put_f32(out, fx.alpha);
+    }
     if (fx.adapter_type) {
         put_str(out, "adapter.type");
         put_u32(out, 8);
@@ -84,11 +81,18 @@ bool write_adapter(const std::string& path, const AdapterFixture& fx) {
         for (uint64_t d : t.dims) put_u64(out, d);
         put_u32(out, t.type);
         put_u64(out, offset);
-        offset += t.data.size() * (t.type == 1 ? 2 : 4);
+        offset += t.data.size() * (t.type == 0 ? 4 : 2);
     }
     while (out.size() % 32 != 0) out.push_back('\0');
     for (const auto& t : fx.tensors) {
-        if (t.type == 1) {
+        if (t.type == 30) {
+            for (float v : t.data) {
+                uint32_t bits = 0;
+                std::memcpy(&bits, &v, 4);
+                const uint16_t h = static_cast<uint16_t>(bits >> 16);
+                out.append(reinterpret_cast<const char*>(&h), 2);
+            }
+        } else if (t.type == 1) {
             for (float v : t.data) {
                 const uint16_t h = fp32_to_fp16(v);
                 out.append(reinterpret_cast<const char*>(&h), 2);
@@ -119,11 +123,11 @@ TEST_CASE(lora_parses_adapter_and_applies_delta) {
     CHECK_EQ(loaded->pairs[0].base, std::string("blk.0.attn_q.weight"));
 
     TEST_REQUIRE_OK(lora::bind_shape(loaded->pairs[0], 3, 2));
-    CHECK_NEAR(loaded->scale(), 2.0, 1e-6);  // alpha 4 / rank 2
     lora::Pair pair = loaded->pairs[0];
+    CHECK_NEAR(loaded->scale_for(pair), 2.0, 1e-6);  // alpha 4 / rank 2
     CHECK_EQ(pair.rank, static_cast<uint32_t>(2));
     const float base[6] = {0, 0, 0, 0, 0, 0};
-    const std::vector<float> out = lora::apply(pair, base, 3, 2, loaded->scale());
+    const std::vector<float> out = lora::apply(pair, base, 3, 2, loaded->scale_for(pair));
     CHECK_NEAR(out[0], 2.0, 1e-5);
     CHECK_NEAR(out[1], 6.0, 1e-5);
     CHECK_NEAR(out[2], 4.0, 1e-5);
@@ -132,7 +136,7 @@ TEST_CASE(lora_parses_adapter_and_applies_delta) {
     CHECK_NEAR(out[5], 20.0, 1e-5);
 
     const float base2[6] = {1, 1, 1, 1, 1, 1};
-    const std::vector<float> out2 = lora::apply(pair, base2, 3, 2, loaded->scale());
+    const std::vector<float> out2 = lora::apply(pair, base2, 3, 2, loaded->scale_for(pair));
     CHECK_NEAR(out2[0], 3.0, 1e-5);
     CHECK_NEAR(out2[5], 21.0, 1e-5);
     fs::remove_file(path);
@@ -156,6 +160,71 @@ TEST_CASE(lora_accepts_transposed_tensor_layouts) {
     CHECK_NEAR(out[1], 6.0, 1e-5);
     CHECK_NEAR(out[3], 8.0, 1e-5);
     CHECK_NEAR(out[5], 20.0, 1e-5);
+    fs::remove_file(path);
+}
+
+TEST_CASE(lora_accepts_transposed_a_layout) {
+    const std::string path = "tn_lora_transposed_a.gguf";
+    AdapterFixture fx;
+    // rows=2, cols=3, rank=2. A stored with ne0=rank (index r + i*2);
+    // canonical A[i] = {1,2},{3,4},{5,6}.
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {2, 3}, {1, 2, 3, 4, 5, 6}});
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 2}, {1, 0, 0, 1}});
+    CHECK(write_adapter(path, fx));
+    auto loaded = lora::load(path);
+    TEST_REQUIRE_OK(loaded);
+    lora::Pair pair = loaded->pairs[0];
+    TEST_REQUIRE_OK(lora::bind_shape(pair, 2, 3));
+    CHECK_EQ(pair.rank, static_cast<uint32_t>(2));
+    const float base[6] = {0, 0, 0, 0, 0, 0};
+    const std::vector<float> out = lora::apply(pair, base, 2, 3, 1.0f);
+    CHECK_NEAR(out[0], 1.0, 1e-5);
+    CHECK_NEAR(out[1], 3.0, 1e-5);
+    CHECK_NEAR(out[2], 5.0, 1e-5);
+    CHECK_NEAR(out[3], 2.0, 1e-5);
+    CHECK_NEAR(out[4], 4.0, 1e-5);
+    CHECK_NEAR(out[5], 6.0, 1e-5);
+    fs::remove_file(path);
+}
+
+TEST_CASE(lora_missing_alpha_uses_scale_one) {
+    const std::string path = "tn_lora_no_alpha.gguf";
+    AdapterFixture fx;
+    fx.write_alpha = false;
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {2, 2}, {1, 3, 2, 4}});
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 3}, {1, 0, 0, 1, 2, 1}});
+    CHECK(write_adapter(path, fx));
+    auto loaded = lora::load(path);
+    TEST_REQUIRE_OK(loaded);
+    CHECK(!loaded->warnings.empty());
+    lora::Pair pair = loaded->pairs[0];
+    TEST_REQUIRE_OK(lora::bind_shape(pair, 3, 2));
+    CHECK_NEAR(loaded->scale_for(pair), 1.0, 1e-6);
+    const float base[6] = {0, 0, 0, 0, 0, 0};
+    const std::vector<float> out = lora::apply(pair, base, 3, 2, loaded->scale_for(pair));
+    CHECK_NEAR(out[0], 1.0, 1e-5);
+    CHECK_NEAR(out[1], 3.0, 1e-5);
+    CHECK_NEAR(out[5], 10.0, 1e-5);
+    fs::remove_file(path);
+}
+
+TEST_CASE(lora_scales_each_pair_by_its_own_rank) {
+    const std::string path = "tn_lora_mixed_rank.gguf";
+    AdapterFixture fx;
+    fx.alpha = 6.0f;
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {2, 2}, {1, 0, 0, 1}});
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 3}, {1, 0, 0, 1, 0, 0}});
+    fx.tensors.push_back({"blk.0.attn_k.weight.lora_a", {2, 3}, {1, 0, 0, 0, 1, 0}});
+    fx.tensors.push_back({"blk.0.attn_k.weight.lora_b", {3, 3}, {1, 0, 0, 0, 1, 0, 0, 0, 1}});
+    CHECK(write_adapter(path, fx));
+    auto loaded = lora::load(path);
+    TEST_REQUIRE_OK(loaded);
+    CHECK_EQ(loaded->pairs.size(), static_cast<size_t>(2));
+    for (size_t i = 0; i < loaded->pairs.size(); ++i) {
+        TEST_REQUIRE_OK(lora::bind_shape(loaded->pairs[i], 3, 2));
+        const float expected = loaded->pairs[i].rank == 2 ? 3.0f : 2.0f;
+        CHECK_NEAR(loaded->scale_for(loaded->pairs[i]), expected, 1e-6);
+    }
     fs::remove_file(path);
 }
 
@@ -189,11 +258,29 @@ TEST_CASE(lora_rejects_incompatible_base_shape) {
     fs::remove_file(path);
 }
 
+TEST_CASE(lora_reads_bf16_adapter_tensors) {
+    const std::string path = "tn_lora_bf16.gguf";
+    AdapterFixture fx;
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {2, 2}, {1, 3, 2, 4}, 30});
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 3}, {1, 0, 0, 1, 2, 1}, 30});
+    CHECK(write_adapter(path, fx));
+    auto loaded = lora::load(path);
+    TEST_REQUIRE_OK(loaded);
+    lora::Pair pair = loaded->pairs[0];
+    TEST_REQUIRE_OK(lora::bind_shape(pair, 3, 2));
+    const float base[6] = {0, 0, 0, 0, 0, 0};
+    const std::vector<float> out = lora::apply(pair, base, 3, 2, 2.0f);
+    CHECK_NEAR(out[0], 2.0, 1e-4);
+    CHECK_NEAR(out[5], 20.0, 1e-4);
+    fs::remove_file(path);
+}
+
 TEST_CASE(lora_engine_loads_adapter_and_changes_logits) {
     // A tracked, generated tiny llama model makes this test reproducible in a
     // clean checkout; no downloaded testdata is required.
     const std::string model = "tn_lora_tiny_model.gguf";
     CHECK(tn_test::write_tiny_llama_model(model));
+    {
 
     Engine::Options base_opts;
     base_opts.n_ctx = 32;
@@ -208,8 +295,8 @@ TEST_CASE(lora_engine_loads_adapter_and_changes_logits) {
     AdapterFixture fx;
     fx.alpha = 2.0f;
     std::vector<float> a(8 * 2), b(8 * 2);
-    for (size_t i = 0; i < a.size(); ++i) a[i] = 2.0f * std::sin(0.4f * static_cast<float>(i));
-    for (size_t i = 0; i < b.size(); ++i) b[i] = 2.0f * std::cos(0.4f * static_cast<float>(i));
+    for (size_t i = 0; i < a.size(); ++i) a[i] = 10.0f * std::sin(0.4f * static_cast<float>(i));
+    for (size_t i = 0; i < b.size(); ++i) b[i] = 10.0f * std::cos(0.4f * static_cast<float>(i));
     fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {8, 2}, a});
     fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 8}, b});
     CHECK(write_adapter(path, fx));
@@ -226,8 +313,9 @@ TEST_CASE(lora_engine_loads_adapter_and_changes_logits) {
     for (size_t i = 0; i < logits0->size() && i < logits1->size(); ++i) {
         max_diff = std::max(max_diff, std::fabs(static_cast<double>((*logits0)[i]) - (*logits1)[i]));
     }
-    CHECK(max_diff > 1e-6);
+    CHECK(max_diff > 1e-4);
     fs::remove_file(path);
+    }
     fs::remove_file(model);
 }
 

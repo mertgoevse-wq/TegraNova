@@ -43,10 +43,9 @@ Result<std::vector<float>> read_floats(gguf::File& file, const gguf::TensorInfo&
 
 }  // namespace
 
-float Adapter::scale() const {
-    if (pairs.empty()) return 1.0f;
-    uint32_t rank = pairs.front().rank ? pairs.front().rank : 1;
-    return alpha > 0.0f ? alpha / static_cast<float>(rank) : 1.0f;
+float Adapter::scale_for(const Pair& pair) const {
+    if (alpha <= 0.0f) return 1.0f;
+    return alpha / static_cast<float>(pair.rank ? pair.rank : 1);
 }
 
 Json Adapter::to_json() const {
@@ -55,7 +54,6 @@ Json Adapter::to_json() const {
     j["arch"] = arch;
     j["alpha"] = alpha;
     j["rank"] = pairs.empty() ? 0 : static_cast<int64_t>(pairs.front().rank);
-    j["scale"] = scale();
     j["tensors"] = static_cast<int64_t>(pairs.size());
     j["override_bytes"] = override_bytes;
     Json w = Json::array();

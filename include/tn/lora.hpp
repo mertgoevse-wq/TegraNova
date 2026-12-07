@@ -42,8 +42,9 @@ struct Adapter {
     std::vector<std::string> warnings;
     uint64_t override_bytes = 0;  // F32 replacements for matched base tensors
 
-    // alpha / rank, or 1.0 when alpha is absent (with a warning).
-    float scale() const;
+    // Per-pair alpha / rank, or 1.0 when alpha is absent (with a warning).
+    // A single adapter can contain pairs with different ranks.
+    float scale_for(const Pair& pair) const;
     Json to_json() const;
 };
 

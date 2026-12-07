@@ -111,9 +111,10 @@ exactly as ggml does. NEON (`vdotq_s32` is **not** used; only baseline `vmull/vm
 A57 build; a portable loop is always available and unit-tested on x86.
 
 `tests/test_quant.cpp` checks the fp16 conversion against an independent `ldexp` decoder for all
-65 536 bit patterns, and Q4_0/Q8_0 dequantisation and fused dots against values decoded directly
-from the raw blocks. Q8_0 additionally matches llama.cpp token-for-token end to end. The other
-quant types are exercised by real model inference but have no dedicated numeric test yet.
+65 536 bit patterns, and Q4_0/Q4_1/Q5_1/Q8_0 dequantisation and fused dots against values decoded directly
+from the raw blocks. Q8_0 additionally matches llama.cpp token-for-token end to end. Q5_0 is
+implemented but not yet numerically verified; the other quant types are exercised by real model
+inference but have no dedicated numeric test yet.
 
 ## 5. Runtime and memory
 

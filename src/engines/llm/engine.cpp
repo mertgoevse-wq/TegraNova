@@ -347,9 +347,7 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
                                       weights.data() + static_cast<size_t>(r * cols),
                                       static_cast<uint64_t>(cols));
             }
-            const float alpha = adapter->alpha > 0.0f ? adapter->alpha : 1.0f;
-            const float pair_scale =
-                (alpha / static_cast<float>(pair.rank)) * options.lora_strength;
+            const float pair_scale = adapter->scale_for(pair) * options.lora_strength;
             lora::apply_inplace(pair, weights.data(), rows, cols, pair_scale);
             engine->lora_overrides_[pair.base] = std::move(weights);
         }

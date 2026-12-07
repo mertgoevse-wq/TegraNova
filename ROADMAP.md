@@ -93,8 +93,8 @@ attention slicing, 128×128 first. Any claim before a real image exists is forbi
 
 - **LLM LoRA:** implemented for llama/qwen GGUF adapters: GGUF parser (`lora_a`/`lora_b`),
   architecture check, `alpha/rank` scaling, both tensor orientations, F32 overrides of adapted
-  tensors and CLI `--lora FILE [--lora-strength F]`. Host tests cover the math, parser and a real
-  SmolLM2 load whose logits change. No UI activation and no console run.
+  tensors and CLI `--lora FILE [--lora-strength F]`. Host tests cover the math, parser, both A/B
+  orientations, F16/BF16 tensors and a generated tiny llama model whose logits change. No UI activation and no console run.
 - **Extensions/workflows:** still only screens. No extension manifest parser, no ControlNet, no
   textual inversion, no workflow format and no executor.
 - Safety policy for the future: safetensors/GGUF data only, no pickle, no downloaded scripts.
