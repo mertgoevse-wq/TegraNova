@@ -399,7 +399,7 @@
         "tests/test_ui.cpp"
       ],
       "verified_by": [
-        "48 tests, 536 checks, 0 failures (socket API, quant kernels, chat trim)"
+        "50 tests, 547 checks, 0 failures (socket API, quant kernels, chat trim)"
       ],
       "blocked_by": [
         "no hardware tests",
@@ -441,14 +441,13 @@
     },
     {
       "id": "M11-HYBRID",
-      "title": "Hybrid runtime, authenticated LAN API and release verification",
+      "title": "CPU-only hybrid placeholder, host API and release verification",
       "milestone": "M11",
-      "status": "IMPLEMENTED",
+      "status": "EXPERIMENTAL",
       "evidence": [
         "src/memory/memory.cpp",
+        "include/tn/memory.hpp",
         "src/api/server.cpp",
-        "src/api/server.cpp",
-        "tools/cli/main.cpp",
         "scripts/package_switch.sh",
         "dist/SHA256SUMS"
       ],

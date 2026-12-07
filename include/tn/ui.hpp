@@ -165,6 +165,10 @@ struct UiState {
     bool hub_configured = false;
     std::string notice;
     std::string notice_tone;  // info | warn | danger | success
+    // Internal bookkeeping for notice expiry; set through tick_notice.
+    std::string notice_seen;
+    uint64_t notice_since_ns = 0;
+    uint64_t notice_ttl_ns = 7000000000ULL;
     int tab = 0;
     int dialog = 0;  // 0 none, 1 help, 2 quit
 };
@@ -256,6 +260,10 @@ struct UiStateInput {
 };
 
 UiState build_ui_state(const UiStateInput& input);
+
+// Expire a notice after its TTL. Call once per frame; returns true when the
+// notice appeared, changed or was cleared, so the caller knows to redraw.
+bool tick_notice(UiState& state, uint64_t now_ns);
 
 // Renders one frame with the embedded font and writes a PNG (host only).
 bool render_ui_png(UiState& state, int width, int height, const std::string& path, std::string* error = nullptr);

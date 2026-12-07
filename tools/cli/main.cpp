@@ -12,6 +12,7 @@
 
 #include "tn/api.hpp"
 #include "tn/backend.hpp"
+#include "tn/benchmark.hpp"
 #include "tn/compat.hpp"
 #include "tn/config.hpp"
 #include "tn/diag.hpp"
@@ -296,26 +297,13 @@ int cmd_bench(const Args& a) {
     out["backend"] = "CPU";
     // Persist for the UI's Benchmark Center. Only measured values are stored.
     const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
-    fs::ensure_dirs(paths.benchmarks);
-    const std::string latest_path = fs::join(paths.benchmarks, "latest.json");
-    Json latest = Json::object();
-    if (auto existing = fs::read_file(latest_path); existing.ok()) {
-        auto parsed = Json::parse(*existing);
-        if (parsed.ok()) latest = *parsed;
-    }
-    latest["schema"] = "tegranova.benchmark/1";
-    Json runs = latest["runs"].is_array() ? latest["runs"] : Json::array();
     Json run = out;
     run["model"] = engine.info().path;
     run["pp_tps"] = stats->prompt_tokens_per_s();
     run["tg_tps"] = stats->gen_tokens_per_s();
     run["peak_memory_bytes"] = stats->peak_memory_bytes;
     run["note"] = "host measurement";
-    Json kept = Json::array();
-    kept.push_back(run);
-    for (size_t i = 0; i < runs.size() && kept.size() < 8; ++i) kept.push_back(runs[i]);
-    latest["runs"] = kept;
-    latest.write_file(latest_path, 2);
+    record_benchmark_run(paths, run);
     std::printf("%s\n", out.dump(2).c_str());
     return 0;
 }

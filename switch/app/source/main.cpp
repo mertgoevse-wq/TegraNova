@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "tn/benchmark.hpp"
 #include "tn/chat.hpp"
 #include "tn/chat_history.hpp"
 #include "tn/config.hpp"
@@ -154,14 +155,6 @@ void scan_models(const Paths& paths) {
 // Persist a measured run in the same schema the host `bench` command writes so
 // the Benchmark Center has something to show after a console run.
 void record_benchmark(const Paths& paths, const Engine& engine, const GenerationStats& stats, double load_s) {
-    Json latest = Json::object();
-    const std::string file = fs::join(paths.benchmarks, "latest.json");
-    if (auto existing = fs::read_file(file); existing.ok()) {
-        auto parsed = Json::parse(*existing);
-        if (parsed.ok() && (*parsed)["runs"].is_array()) latest = *parsed;
-    }
-    latest["schema"] = "tegranova.benchmark/1";
-    Json runs = latest["runs"].is_array() ? latest["runs"] : Json::array();
     Json run = Json::object();
     run["model"] = engine.info().name;
     run["path"] = engine.info().path;
@@ -181,11 +174,7 @@ void record_benchmark(const Paths& paths, const Engine& engine, const Generation
     run["note"] = "device benchmark";
     run["timestamp"] = Clock::iso8601_now();
     run["version"] = kVersionString;
-    runs.push_back(run);
-    latest["runs"] = runs;
-    fs::ensure_dirs(paths.benchmarks);
-    const Status st = latest.write_file(file, 2);
-    if (!st.ok()) TN_WARN("bench", "could not write %s: %s", file.c_str(), st.message.c_str());
+    record_benchmark_run(paths, run);
 }
 
 // Restore the last conversation so a reboot does not lose the transcript.
@@ -385,6 +374,7 @@ int main(int argc, char** argv) {
     bool dirty = false;
     while (running && appletMainLoop()) {
         padUpdate(&g_pad);
+        if (tick_notice(g_state, Clock::monotonic_ns())) draw_frame(canvas);
         const u64 down = padGetButtonsDown(&g_pad);
         if (down & HidNpadButton_Plus) running = false;
 

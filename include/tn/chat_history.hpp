@@ -38,14 +38,15 @@ std::vector<ChatMessage> trim_chat_history(const std::vector<ChatMessage>& histo
 
     auto fits = [&](const std::vector<ChatMessage>& candidate) { return count_tokens(candidate) <= budget; };
 
-    // The newest turn must survive: truncate it until it fits, never erase it.
+    // The newest turn must survive: truncate it until it fits. If even the
+    // template overhead plus a minimal turn does not fit, return no prompt at
+    // all; an empty tail is the caller's signal to report a tiny context.
     tail.push_back(history.back());
     while (!fits(tail)) {
         if (tail.back().content.size() <= 32) {
-            // Even 32 characters do not fit; keep the turn but let the caller
-            // report a context that is too small for this model.
+            tail.clear();
             if (dropped) *dropped = true;
-            break;
+            return tail;
         }
         tail.back().content.resize(tail.back().content.size() * 3 / 4);
         if (dropped) *dropped = true;

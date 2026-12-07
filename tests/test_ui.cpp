@@ -4,9 +4,9 @@
 #include <string>
 
 #include "test_framework.hpp"
+#include "tn/ui.hpp"
 #include "tn/config.hpp"
 #include "tn/platform.hpp"
-#include "tn/ui.hpp"
 
 using namespace tn;
 
@@ -181,4 +181,20 @@ TEST_CASE(ui_settings_language_and_theme_roundtrip) {
     CHECK_EQ(back.threads, static_cast<uint32_t>(4));
     CHECK(!back.api_enabled);
     CHECK_EQ(static_cast<int>(theme_by_name(back.theme.c_str()).name[0]), static_cast<int>('a'));
+}
+
+TEST_CASE(ui_notice_expires_and_reports_changes) {
+    UiState state;
+    state.notice_ttl_ns = 1000;
+    state.notice = "hello";
+    CHECK(tick_notice(state, 100));    // notice appeared
+    CHECK(!tick_notice(state, 200));   // unchanged
+    CHECK(tick_notice(state, 1300));   // TTL elapsed
+    CHECK(state.notice.empty());
+    CHECK(!tick_notice(state, 1400));  // stays cleared
+
+    state.notice = "second";
+    CHECK(tick_notice(state, 5000));   // new notice restarts the TTL
+    CHECK(!tick_notice(state, 5900));
+    CHECK(tick_notice(state, 6100));
 }

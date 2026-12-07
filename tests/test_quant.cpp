@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <cstring>
 #include <vector>
 
@@ -14,6 +15,18 @@
 using namespace tn;
 
 namespace {
+
+// Independent IEEE-754 half decoder: sign, exponent and mantissa are combined
+// with ldexp, sharing no code with fp16_to_fp32.
+float reference_fp16(uint16_t bits) {
+    const float sign = (bits & 0x8000) ? -1.0f : 1.0f;
+    const int exp = (bits >> 10) & 0x1F;
+    const int mant = bits & 0x3FF;
+    if (exp == 0) return sign * std::ldexp(static_cast<float>(mant), -24);
+    if (exp == 0x1F) return mant ? std::numeric_limits<float>::quiet_NaN()
+                                 : sign * std::numeric_limits<float>::infinity();
+    return sign * std::ldexp(static_cast<float>(1024 + mant), exp - 25);
+}
 
 struct Q4Block {
     uint16_t d;
@@ -42,6 +55,19 @@ TEST_CASE(quant_fp16_all_finite_values_roundtrip_exactly) {
     }
     CHECK_EQ(checked, 63488);
     CHECK_EQ(mismatches, 0);
+    // Independent reference for every value, bit-exact (NaNs by classification).
+    int value_mismatches = 0;
+    for (uint32_t h = 0; h <= 0xFFFF; ++h) {
+        const uint16_t bits = static_cast<uint16_t>(h);
+        const float got = fp16_to_fp32(bits);
+        const float want = reference_fp16(bits);
+        if (std::isnan(want)) {
+            if (!std::isnan(got)) ++value_mismatches;
+        } else if (std::memcmp(&got, &want, sizeof(float)) != 0) {
+            ++value_mismatches;
+        }
+    }
+    CHECK_EQ(value_mismatches, 0);
     CHECK(std::isinf(fp16_to_fp32(0x7C00)) && fp16_to_fp32(0x7C00) > 0.0f);
     CHECK(std::isinf(fp16_to_fp32(0xFC00)) && fp16_to_fp32(0xFC00) < 0.0f);
     CHECK(std::isnan(fp16_to_fp32(0x7E00)));
@@ -106,14 +132,20 @@ TEST_CASE(quant_fused_dot_matches_dequantised_fp64_dot) {
     std::vector<float> x(32);
     for (int i = 0; i < 32; ++i) x[static_cast<size_t>(i)] = std::sin(0.3f * static_cast<float>(i)) * 2.0f;
 
-    for (const auto type : {gguf::TensorType::Q4_0, gguf::TensorType::Q8_0}) {
-        const void* block = type == gguf::TensorType::Q4_0 ? static_cast<const void*>(q4)
-                                                           : static_cast<const void*>(q8);
-        std::vector<float> w(32);
-        quant::dequantize_row(type, block, w.data(), w.size());
-        double ref = 0.0;
-        for (int i = 0; i < 32; ++i) ref += static_cast<double>(w[static_cast<size_t>(i)]) * x[static_cast<size_t>(i)];
-        const float fused = quant::row_dot_scalar(type, block, x.data(), 32);
-        CHECK(std::fabs(static_cast<double>(fused) - ref) <= 1e-4 * (1.0 + std::fabs(ref)));
+    // Reference is decoded from the raw blocks, not from dequantize_row, so a
+    // wrong dequantiser cannot cancel itself out.
+    double ref_q4 = 0.0;
+    for (int j = 0; j < 16; ++j) {
+        const int lo = (q4[0].qs[j] & 0x0F) - 8;
+        const int hi = (q4[0].qs[j] >> 4) - 8;
+        ref_q4 += 0.125 * (static_cast<double>(lo) * x[static_cast<size_t>(j)] +
+                           static_cast<double>(hi) * x[static_cast<size_t>(j + 16)]);
     }
+    double ref_q8 = 0.0;
+    for (int i = 0; i < 32; ++i) ref_q8 += 0.5 * static_cast<double>(q8[0].qs[i]) * x[static_cast<size_t>(i)];
+
+    const float fused_q4 = quant::row_dot_scalar(gguf::TensorType::Q4_0, q4, x.data(), 32);
+    const float fused_q8 = quant::row_dot_scalar(gguf::TensorType::Q8_0, q8, x.data(), 32);
+    CHECK(std::fabs(static_cast<double>(fused_q4) - ref_q4) <= 1e-4 * (1.0 + std::fabs(ref_q4)));
+    CHECK(std::fabs(static_cast<double>(fused_q8) - ref_q8) <= 1e-4 * (1.0 + std::fabs(ref_q8)));
 }

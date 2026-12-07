@@ -58,12 +58,12 @@ Dependency direction is strictly downward. The UI never links engine internals; 
 | `json.cpp` | Parser + serializer; depth limit (64) against stack exhaustion, UTF-8 escapes, integer/float distinction |
 | `sha256.cpp` | Streaming SHA-256 (FIPS 180-4), used for downloads and artifact checks |
 | `fs.cpp` | `join/basename/extension/list_dir/read_file/write_file_atomic/ensure_dir/space`, POSIX + Windows branches |
-| `clock.cpp` | Monotonic time, ISO-8601 UTC timestamps |
-| `threadpool.cpp` | Fixed pool for benchmarks and (future) parallel prompt processing |
+| `time.cpp` | Monotonic time, ISO-8601 UTC timestamps |
+| `src/runtime/thread_pool.cpp` | Fixed pool for benchmark/prompt work, owned outside `core` |
 
 ## 4. GGUF and the inference engine
 
-### 4.1 Reader (`src/engines/llm/gguf.cpp`)
+### 4.1 Reader (`src/core/gguf.cpp`)
 
 - Validates magic `GGUF`, version 2/3, counts against the file length, string lengths against a
   64 MiB cap, tensor dims against rank 4 and overflow, alignment from metadata.
@@ -73,19 +73,19 @@ Dependency direction is strictly downward. The UI never links engine internals; 
 - Unsupported architectures are rejected **before** weights are mapped, with the reason surfaced
   to the compatibility engine.
 
-### 4.2 Tokenizer (`tokenizer.cpp`)
+### 4.2 Tokenizer (`src/engines/llm/tokenizer.cpp`)
 
 - GPT-2 byte-level BPE with the standard merge table; SentencePiece-style `▁` normalization for
   llama/qwen models; special-token table from GGUF.
 - `encode()`/`decode()` plus a `tokenize` CLI command that prints IDs and pieces.
 
-### 4.3 Chat templates (`chat_template.cpp`)
+### 4.3 Chat templates (`src/engines/llm/chat.cpp`)
 
 - Built-in templates per family (llama2, llama3, qwen2, qwen3, chatml, gemma) chosen from
   metadata, with a user override in settings. Unknown template → plain role-prefixed format and a
   visible warning.
 
-### 4.4 Engine (`engine.cpp`)
+### 4.4 Engine (`src/engines/llm/engine.cpp`)
 
 - Loads tensors into a single contiguous weight arena (alignment 64 B) and keeps per-layer
   metadata (attention/FFN dims, GQA ratio, norm eps).
@@ -97,10 +97,10 @@ Dependency direction is strictly downward. The UI never links engine internals; 
 - KV cache is a preallocated `[n_layer][ctx][n_kv_head][head_dim]` FP32 buffer; `context_full`
   ends generation with `done_reason: length`.
 - Unload frees the arena and resets stats; the model file is only read, never written.
-- LoRA: interface and manifest validation exist; application of adapter tensors is **PLANNED**
-  (no runtime path yet, so the UI reports "not implemented").
+- LoRA: **no runtime code exists** — no adapter interface, no manifest parser, no tensor
+  application. The UI says so explicitly; TASK_LEDGER and ROADMAP match this.
 
-### 4.5 Quantisation (`src/backends/cpu/kernels.cpp`)
+### 4.5 Quantisation (`src/backends/cpu/quant.cpp`)
 
 Implemented dequantisation + dot products: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K,
 Q6_K. Block layouts follow ggml's `block_q*` structures; `get_scale_min_k4` unpacks Q4_K scales
@@ -108,8 +108,10 @@ exactly as ggml does. NEON (`vdotq_s32` is **not** used; only baseline `vmull/vm
 `vcvt` halves) paths are compiled when `__ARM_NEON` is defined, which is true for the devkitA64
 A57 build; a portable loop is always available and unit-tested on x86.
 
-Kernel tests compare against scalar reference values captured from ggml; this is a numerical
-cross-check, not a claim of bit-exactness for every input.
+`tests/test_quant.cpp` checks the fp16 conversion against an independent `ldexp` decoder for all
+65 536 bit patterns, and Q4_0/Q8_0 dequantisation and fused dots against values decoded directly
+from the raw blocks. Q8_0 additionally matches llama.cpp token-for-token end to end. The other
+quant types are exercised by real model inference but have no dedicated numeric test yet.
 
 ## 5. Runtime and memory
 
@@ -117,9 +119,11 @@ cross-check, not a claim of bit-exactness for every input.
   0.9; `preflight()` estimates weights + KV + scratch + UI and returns `fits` / `fits_applet`
   plus a human-readable German explanation. `Arena` is a bump allocator with alignment and an
   explicit `reset()`, used for per-token scratch.
-- `src/runtime/scheduler.cpp`: single-job scheduler with states (idle/loading/running/cancelling),
-  performance profiles (`Battery saver`, `Balanced`, `Performance`, `Custom`) that set thread
-  count and context limits. No overclocking, no voltage changes, no thermal-limit bypass.
+- `src/runtime/thread_pool.cpp`: fixed thread pool used for benchmark/prompt work.
+  `src/memory/memory.cpp` defines the profiles (`Battery saver`, `Balanced`, `Performance`,
+  `Custom`) that set thread count and context limits. There is **no scheduler state machine** and
+  no background generation thread: the app generates on its main loop. No overclocking, no
+  voltage changes, no thermal-limit bypass.
 - Preflight is advisory for the UI and **hard** for activation: `compat.cpp` returns
   `INSUFFICIENT_MEMORY` and the load path refuses.
 

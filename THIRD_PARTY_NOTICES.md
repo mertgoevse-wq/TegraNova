@@ -46,7 +46,7 @@ descriptions we used.
 
 | Source | Licence | What was derived |
 |---|---|---|
-| [ggml-org/ggml](https://github.com/ggml-org/ggml) — GGUF format documentation (`docs/gguf.md`) and `src/ggml-quants.c` | **MIT** | GGUF v2/v3 container layout (metadata types, tensor-info records, alignment, data offset); the byte layout of Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K and Q6_K blocks; the `get_scale_min_k4` packing for Q4_K |
+| [ggml-org/ggml](https://github.com/ggml-org/ggml) — upstream GGUF format documentation and `src/ggml-quants.c` | **MIT** | GGUF v2/v3 container layout (metadata types, tensor-info records, alignment, data offset); the byte layout of Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K and Q6_K blocks; the `get_scale_min_k4` packing for Q4_K |
 | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | **MIT** | Reference behaviour for tokenisation, chat-template detection, RoPE scaling, sampling semantics, and the golden outputs used by the parity test |
 | [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md) | **MIT** | Metadata key naming (`general.*`, `llama.*`, `tokenizer.ggml.*`) |
 

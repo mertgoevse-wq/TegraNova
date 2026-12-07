@@ -60,7 +60,7 @@ Both NROs must build with **zero errors** before you claim a milestone.
 - `src/diag` — M0 report with evidence tags.
 - `src/platform/{desktop,horizon}` — the only OS-specific code.
 - `switch/app`, `switch/diag` — Makefiles + `source/main.cpp`.
-- `tests/*.cpp` — registration macros in `tests/test_main.hpp`; `CMakeLists.txt` globs the dir.
+- `tests/*.cpp` — registration macros in `tests/test_framework.hpp`; `CMakeLists.txt` globs the dir.
 - `tools/cli/main.cpp` — every CLI command.
 
 ## Pitfalls that already cost time
@@ -85,7 +85,7 @@ Both NROs must build with **zero errors** before you claim a milestone.
 
 - Add a test for every non-trivial parser, protocol or state machine you touch. Keep tests
   deterministic: no network, no wall-clock dependence, temp dirs cleaned up.
-- The suite currently has 48 tests / 536 checks. A change that reduces coverage needs a reason in
+- The suite currently has 50 tests / 547 checks. A change that reduces coverage needs a reason in
   the commit message.
 - Manual receipts (host inference, UI screenshots, packaging) belong in TEST_REPORT.md, not in
   chat only.

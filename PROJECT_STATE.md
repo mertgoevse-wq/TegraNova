@@ -12,9 +12,9 @@ cross-compiled, never run on a console; no GPU, diffusion or video engine.**
 
 | Artifact | Size | SHA-256 |
 |---|---|---|
-| `dist/switch/TegraNova.nro` | 942,113 B | `6860760c011131d67c62c989827a2e94ad5b0e9e95afc46f98fb6585a3fa9046` |
+| `dist/switch/TegraNova.nro` | 946,209 B | `3cb2d1bb12ca58aed5e6ee3e31c56b36d1d56d1e73f82ad1a0d8384aec0b6584` |
 | `dist/switch/TegraNovaDiag.nro` | 413,729 B | `c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9` |
-| `dist/TegraNova-Switch-v0.1.0.zip` | 682,099 B | `b150c94ecaa33d3cb6954b6e4e2721204705bca55ffc05f2f189c8fcf4029694` |
+| `dist/TegraNova-Switch-v0.1.0.zip` | 684,690 B | `d8e99506fa658f128d93b54c9ec246373b34885dad47b02b5f4e3fb0014aac6c` |
 | `build/host/Release/tegranova.exe` | host CLI | n/a (development build) |
 | `build/host/Release/tn_tests.exe` | host tests | n/a |
 
@@ -23,7 +23,7 @@ Hashes change whenever sources change; regenerate with `bash scripts/package_swi
 ## Verified in this cycle
 
 - Host build: MSVC 2022, CMake VS17 generator, zero errors.
-- Tests: **48 tests, 536 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
+- Tests: **50 tests, 547 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
   resume/hash/atomic, API routing/auth **over a real socket**, chat trimming, UI state/input and
   JSON/SHA/fs core.
 - Cross-compile: both NROs link against libnx with devkitA64 GCC 16.1.0 (WSL Ubuntu, devkitPro).

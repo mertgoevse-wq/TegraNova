@@ -406,4 +406,20 @@ UiState build_ui_state(const UiStateInput& in) {
     return s;
 }
 
+bool tick_notice(UiState& state, uint64_t now_ns) {
+    if (state.notice != state.notice_seen) {
+        state.notice_seen = state.notice;
+        state.notice_since_ns = now_ns;
+        return true;
+    }
+    if (!state.notice.empty() && state.notice_ttl_ns > 0 &&
+        now_ns - state.notice_since_ns >= state.notice_ttl_ns) {
+        state.notice.clear();
+        state.notice_seen.clear();
+        state.notice_since_ns = now_ns;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace tn

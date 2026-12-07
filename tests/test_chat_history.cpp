@@ -57,6 +57,15 @@ TEST_CASE(chat_trim_truncates_an_oversized_newest_message) {
     CHECK(dropped);
 }
 
+TEST_CASE(chat_trim_budget_below_overhead_refuses) {
+    // Even a one-character turn cannot fit beside the template overhead.
+    const std::vector<ChatMessage> history = {msg("user", "x")};
+    bool dropped = false;
+    const auto tail = trim_chat_history(history, pseudo_tokens, 10, &dropped);
+    CHECK(tail.empty());
+    CHECK(dropped);
+}
+
 TEST_CASE(chat_trim_nonpositive_budget_refuses) {
     const std::vector<ChatMessage> history = {msg("user", "hello")};
     bool dropped = false;

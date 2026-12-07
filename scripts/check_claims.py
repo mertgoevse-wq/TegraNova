@@ -26,8 +26,23 @@ for task in ledger["tasks"]:
             if not (root / token).exists():
                 missing.append((task["id"], evidence, token))
 
+# Markdown: every backticked repo path with a source/document extension must exist.
+code_span = re.compile(r"`([^`\s]+?\.(?:cpp|hpp|h|json|sh|jsonc|md))`")
+skip_prefix = ("sdmc:", "dist/", "build/", "switch/TegraNova/", "assets/", "outputs/")
+markdown_paths = 0
+for doc in sorted(root.glob("*.md")) + sorted(root.glob("docs/*.md")) + sorted(root.glob("docs/**/*.md")):
+    for lineno, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+        for token in code_span.findall(line):
+            if token.startswith(skip_prefix) or "<" in token or "…" in token or "*" in token:
+                continue
+            if not (token.startswith(("src/", "include/", "tests/", "scripts/", "tools/", "switch/app/", "docs/", "data/"))):
+                continue
+            markdown_paths += 1
+            if not (root / token).exists():
+                missing.append((f"{doc}:{lineno}", "markdown", token))
+
 if missing:
     for task_id, evidence, path in missing:
         print(f"MISSING {task_id}: {path} (cited as {evidence})")
     sys.exit(1)
-print(f"ledger evidence paths OK ({len(ledger['tasks'])} tasks)")
+print(f"ledger evidence paths OK ({len(ledger['tasks'])} tasks); markdown paths OK ({markdown_paths} checks)")
