@@ -21,7 +21,7 @@ BLOCK = {"F32": (1, 4), "F16": (1, 2), "BF16": (1, 2), "Q4_0": (32, 18), "Q4_1":
 
 class Reader:
     def __init__(self, path):
-        self.f = open(path, "rb")
+        self.f = open(path, "rb")  # noqa: SIM115 - closed in main()
         self.f.seek(0, 2)
         self.size = self.f.tell()
         self.f.seek(0)
@@ -67,6 +67,13 @@ def main():
     show_tensors = "--tensors" in sys.argv
     show_meta = "--metadata" in sys.argv
     r = Reader(path)
+    try:
+        dump(r, path, show_tensors, show_meta)
+    finally:
+        r.f.close()
+
+
+def dump(r, path, show_tensors, show_meta):
     magic = r.read(4)
     assert magic == b"GGUF", magic
     version = r.u32(); n_tensors = r.u64(); n_kv = r.u64()
@@ -97,12 +104,12 @@ def main():
     print("  type histogram:", dict(sorted(hist.items())))
     if show_tensors:
         for name, dims, ttype, off in tensors:
-            bs, bb = BLOCK.get(ttype, (1, 0))
+            bs, _ = BLOCK.get(ttype, (1, 0))
             n = 1
             for d in dims:
                 n *= d
             ok = "aligned" if dims and dims[0] % bs == 0 else "ROW_NOT_BLOCK_ALIGNED"
-            print(f"  {name:48s} {str(dims):20s} {ttype:6s} off={off:<10d} ne0%blk={dims[0] % bs if dims else '-'} {ok if bs > 1 else ''}")
+            print(f"  {name:48s} {dims!s:20} {ttype:6s} off={off:<10d} ne0%blk={dims[0] % bs if dims else '-'} {ok if bs > 1 else ''}")
     if show_meta:
         for key, (vtype, v) in sorted(kv.items()):
             if isinstance(v, list) and len(v) > 8:
