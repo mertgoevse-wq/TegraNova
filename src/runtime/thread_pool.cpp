@@ -3,44 +3,85 @@
 
 #include <algorithm>
 
+#ifdef __SWITCH__
+#include <switch.h>
+
+#include "tn/platform.hpp"
+#endif
+
 namespace tn {
 
+#ifdef __SWITCH__
+struct ThreadPool::Worker {
+    Thread thread{};
+    ThreadPool* pool;
+    unsigned index;
+
+    static void entry(void* arg) {
+        auto& worker = *static_cast<Worker*>(arg);
+        worker.pool->worker_loop(worker.index);
+    }
+};
+#endif
+
 unsigned ThreadPool::detect_cores() {
-    unsigned n = std::thread::hardware_concurrency();
-    if (n == 0) n = 1;
-    return std::min(n, 16u);
+#ifdef __SWITCH__
+    const auto mask = horizon_allowed_core_mask();
+    return mask ? static_cast<unsigned>(__builtin_popcountll(mask)) : 1;
+#else
+    const auto count = std::thread::hardware_concurrency();
+    return std::clamp(count, 1u, 16u);
+#endif
 }
 
 ThreadPool::ThreadPool(unsigned threads) { set_concurrency(threads); }
+ThreadPool::~ThreadPool() { stop_workers(); }
 
-ThreadPool::~ThreadPool() {
+void ThreadPool::stop_workers() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_ = true;
-        ++epoch_;
     }
     start_cv_.notify_all();
-    for (auto& t : workers_)
-        if (t.joinable()) t.join();
+    for (auto& worker : workers_) {
+#ifdef __SWITCH__
+        threadWaitForExit(&worker->thread);
+        threadClose(&worker->thread);
+#else
+        worker.join();
+#endif
+    }
+    workers_.clear();
 }
 
 void ThreadPool::set_concurrency(unsigned threads) {
     if (threads == 0) threads = detect_cores();
-    threads = std::max(1u, std::min(threads, 16u));
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stop_ = true;
-        ++epoch_;
-    }
-    start_cv_.notify_all();
-    for (auto& t : workers_)
-        if (t.joinable()) t.join();
-    workers_.clear();
+    threads = std::clamp(threads, 1u, 16u);
+    stop_workers();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_ = false;
     }
+#ifdef __SWITCH__
+    // The calling thread participates. Start one worker per other allowed core.
+    const auto mask = horizon_allowed_core_mask();
+    const auto caller_core = svcGetCurrentProcessorNumber();
+    for (unsigned core = 0; core < 4 && concurrency() < threads; ++core) {
+        if (core == caller_core || (mask & (1ull << core)) == 0) continue;
+        auto worker = std::make_unique<Worker>();
+        worker->pool = this;
+        worker->index = static_cast<unsigned>(workers_.size());
+        if (R_FAILED(threadCreate(&worker->thread, Worker::entry, worker.get(), nullptr, 64 * 1024, 0x2C, core)))
+            continue;
+        if (R_FAILED(threadStart(&worker->thread))) {
+            threadClose(&worker->thread);
+            continue;
+        }
+        workers_.push_back(std::move(worker));
+    }
+#else
     for (unsigned i = 0; i + 1 < threads; ++i) workers_.emplace_back([this, i] { worker_loop(i); });
+#endif
 }
 
 void ThreadPool::run_range(int64_t begin, int64_t end, const std::function<void(int64_t, int64_t)>& fn) {
@@ -50,25 +91,22 @@ void ThreadPool::run_range(int64_t begin, int64_t end, const std::function<void(
 void ThreadPool::worker_loop(unsigned index) {
     uint64_t seen = 0;
     while (true) {
-        const std::function<void(int64_t, int64_t)>* fn = nullptr;
-        int64_t count = 0, chunk = 0;
+        const std::function<void(int64_t, int64_t)>* fn;
+        int64_t count, chunk;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            start_cv_.wait(lock, [&] { return stop_ || epoch_ != seen; });
+            start_cv_.wait(lock, [&] { return stop_ || (fn_ && epoch_ != seen); });
             if (stop_) return;
             seen = epoch_;
             fn = fn_;
             count = count_;
             chunk = chunk_;
         }
-        if (fn) {
-            const int64_t begin = (static_cast<int64_t>(index) + 1) * chunk;
-            const int64_t end = std::min(begin + chunk, count);
-            run_range(begin, end, *fn);
-        }
+        const int64_t begin = (static_cast<int64_t>(index) + 1) * chunk;
+        run_range(begin, std::min(begin + chunk, count), *fn);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (pending_ > 0) --pending_;
+            --pending_;
         }
         done_cv_.notify_one();
     }

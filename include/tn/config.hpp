@@ -21,7 +21,7 @@ struct Settings {
     std::string language = "de";  // "de" | "en"
     std::string theme = "midnight";
     bool simple_mode = false;  // expert layout on first run; one toggle switches
-    uint32_t threads = 0;  // 0 = auto from profile
+    uint32_t threads = 0;  // 0 = use the runtime's detected CPU capacity
     uint32_t context = 1024;
     PerformanceProfile profile = PerformanceProfile::Balanced;
     double temperature = 0.7;

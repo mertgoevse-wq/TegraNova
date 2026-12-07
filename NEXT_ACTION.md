@@ -7,7 +7,7 @@ file and PROJECT_STATE.md when it is done.
 
 1. Copy `dist/TegraNova-Switch-v0.1.0.zip` contents to the SD root.
 2. Launch `TegraNovaDiag.nro`; wait for the report; press +.
-3. Copy `sdmc:/switch/TegraNova/diagnostics/report.json` back to the PC.
+3. Press Y in TegraNovaDiag to run the GPU probe. Copy `sdmc:/switch/TegraNova/diagnostics/report.json` and `sdmc:/switch/TegraNova/diagnostics/gpu-probe.json` back to the PC.
 4. Launch `TegraNova.nro` in **applet mode** and again via **title override** (hold R on a game).
 5. Load `models/llm/SmolLM2-135M-Instruct-Q8_0.gguf`, open Chat, ask one question, press B during
    generation once, then Y for the benchmark.
@@ -35,16 +35,13 @@ on the SD card, and the report is committed under `docs/hardware/` with the hash
 
 ## 4. LoRA application for llama/qwen
 
-- Parse safetensors adapter, match `base_model`, apply low-rank update in the projection path with
-  a per-adapter strength, unload cleanly.
-- Acceptance: host test with a tiny synthetic adapter changes logits deterministically; memory
-  preflight accounts for adapter bytes; UI only enables "Apply" when supported.
+- CPU LoRA through the host CLI is covered with generated llama and qwen2 GGUF fixtures.
+- Remaining acceptance: select, apply and unload supported adapters in the console UI and enforce preflight before activation.
 
-## 5. deko3d compute spike (research → implementation)
+## 5. deko3d operator evaluation
 
-- First kernels: buffer fill/copy, FP32 mat-vec, RMSNorm, softmax. Numerical parity vs CPU.
-- Acceptance: parity within 1e-4 relative on random data, measured timing vs CPU on the same
-  console, backend still not auto-selected.
+- Run the cross-compiled FP32 matvec probe in applet and application mode first. Compare `allowed_cpu_core_mask`, `observed_cpu_core_mask`, `mismatched_rows` and wall-clock timings.
+- After parity on hardware, benchmark a quantized projection with resident weights. Measure submission cost and use sustained tests with multiple matrix sizes before model integration.
 
 ## 6. Smallest diffusion path
 

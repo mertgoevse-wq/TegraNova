@@ -62,6 +62,11 @@ public:
         h.request = WinHttpOpenRequest(h.connect, method.c_str(), path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                        WINHTTP_DEFAULT_ACCEPT_TYPES, url->tls ? WINHTTP_FLAG_SECURE : 0);
         if (!h.request) return Result<HttpResponse>::failure(Code::Network, "WinHttpOpenRequest failed");
+        if (!opt.follow_redirects) {
+            DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            if (!WinHttpSetOption(h.request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)))
+                return Result<HttpResponse>::failure(Code::Network, "Could not disable redirects");
+        }
 
         std::wstring headers = widen("User-Agent: " + opt.user_agent + "\r\nAccept: application/json\r\n");
         for (const auto& kv : req.headers) headers += widen(kv.first + ": " + kv.second + "\r\n");
@@ -116,12 +121,13 @@ public:
         while (true) {
             if (cancelled && cancelled()) return Result<HttpResponse>::failure(Code::Cancelled, "cancelled");
             DWORD available = 0;
-            if (!WinHttpQueryDataAvailable(h.request, &available)) break;
+            if (!WinHttpQueryDataAvailable(h.request, &available))
+                return Result<HttpResponse>::failure(Code::Network, "WinHTTP response read failed");
             if (available == 0) break;
             DWORD read = 0;
             if (!WinHttpReadData(h.request, buf.data(), std::min<DWORD>(available, static_cast<DWORD>(buf.size())),
                                  &read)) {
-                break;
+                return Result<HttpResponse>::failure(Code::Network, "WinHTTP response read failed");
             }
             if (read == 0) break;
             total += read;

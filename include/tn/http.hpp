@@ -61,6 +61,7 @@ struct HttpResponse {
 };
 
 struct HttpOptions {
+    bool follow_redirects = true;
     bool has_range = false;
     uint64_t range_start = 0;
     uint64_t range_end = 0;  // inclusive; ignored when has_range_end == false

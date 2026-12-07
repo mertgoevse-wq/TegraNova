@@ -10,20 +10,12 @@ cross-compiled, never run on a console; no GPU, diffusion or video engine.**
 
 ## Artifacts
 
-| Artifact | Size | SHA-256 |
-|---|---|---|
-| `dist/switch/TegraNova.nro` | 966,689 B | `f5789ce0886f783675c06122f374eb460f04ad9b5605cb7223be4b52fe18006e` |
-| `dist/switch/TegraNovaDiag.nro` | 413,729 B | `c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9` |
-| `dist/TegraNova-Switch-v0.1.0.zip` | 695,883 B | `b00162e8030782d64456c59d1f46b467d6ca6a4e5af7825a93ed13feac52fa09` |
-| `build/host/Release/tegranova.exe` | host CLI | n/a (development build) |
-| `build/host/Release/tn_tests.exe` | host tests | n/a |
-
-Hashes change whenever sources change; regenerate with `bash scripts/package_switch.sh`.
+The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages the two NROs. [SHA256SUMS](dist/SHA256SUMS) records the current checksums. The Windows build produces the CLI and test runner under `build/host/Release`.
 
 ## Verified in this cycle
 
 - Host build: MSVC 2022, CMake VS17 generator, zero errors.
-- Tests: **69 tests, 708 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
+- Tests: **72 tests, 851 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
   resume/hash/atomic, API routing/auth **over a real socket**, chat trimming, UI state/input and
   JSON/SHA/fs core.
 - Cross-compile: both NROs link against libnx with devkitA64 GCC 16.1.0 (WSL Ubuntu, devkitPro).
@@ -31,11 +23,12 @@ Hashes change whenever sources change; regenerate with `bash scripts/package_swi
   verifies.
 - Real inference on host: SmolLM2-135M Q8_0 and Q4_K_M, greedy output parity with llama.cpp.
 - Live Hugging Face search on host over WinHTTP.
+- Hosted chat in the Windows companion: Kilo returned a live reply without a key. Mock tests cover authenticated request construction and provider errors for NVIDIA NIM, Groq and OpenRouter.
 
 ## Not verified (deliberately)
 
 - Any execution on Nintendo Switch hardware (no console available).
-- GPU of any kind; the backends return `NotImplemented` and are never selected.
+- GPU execution on the console. The diag NRO includes a cross-compiled FP32 matvec experiment. Model generation still uses the CPU.
 - Diffusion, video, ControlNet/textual inversion and extension workflows.
 - On-device HTTPS/TLS (mbedTLS not compiled in) and on-device API server start.
 - FAT32/exFAT behaviour with real SD cards, thermals, battery, docked 1080p output.

@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 430
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) readonly buffer Weights { float weights[]; };
+layout(std430, binding = 1) readonly buffer InputVector { float input_vector[]; };
+layout(std430, binding = 2) writeonly buffer OutputVector { float output_vector[]; };
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    float sum = 0.0;
+    for (uint col = 0; col < 1024; ++col)
+        sum += weights[row * 1024 + col] * input_vector[col];
+    output_vector[row] = sum;
+}

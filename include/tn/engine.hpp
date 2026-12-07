@@ -185,7 +185,7 @@ private:
     std::vector<float> rope_inv_freq_;
     std::vector<float> rope_attn_factor_;
 
-    mutable ThreadPool pool_;
+    mutable ThreadPool pool_{1};
     std::vector<float> x_, hb_, hb2_, q_, k_, v_, attn_out_, gate_, up_, ff_, logits_;
     mutable std::vector<float> attn_scores_;
     std::vector<float> k_cache_, v_cache_;

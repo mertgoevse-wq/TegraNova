@@ -14,6 +14,7 @@
 #include "tn/backend.hpp"
 #include "tn/benchmark.hpp"
 #include "tn/compat.hpp"
+#include "tn/cloud_chat.hpp"
 #include "tn/config.hpp"
 #include "tn/diag.hpp"
 #include "tn/download.hpp"
@@ -39,6 +40,7 @@ struct Args {
     std::string model;
     std::string prompt;
     std::string lora;
+    std::string provider;
     double lora_strength = 1.0;
     std::string out;
     std::string root;
@@ -93,6 +95,7 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--top-p") a.top_p = std::atof(a.next(i, argc, argv, ok).c_str());
         else if (s == "--top-k") a.top_k = std::atoi(a.next(i, argc, argv, ok).c_str());
         else if (s == "--repeat-penalty") a.repeat_penalty = std::atof(a.next(i, argc, argv, ok).c_str());
+        else if (s == "--provider") a.provider = a.next(i, argc, argv, ok);
         else if (s == "--lora") a.lora = a.next(i, argc, argv, ok);
         else if (s == "--lora-strength") a.lora_strength = std::atof(a.next(i, argc, argv, ok).c_str());
         else if (s == "--seed") a.seed = std::strtoull(a.next(i, argc, argv, ok).c_str(), nullptr, 10);
@@ -135,6 +138,8 @@ void usage() {
         "  compat -m FILE              hardware compatibility verdict\n"
         "  run -m FILE -p TEXT         generate text (real CPU inference)\n"
         "  chat -m FILE                interactive chat session\n"
+        "  cloud-chat --provider ID    hosted chat (kilo, nim, groq, openrouter)\n"
+        "    [-m ID] [-p TEXT]         model override and optional single prompt\n"
         "  bench -m FILE               prompt/generation throughput benchmark\n"
         "  serve -m FILE [--port N]    local Ollama-compatible API (loopback, opt-in)\n"
         "  hash FILE                   SHA-256 of a file\n"
@@ -146,6 +151,39 @@ void usage() {
         "  --lora FILE [--lora-strength F]  apply a CPU LoRA adapter\n\n"
         "Environment: TN_DATA_DIR, TN_CONFIG_DIR, TN_LOG_LEVEL\n",
         kVersionString);
+}
+
+int cmd_cloud_chat(const Args& a) {
+    const auto* provider = find_cloud_provider(a.provider);
+    if (!provider) {
+        std::fprintf(stderr, "Choose --provider kilo, nim, groq or openrouter.\n");
+        return 1;
+    }
+    const std::string model = a.model.empty() ? provider->default_model : a.model;
+    const char* key = std::getenv(provider->key_env);
+    auto transport = make_http_transport();
+    std::fprintf(stderr, "%s sends chat messages to %s (%s).\n", provider->id, provider->endpoint, model.c_str());
+    std::vector<ChatMessage> messages;
+    auto turn = [&](const std::string& prompt) {
+        messages.push_back({"user", prompt});
+        auto result = cloud_chat(*transport, *provider, model, key ? key : "", messages, a.max_tokens);
+        if (!result.ok()) {
+            messages.pop_back();
+            std::fprintf(stderr, "%s\n", result.status.message.c_str());
+            return false;
+        }
+        std::cout << *result << '\n';
+        messages.push_back({"assistant", std::move(*result)});
+        if (messages.size() > 16) messages.erase(messages.begin(), messages.begin() + 2);
+        return true;
+    };
+    if (!a.prompt.empty()) return turn(a.prompt) ? 0 : 1;
+    for (std::string line; std::cerr << "> " && std::getline(std::cin, line);) {
+        if (line == "/exit") break;
+        if (line == "/clear") messages.clear();
+        else if (!line.empty()) turn(line);
+    }
+    return 0;
 }
 
 int cmd_info() {
@@ -291,7 +329,7 @@ int cmd_bench(const Args& a) {
     out["path"] = engine.info().path;
     out["arch"] = engine.info().arch;
     out["quantization"] = engine.info().quantization;
-    out["threads"] = static_cast<int64_t>(a.threads);
+    out["threads"] = static_cast<int64_t>(engine.thread_count());
     out["ctx"] = engine.n_ctx();
     out["load_time_s"] = load_s;
     out["prompt_tokens"] = stats->prompt_tokens;
@@ -794,6 +832,7 @@ int main(int argc, char** argv) {
     if (cmd == "run") return cmd_run(a);
     if (cmd == "bench") return cmd_bench(a);
     if (cmd == "chat") return cmd_chat(a);
+    if (cmd == "cloud-chat") return cmd_cloud_chat(a);
     if (cmd == "compat") return cmd_compat(a);
     if (cmd == "diag") return cmd_diag(a);
     if (cmd == "ui") return cmd_ui(a);

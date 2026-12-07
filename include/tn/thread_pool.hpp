@@ -8,7 +8,11 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#ifdef __SWITCH__
+#include <memory>
+#else
 #include <thread>
+#endif
 #include <vector>
 
 namespace tn {
@@ -34,7 +38,13 @@ private:
     void worker_loop(unsigned index);
     void run_range(int64_t begin, int64_t end, const std::function<void(int64_t, int64_t)>& fn);
 
+#ifdef __SWITCH__
+    struct Worker;
+    std::vector<std::unique_ptr<Worker>> workers_;
+#else
     std::vector<std::thread> workers_;
+#endif
+    void stop_workers();
     std::mutex mutex_;
     std::condition_variable start_cv_;
     std::condition_variable done_cv_;

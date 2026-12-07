@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "tn/http.hpp"
+#include "tn/tokenizer.hpp"
+
+namespace tn {
+
+struct CloudProvider {
+    const char* id;
+    const char* endpoint;
+    const char* key_env;
+    const char* default_model;
+};
+
+const CloudProvider* find_cloud_provider(const std::string& id);
+Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& provider, const std::string& model,
+                               const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens);
+
+}  // namespace tn

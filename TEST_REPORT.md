@@ -3,6 +3,13 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
+## CPU scheduling and hosted chat update
+
+- Windows, SmolLM2-135M-Instruct Q8_0, three CPU participants. Greedy generation answered the capital-of-France question with Paris. The single run measured 19.33 prompt tok/s, 17.03 generated tok/s and 230.8 MiB peak engine memory.
+- Windows WinHTTP smoke: `cloud-chat --provider kilo` using `kilo-auto/free` returned `HELLO` without an API key. The other three providers were exercised with mock HTTP only.
+- The PowerShell SD installer passed a dry run, a verified copy of both NROs and a locally available SmolLM2 GGUF, a repeat install and an NRO update against a staging directory.
+- Both NROs cross-compiled with devkitA64. The diagnostic NRO compiled its compute shader with UAM 1.1.0 and linked deko3d 0.5.0. The optional Y test writes CPU/GPU FP32 parity and elapsed times. Console execution is pending.
+
 ## 1. Environment
 
 | Item | Value |
@@ -16,7 +23,7 @@ Nothing was executed on Nintendo Switch hardware.
 ## 2. Automated host tests
 
 Command: `./build/host/Release/tn_tests.exe`
-Result: **69 tests, 708 checks, 0 failures** (run twice, deterministic).
+Current Windows result: **72 tests, 851 checks, 0 failures**. Additional tests cover repeated CPU pool resizing and hosted chat requests, replies and errors.
 
 | Suite | Tests | What is covered |
 |---|---|---|

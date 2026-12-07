@@ -1,15 +1,15 @@
 # TegraNova AI Studio
 
+[Deutsch](docs/README_DE.md) · [Hosted chat](docs/CLOUD_CHAT.md)
+
 A native, offline-first AI inference platform for **Nintendo Switch V1 (Erista, HAC-001,
 Tegra X1 T210)** running **Atmosphère** and **Horizon OS**. C++17, no Python, no Electron, no
 browser engine, no leaked SDKs.
 
-> **Honest status first.** This release is **cross-compiled, not hardware-tested**. The two NROs in
-> `dist/switch/` build cleanly with devkitA64 + libnx, and the CPU inference engine has been
-> measured on the x86-64 development host — never on a console. No GPU backend exists yet
-> (`deko3d`/Vulkan return `NotImplemented`), image/video generation are UI shells with explicit
-> "not implemented" states, and the on-device HTTP/TLS path is disabled. Everything below states
-> which evidence level applies. See [SECURITY.md](SECURITY.md) and [TEST_REPORT.md](TEST_REPORT.md).
+> Text inference runs on the desktop CPU. The Switch binaries are cross-compiled and await
+> their first hardware run. The diagnostic NRO includes a separate GPU matvec probe.
+> The model runtime uses the CPU. Native GPU inference, image generation and video generation
+> are pending. See [TEST_REPORT.md](TEST_REPORT.md).
 
 ---
 
@@ -29,7 +29,8 @@ browser engine, no leaked SDKs.
 | Diagnostics (M0): measured vs documented vs unavailable | `CROSS_COMPILED` | `TegraNovaDiag.nro` writes `diagnostics/report.json` on SD |
 | Hugging Face + Civitai search/download (host) | `HOST_TESTED` | Real live HF search on the Windows host (WinHTTP); on Switch TLS is not enabled yet |
 | Ollama-compatible API (`/api/*`, `/v1/*`) | `HOST_TESTED` | Loopback only by default; LAN requires token; `/api/pull` requires a hub client |
-| GPU acceleration (deko3d / Vulkan / NVK) | `RESEARCHED` | Backend interface + honest `NotImplemented`; see [GPU_OPERATOR_MATRIX.md](GPU_OPERATOR_MATRIX.md) |
+| deko3d GPU diagnostics | `CROSS_COMPILED` | Press Y in the diagnostic NRO to compare FP32 matvec against the CPU and record timings. |
+| Hosted text chat | `HOST_TESTED` | Windows companion supports Kilo Gateway, NVIDIA NIM, Groq and OpenRouter. See [provider setup](docs/CLOUD_CHAT.md). |
 | Diffusion / video generation | `RESEARCHED` | UI + architecture only, no engine; no image was ever generated |
 | On-console inference benchmark | `BLOCKED` | Needs physical hardware; procedure documented in [HANDOFF.md](HANDOFF.md) |
 
@@ -77,7 +78,7 @@ TegraNova/
   src/platform/horizon/  libnx platform (heap probe, services, pad, touch, swkbd)
   src/platform/desktop/  host harness
   tools/cli/             `tegranova` desktop CLI
-  tests/                 host unit/integration tests (69 tests, 708 checks)
+  tests/                 host unit/integration tests
   switch/app/            libnx application NRO (framebuffer UI)
   switch/diag/           M0 diagnostic NRO (console + JSON export)
   scripts/               font embedding, Switch packaging
@@ -109,7 +110,7 @@ cd switch/app && make -j4      # -> TegraNova.nro
 cd ../diag  && make -j4        # -> TegraNovaDiag.nro
 ```
 
-Built with devkitA64 GCC 16.1.0 and libnx from `switch-dev`. The Makefiles include
+Built with devkitA64 GCC 16.1.0 and libnx from `switch-dev`, plus deko3d 0.5.0 and UAM 1.1.0 for the diagnostic NRO. The Makefiles include
 `$(DEVKITPRO)/libnx/switch_rules` at the top (the `LD := $(CXX)` export is required, otherwise the
 host `ld` is used and fails with "unrecognised emulation mode").
 
@@ -135,7 +136,12 @@ host `ld` is used and fails with "unrecognised emulation mode").
 2. Put a GGUF file into `sdmc:/switch/TegraNova/models/llm/`.
 3. Launch `TegraNova.nro` from hbmenu (Album) or via title override (hold R while starting a
    game) for full application memory.
-4. `TegraNovaDiag.nro` writes `diagnostics/report.json`; press + to exit.
+4. `TegraNovaDiag.nro` writes `diagnostics/report.json`. Press Y for the experimental GPU test
+   and `diagnostics/gpu-probe.json`. Press + to exit.
+
+Windows can also install the two verified NRO files and an optional local model onto a mounted SD
+volume. Run `./scripts/Install-Switch.ps1 -SdRoot E:\ -WhatIf` to preview. Replace `E:\` with
+Windows' assigned SD drive and optionally add `-Model` with a local GGUF path.
 
 The full German guide, troubleshooting and model-download help are in
 [INSTALL_DE.md](docs/INSTALL_DE.md), [TROUBLESHOOTING_DE.md](docs/TROUBLESHOOTING_DE.md) and

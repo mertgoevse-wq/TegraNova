@@ -18,6 +18,7 @@ enum class OperatingMode { Handheld, Docked, Unknown };
 
 struct CpuInfo {
     uint32_t logical_cores = 0;
+    uint64_t allowed_core_mask = 0;  // zero when the platform did not report a mask
     uint32_t usable_cores = 0;  // cores homebrew may actually schedule on
     uint32_t performance_cores = 0;
     std::string model_name;
@@ -124,6 +125,9 @@ public:
 };
 
 std::unique_ptr<Platform> create_platform();
+#ifdef __SWITCH__
+uint64_t horizon_allowed_core_mask();
+#endif
 
 // Estimates usable model memory: heap granted minus runtime reserve.
 uint64_t usable_model_memory(const HardwareProfile& hw);

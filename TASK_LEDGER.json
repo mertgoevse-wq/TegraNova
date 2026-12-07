@@ -178,6 +178,22 @@
       ]
     },
     {
+      "id": "M3-PROBE",
+      "title": "Opt-in deko3d FP32 matvec diagnostic with CPU reference",
+      "milestone": "M3",
+      "status": "CROSS_COMPILED",
+      "evidence": ["switch/diag/source/gpu_probe.cpp", "switch/diag/source/gpu_probe.comp"],
+      "acceptance": "Run on hardware and record numerical parity, participating cores and timings"
+    },
+    {
+      "id": "WIN-CLOUD-CHAT",
+      "title": "Windows hosted text chat with Kilo Gateway, NVIDIA NIM, Groq and OpenRouter",
+      "milestone": "M6",
+      "status": "HOST_TESTED",
+      "evidence": ["src/providers/cloud_chat.cpp", "tests/test_cloud_chat.cpp", "docs/CLOUD_CHAT.md"],
+      "acceptance": "Send explicit text chat over HTTPS and parse text replies with no automatic fallback"
+    },
+    {
       "id": "M3-GPU",
       "title": "GPU compute backends (deko3d / Vulkan-NVK)",
       "milestone": "M3",

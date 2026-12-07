@@ -16,6 +16,7 @@
 #include "tn/log.hpp"
 #include "tn/platform.hpp"
 #include "tn/version.hpp"
+#include "gpu_probe.hpp"
 
 int main(int argc, char** argv) {
     (void)argc;
@@ -43,12 +44,21 @@ int main(int argc, char** argv) {
     } else {
         std::printf("\nJSON export failed: %s\n", st.message.c_str());
     }
-    std::printf("\nPress + to exit.\n");
+    std::printf("\nY: run experimental GPU probe. +: exit.\n");
     consoleUpdate(nullptr);
 
     while (appletMainLoop()) {
         padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & HidNpadButton_Plus) break;
+        const u64 down = padGetButtonsDown(&pad);
+        if (down & HidNpadButton_Plus) break;
+        if (down & HidNpadButton_Y) {
+            std::printf("Running CPU/GPU FP32 matvec probe...\n");
+            consoleUpdate(nullptr);
+            const tn::Json probe = run_gpu_probe();
+            const auto saved = probe.write_file(tn::fs::join(paths.diagnostics, "gpu-probe.json"));
+            std::printf("%s\n", probe.dump(2).c_str());
+            if (!saved.ok()) std::printf("GPU report export failed: %s\n", saved.message.c_str());
+        }
         consoleUpdate(nullptr);
     }
     consoleExit(nullptr);

@@ -95,13 +95,9 @@ public:
                                                                                              : OperatingMode::Unknown);
 
         u64 value = 0;
-        // CoreMask is the set of cores this process may be scheduled on. Homebrew
-        // applets typically get 3 of the 4 A57 cores; applications can get 4.
-        if (R_SUCCEEDED(svcGetInfo(&value, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) {
-            hw.cpu.usable_cores = popcount64(value);
-        }
+        hw.cpu.allowed_core_mask = horizon_allowed_core_mask();
+        hw.cpu.usable_cores = hw.cpu.allowed_core_mask ? popcount64(hw.cpu.allowed_core_mask) : 1;
         hw.cpu.logical_cores = 4;  // documented: Cortex-A57 x4
-        if (hw.cpu.usable_cores == 0) hw.cpu.usable_cores = 3;
         hw.cpu.model_name = "ARM Cortex-A57 (4 cores, documented)";
         hw.cpu.isa = "ARMv8-A (AArch64)";
         hw.cpu.neon = true;
@@ -186,6 +182,12 @@ private:
 };
 
 }  // namespace
+
+uint64_t horizon_allowed_core_mask() {
+    u64 mask = 0;
+    if (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) return 0;
+    return mask & 0xFu;
+}
 
 std::unique_ptr<Platform> create_platform() { return std::make_unique<HorizonPlatform>(); }
 

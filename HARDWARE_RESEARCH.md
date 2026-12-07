@@ -83,10 +83,21 @@ applications usually receive three cores.
 - **UNVERIFIED:** whether an applet-mode homebrew process is additionally
   restricted to three cores, and whether core 3 is schedulable at all.
 
-TegraNova therefore does **not** hardcode 4 threads. `M0` calls
-`svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)`, counts the set
-bits, tries to create that many worker threads, and records the result. The
-default profile uses `min(3, allowed_cores)` until a measurement exists.
+By default, the inference pool uses one participant per allowed core, including the caller.
+A lower explicit thread count remains available for comparison.
+
+### Runtime implementation
+
+The CPU pool uses the Horizon process mask through libnx. It starts workers on the allowed
+cores other than the caller's current core, with a single-thread fallback when the mask is
+unavailable. The diagnostic report persists the mask and the Y probe records the cores
+observed during the test. The app does not change the process's allowed mask. The A53 cluster
+has no exposure as additional CPUs to homebrew; NVIDIA's embedded data sheet describes a
+four-core A57 SMP complex. The 256 documented Maxwell lanes are exercised by compute shader
+dispatch. Parallel work, occupancy and memory bandwidth determine their use.
+[NVIDIA embedded data sheet](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/2X/1/1eecf66463f700c4515bfe091b2a0f6527d13571.pdf) ·
+[NVIDIA Tegra X1 whitepaper](https://images.nvidia.com/content/pdf/tegra/Tegra-X1-whitepaper-v1.0.pdf) ·
+[deko3d compute API](https://github.com/devkitPro/deko3d/blob/master/Primer.md)
 
 ### 1.3 Clock behaviour
 

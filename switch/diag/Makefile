@@ -27,7 +27,7 @@ CFLAGS    :=  -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES)
 CFLAGS    +=  $(INCLUDE) -D__SWITCH__ -DTEGRANOVA_SWITCH=1
 CXXFLAGS  :=  $(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti
 LDFLAGS   =   -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
-LIBS      :=  -lnx
+LIBS      :=  -ldeko3d -lnx
 LIBDIRS   :=  $(PORTLIBS) $(LIBNX)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
@@ -37,7 +37,7 @@ export VPATH    :=  $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
 export DEPSDIR  :=  $(CURDIR)/$(BUILD)
 CFILES          :=  $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES        :=  $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
-export OFILES   :=  $(CPPFILES:.cpp=.o) $(CFILES:.c=.o)
+export OFILES   :=  $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) gpu_shader.o
 ifeq ($(strip $(CPPFILES)),)
 export LD       :=  $(CC)
 else
@@ -63,5 +63,8 @@ DEPENDS := $(OFILES:.o=.d)
 all: $(OUTPUT).nro
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf: $(OFILES)
-$(OFILES_SRC): $(HFILES_BIN)
+gpu_probe.dksh: $(TOPDIR)/source/gpu_probe.comp
+	uam -s comp -o $@ $<
+gpu_shader.o: $(TOPDIR)/source/gpu_shader.S gpu_probe.dksh
+	$(CC) $(ARCH) -c -o $@ $<
 endif

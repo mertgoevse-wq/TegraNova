@@ -52,8 +52,15 @@ DiagReport collect_diagnostics(const HardwareProfile& hw, const std::string& bui
     add("applet", "Applet vs application mode", hw.applet_mode ? "applet" : "application",
         hw.applet_mode_measured ? "measured" : "assumed");
     add("cpu", "CPU", hw.cpu.model_name, measured_src);
-    add("cpu_cores", "Logical cores", std::to_string(hw.cpu.logical_cores), measured_src);
-    add("cpu_usable", "Usable homebrew cores", std::to_string(hw.cpu.usable_cores), measured_src);
+    add("cpu_cores", "Logical cores", std::to_string(hw.cpu.logical_cores), measured ? "documented" : measured_src);
+    add("cpu_usable", "Usable homebrew cores", std::to_string(hw.cpu.usable_cores),
+        measured && !hw.cpu.allowed_core_mask ? "assumed" : measured_src);
+    if (measured) {
+        char mask[24];
+        std::snprintf(mask, sizeof(mask), "0x%llx", static_cast<unsigned long long>(hw.cpu.allowed_core_mask));
+        add("cpu_core_mask", "Allowed core mask", hw.cpu.allowed_core_mask ? mask : "unavailable",
+            hw.cpu.allowed_core_mask ? "measured" : "unavailable");
+    }
     add("cpu_freq", "CPU clock", hw.cpu.frequency_hz ? human_hz(hw.cpu.frequency_hz) : "unknown",
         hw.cpu.frequency_measured ? "measured" : "unavailable");
     add("isa", "Instruction set", hw.cpu.isa.empty() ? "unknown" : hw.cpu.isa, measured_src);

@@ -202,7 +202,7 @@ tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, con
     (void)paths;
     Engine::Options opts;
     opts.n_ctx = settings.context;
-    opts.n_threads = settings.threads;
+    opts.n_threads = settings.threads;  // 0 uses every core allowed by Horizon
     return Engine::load(path, opts, &hw);
 }
 

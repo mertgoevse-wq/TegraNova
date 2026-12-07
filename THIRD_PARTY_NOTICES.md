@@ -7,7 +7,7 @@ revision is known.
 
 No leaked Nintendo SDKs, proprietary keys, firmware blobs or unauthorised system
 files are used anywhere in this repository. The build targets the public
-devkitPro toolchain and libnx only.
+devkitPro toolchain and libnx. The diagnostic NRO also links the public deko3d library.
 
 ---
 
@@ -16,7 +16,7 @@ devkitPro toolchain and libnx only.
 | Component | Version / pin | Licence | Use |
 |---|---|---|---|
 | **libnx** | planned: devkitA64 `switch-dev`, observed upstream `34f912a26472` (2026-11-29) | **ISC** (not MIT — corrected here) | Horizon userland API: startup, heap, services, input, sockets, threads |
-| **deko3d** | planned: `switch-dev` package, observed `373bfd43d8b2` (2026-10-17) | **Zlib** | Native graphics; future compute backend |
+| **deko3d** | devkitPro `deko3d-0.5.0-1`, upstream `5cc144dcf5606fbcd78430f6c62923546e5f9cf4` | **Zlib** ([licence text](third_party/deko3d/LICENSE)) | FP32 compute in the diagnostic NRO |
 | **newlib (devkitA64)** | shipped with devkitA64 | BSD-style / LGPL-with-exception (toolchain runtime) | C runtime |
 | **devkitPro toolchain** (GCC for AArch64, binutils, switch-tools) | installed via devkitPro pacman | GPL-family with the standard toolchain exceptions | Build only; not linked into the NRO beyond the runtime above |
 
@@ -131,7 +131,7 @@ These are recorded so the licence position is decided before code lands.
 | `stb_image.h` (nothings/stb) | Public domain / MIT (dual) | Decoding hub preview images | Not vendored |
 | mbedTLS | Apache-2.0 | TLS for the console build | Not integrated yet |
 | Mesa / NVK (`danfromtico/mesa-switch`, `jhuz0/nvk-switch`) | MIT (Mesa); wrapper repos: NOASSERTION / GPL-2.0 | Experimental Vulkan route | Not adopted; licence review required before adoption |
-| `uam` shader compiler | Mesa/nouveau-derived (NOASSERTION upstream); used as a **build-time tool**, output is data | Compile GLSL compute shaders to `.dksh` for deko3d | Not integrated |
+| `uam` shader compiler | Mesa/nouveau-derived (NOASSERTION upstream); used as a **build-time tool**, output is data | Compile GLSL compute shaders to `.dksh` for deko3d | devkitPro `uam-1.1.0-1` for the diagnostic NRO |
 
 ## 8. Attribution in binaries
 
@@ -142,7 +142,7 @@ At minimum the distribution credits:
 
 - TegraNova AI Studio — GPL-3.0-or-later.
 - libnx — ISC.
-- deko3d — Zlib (once linked).
+- deko3d — Zlib (diagnostic NRO).
 - stb_truetype/stb_image_write — Public domain / MIT (dual).
 - Inter typeface subset — SIL Open Font License 1.1.
 - GGUF format and quantisation layouts derived from ggml (MIT); see this file.

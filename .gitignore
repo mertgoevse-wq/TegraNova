@@ -27,6 +27,7 @@ testdata/models/
 
 # Local settings and secrets
 config/settings.json
+config/credentials.json
 **/.env
 **/.env.*
 *.pem
