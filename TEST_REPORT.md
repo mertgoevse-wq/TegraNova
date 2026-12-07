@@ -16,11 +16,12 @@ Nothing was executed on Nintendo Switch hardware.
 ## 2. Automated host tests
 
 Command: `./build/host/Release/tn_tests.exe`
-Result: **35 tests, 360 checks, 0 failures** (run twice, deterministic).
+Result: **37 tests, 375 checks, 0 failures** (run twice, deterministic).
 
 | Suite | Tests | What is covered |
 |---|---|---|
 | `test_core.cpp` | 9 | JSON parse/serialize/unicode/depth-limit rejection, SHA-256 known vectors + streaming, fs atomic write/space/path join/list sorted |
+| `test_api_socket.cpp` | 2 | Real listener on an ephemeral port: HTTP 200 for `/api/version` and `/api/tags`, 404 for an unknown route, 401 without a token and 200 with it; server stops cleanly |
 | `test_api.cpp` | 8 | `/api/version`, `/api/tags`, `/v1/models` shape, 404/wrong method, honest 503/501, 400 on bad JSON, bearer auth accept/reject, LAN opt-in forces auth, loopback detection, token uniqueness, param parsing, single-key `/api/pull` body |
 | `test_download.cpp` | 8 | Free-space preflight, enqueue refusal when disk too small (no HTTP), resume with `Range: bytes=9-` + atomic finish, SHA-256 mismatch removes `.part`, size mismatch keeps `.part`, cancel removes `.part`, already-complete detection, queue roundtrip + malformed task rejection |
 | `test_hub.cpp` | 5 | HF search URL + query encoding + auth header, list parsing with `Link` cursor, malformed JSON and 401/403/500/transport errors, model info siblings/LFS/gating, percent-encoded resolve paths, Civitai search/NSFW filter/versions/files/images |
@@ -35,8 +36,8 @@ on-device behaviour (blocked).
 
 | Target | Command | Result |
 |---|---|---|
-| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 917,537 bytes → sha256 `876163c6…711a7f` |
-| `TegraNovaDiag.nro` | `make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `df9413aa…34a7d9a` |
+| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 929,825 bytes → sha256 `13f1b44e…19071` |
+| `TegraNovaDiag.nro` | `make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `1bf52c52…d0909` |
 
 Warnings on AArch64: GCC `-Wdangling-pointer`/`-Wmaybe-uninitialized` notes from `Json` copies.
 Reviewed; the real cases (iterating `to_json().members()` in `server.cpp`) were fixed. No errors.
@@ -48,7 +49,8 @@ prove the app boots, renders, allocates or infers on a console.
 
 | Check | Method | Outcome |
 |---|---|---|
-| Real CPU inference | `tegranova run -m …Q8_0.gguf --prompt "The capital of France is" -n 16 --temp 0` | `" Paris. Paris is the largest city in France and"`; matches llama.cpp greedy output for the same model |
+| Real CPU inference | `tegranova run -m …Q8_0.gguf --prompt "The capital of France is" -n 40 --temp 0` | `The capital of France is Paris.` (14 prompt tokens, 7 generated, EOS); matches llama.cpp greedy output for the same model |
+| HTTP API over a socket | `tegranova serve -m … --port 11559`, then `curl /api/version` and `/api/generate` | `{"version":"0.1.0"}`; real completion `", and I'm"` for 4 tokens at 48.5 tok/s |
 | Tokenizer parity | `tegranova tokenize` vs `llama-tokenize` on the same GGUF | identical IDs for tested prompts |
 | Streaming chat | `tegranova chat` and `--screen chat` capture | tokens streamed; 37.5 tok/s sample on 1600×900 render |
 | Benchmark | `tegranova bench -t 4` | Q8_0 40.2 pp / 29.7 tg tok/s; Q4_K_M 16.3 pp / 20.4 tg tok/s (host) |

@@ -153,13 +153,16 @@ sdmc:/switch/TegraNova/
 
 ## Local API
 
-Disabled by default. `tegranova serve --port 11434` (host) enables an Ollama-shaped API on
-loopback: `/api/version`, `/api/tags`, `/api/ps`, `/api/show`, `/api/generate`, `/api/chat`
-(NDJSON streaming `done` chunks), `/api/pull` (requires a configured hub + download manager),
-`/api/delete`, plus `/v1/models` and `/v1/chat/completions` (SSE). `/v1/images/generations`
-answers `501` with an explanation — no diffusion engine exists. LAN binding requires
-`--host 0.0.0.0 --token …` and is logged visibly; there is no background service on Horizon, so
-the API dies with the app.
+Disabled by default. `tegranova serve -m <model.gguf> --port 11434` (host) enables an
+Ollama-shaped API on loopback: `/api/version`, `/api/tags`, `/api/ps`, `/api/show`,
+`/api/generate`, `/api/chat` (NDJSON streaming), `/api/pull` (requires a configured hub +
+download manager), `/api/delete`, plus `/v1/models` and `/v1/chat/completions` (SSE).
+`/v1/images/generations` answers `501` with an explanation — no diffusion engine exists.
+
+Loopback serving is unauthenticated unless a token is configured. LAN binding is opt-in with
+`--lan` (optional `--token <value>`, otherwise one is generated and printed) and is logged
+visibly; `--no-token` is refused for LAN. There is no background service on Horizon, so the API
+dies with the process. The console NRO does not start the listener yet — `serve` is the host CLI.
 
 ```bash
 curl -s http://127.0.0.1:11434/api/tags
@@ -205,16 +208,17 @@ measured.
 `dist/switch/TegraNovaDiag.nro`, checksums in `dist/SHA256SUMS`:
 
 ```
-980b497a4543d93ac47e930f556d3b98793223c6f0ba8e0b4f9b207a32d0b5b0  TegraNova-Switch-v0.1.0.zip
-876163c689d118201d94d52c819ce935d5ef4ccb4aa32ca95eb7c1dccc711a7f  switch/TegraNova.nro
-df9413aa927bd2f6d0c816dab7a986e323dae8779dda9f5133e0b93f634a7d9a  switch/TegraNovaDiag.nro
+17211f5d118792140cbc66b193dc48e2f04f6f378bf0b9e35416abecd788b5d1  TegraNova-Switch-v0.1.0.zip
+13f1b44e5af64d59247d7dc488cc8828fce903b9403a1e7af34bba40d8719071  switch/TegraNova.nro
+1bf52c528511ead3f2fe547ac8e8cd17546c38b2c13e2ce790e2804f085d0909  switch/TegraNovaDiag.nro
 ```
 
 Rebuild the ZIP with `bash scripts/package_switch.sh` (regenerates `dist/SHA256SUMS`).
 
 ## License
 
-GPL-3.0-or-later (`SPDX-License-Identifier: GPL-3.0-or-later` in every source file). Third-party
-components and derived formats are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+GPL-3.0-or-later (`SPDX-License-Identifier: GPL-3.0-or-later` in every source file). The full
+text is in [LICENSE](LICENSE). Third-party components (stb, Inter) and derived formats are listed
+in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Nintendo, Tegra, Switch and related marks belong to their owners; this project ships no
 Nintendo code, keys or firmware.

@@ -165,8 +165,9 @@ tests call `handle()` directly.
 - Themes: Dark, Midnight, Nord, Light; languages EN/DE; Simple mode hides expert screens.
 - On device: `switch/app/source/main.cpp` binds libnx framebuffer (`framebufferMakeLinear`,
   RGBA8888, 2 buffers), `padUpdate`/`padGetButtonsDown`, `hidGetTouchScreenStates`, and swkbd for
-  chat input. Rendering is synchronous per frame; generation runs on a worker thread so the UI
-  stays responsive and B cancels.
+  chat input. Rendering is synchronous per frame; generation runs on the main thread and the
+  token callback redraws the frame and polls B every couple of tokens, which keeps the screen
+  alive at console speeds and lets B cancel. Moving generation to a platform thread is planned.
 
 ## 9. Platform abstraction
 

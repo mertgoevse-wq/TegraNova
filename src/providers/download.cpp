@@ -117,10 +117,41 @@ bool DownloadManager::storage_preflight(const std::string& dir, uint64_t needed_
     return true;
 }
 
+namespace {
+
+// Derive a safe local filename from a URL. Provider URLs may contain query
+// strings or hostile path segments; only the last path segment is kept, and any
+// character that could escape the download directory is replaced.
+std::string safe_filename(const std::string& url) {
+    std::string path = url;
+    const size_t query = path.find_first_of("?#");
+    if (query != std::string::npos) path = path.substr(0, query);
+    std::string name = fs::basename(path);
+    for (char& c : name) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 0x20 || c == '\\' || c == '/' || c == ':' || c == '*' || c == '"' || c == '<' || c == '>' ||
+            c == '|' || c == '?' || c == '#')
+            c = '_';
+    }
+    if (name.empty() || name == "." || name == "..") name = "download.bin";
+    while (name.find("..") != std::string::npos) name.replace(name.find(".."), 2, "__");
+    if (name.size() > 180) {
+        const std::string ext = fs::extension(name);
+        name = name.substr(0, 180 - (ext.size() + 1)) + "." + ext;
+    }
+    return name;
+}
+
+}  // namespace
+
 Result<size_t> DownloadManager::enqueue(DownloadTask task) {
     if (task.id.empty()) task.id = "dl-" + std::to_string(Clock::monotonic_ns());
     if (task.dest_path.empty()) {
-        task.dest_path = fs::join(dir_, fs::basename(task.url));
+        task.dest_path = fs::join(dir_, safe_filename(task.url));
+    } else if (task.dest_path.find("..") != std::string::npos) {
+        // Caller-supplied paths stay as given (the hub builds them inside the
+        // model root) but may never traverse upwards.
+        return Result<size_t>::failure(Code::InvalidArgument, "invalid download destination: " + task.dest_path);
     }
     if (fs::exists(task.dest_path) && !task.expected_sha256.empty()) {
         auto existing = sha256_file(task.dest_path);

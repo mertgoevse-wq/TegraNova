@@ -33,8 +33,9 @@ wsl -d Ubuntu -u root -- bash -lc '
   cd /root/tnbuild/switch/app && make -j4 && cd ../diag && make -j4'
 ```
 
-The expected greedy completion for the prompt above is `" Paris. Paris is the largest city in
-France and"` (verified against llama.cpp for the same GGUF and sampler settings).
+Run it with `-n 40 --temp 0`: the expected greedy completion is `The capital of France is Paris.`
+(14 prompt tokens, 7 generated, then EOS), identical to llama.cpp for the same GGUF and sampler
+settings.
 
 ## 3. On-console test procedure (the missing evidence)
 

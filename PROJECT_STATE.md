@@ -12,9 +12,9 @@ cross-compiled, never run on a console; no GPU, diffusion or video engine.**
 
 | Artifact | Size | SHA-256 |
 |---|---|---|
-| `dist/switch/TegraNova.nro` | 917,537 B | `876163c689d118201d94d52c819ce935d5ef4ccb4aa32ca95eb7c1dccc711a7f` |
-| `dist/switch/TegraNovaDiag.nro` | 413,729 B | `df9413aa927bd2f6d0c816dab7a986e323dae8779dda9f5133e0b93f634a7d9a` |
-| `dist/TegraNova-Switch-v0.1.0.zip` | 649,588 B | `980b497a4543d93ac47e930f556d3b98793223c6f0ba8e0b4f9b207a32d0b5b0` |
+| `dist/switch/TegraNova.nro` | 929,825 B | `13f1b44e5af64d59247d7dc488cc8828fce903b9403a1e7af34bba40d8719071` |
+| `dist/switch/TegraNovaDiag.nro` | 413,729 B | `1bf52c528511ead3f2fe547ac8e8cd17546c38b2c13e2ce790e2804f085d0909` |
+| `dist/TegraNova-Switch-v0.1.0.zip` | 655,409 B | `17211f5d118792140cbc66b193dc48e2f04f6f378bf0b9e35416abecd788b5d1` |
 | `build/host/Release/tegranova.exe` | host CLI | n/a (development build) |
 | `build/host/Release/tn_tests.exe` | host tests | n/a |
 
@@ -22,10 +22,9 @@ Hashes change whenever sources change; regenerate with `bash scripts/package_swi
 
 ## Verified in this cycle
 
-- Host build: MSVC 2022, CMake VS17 generator, zero errors; warnings limited to libstdc++
-  template noise from the AArch64 GCC 16.1.0 build.
-- Tests: **35 tests, 360 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
-  resume/hash/atomic, API routing/auth, UI state/input and JSON/SHA/fs core.
+- Host build: MSVC 2022, CMake VS17 generator, zero errors.
+- Tests: **37 tests, 375 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
+  resume/hash/atomic, API routing/auth **over a real socket**, UI state/input and JSON/SHA/fs core.
 - Cross-compile: both NROs link against libnx with devkitA64 GCC 16.1.0 (WSL Ubuntu, devkitPro).
 - Packaging: ZIP contains both NROs, the 27-directory SD tree and the German docs; `SHA256SUMS`
   verifies.
@@ -55,10 +54,17 @@ Hashes change whenever sources change; regenerate with `bash scripts/package_swi
 6. **API pull.** `/api/pull` needs a hub client + download manager injected; otherwise 501.
 7. **Performance on A57.** Host numbers do not transfer. Expect substantially lower tok/s on
    console; measure before quoting anything.
-8. **Warning debt.** AArch64 GCC emits `-Wdangling-pointer`/`-Wmaybe-uninitialized` notes from
-   `Json` copies in templates. Reviewed: the flagged `members()` temporaries in `server.cpp` were
-   real and are fixed; remaining notes are GCC false positives on small vectors. Keep an eye on
-   new ones.
+8. **Warning debt.** The clean AArch64 build emits ~200 warnings, mostly from the vendored stb
+   headers and GCC's template diagnostics (`-Wdangling-pointer`, `-Wmaybe-uninitialized`) around
+   small `Json` copies. The one real defect behind that family (iterating
+   `to_json().members()` on a temporary) is fixed and covered by tests. `Json` member-order
+   warnings were fixed by matching the constructor initialiser order. New warnings in our own
+   files should be treated as bugs; vendored-header noise is documented, not silenced.
+9. **Build reproducibility.** NRO hashes are not bit-identical across build directories because
+   `-g` embeds absolute paths. Rebuilding in `/root/tnbuild` reproduces the sizes and behaviour,
+   and the shipped `dist/` hashes are for the binaries in this tree only. A reproducible-build
+   pass (path stripping, `-ffile-prefix-map`) is a future task; do not present the ZIP as
+   byte-reproducible yet.
 
 ## Working commands
 

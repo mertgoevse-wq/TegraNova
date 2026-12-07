@@ -20,9 +20,18 @@ devkitPro toolchain and libnx only.
 | **newlib (devkitA64)** | shipped with devkitA64 | BSD-style / LGPL-with-exception (toolchain runtime) | C runtime |
 | **devkitPro toolchain** (GCC for AArch64, binutils, switch-tools) | installed via devkitPro pacman | GPL-family with the standard toolchain exceptions | Build only; not linked into the NRO beyond the runtime above |
 
-At the time of writing, **no third-party source is vendored** into
-`third_party/`. `third_party/` exists as the designated location and will be
-populated only with content whose licence is recorded here first.
+### 1.1 Vendored source (compiled into the binaries)
+
+| Component | Location | Revision | Licence | Use |
+|---|---|---|---|---|
+| **stb_truetype.h** (nothings/stb) | `third_party/stb/stb_truetype.h` | upstream `f4a71b1` era, v1.26 API | **Public domain / MIT (dual)** | TTF glyph rasterisation for the UI font |
+| **stb_image_write.h** (nothings/stb) | `third_party/stb/stb_image_write.h` | same era, v1.16 API | **Public domain / MIT (dual)** | PNG export of UI screenshots on the host |
+| **Inter typeface subset** | `data/fonts/Inter-Regular-subset.ttf`, embedded via `scripts/embed_font.py` into `src/ui/font_data.cpp` | Inter 4.x, Latin subset generated for this project | **SIL Open Font License 1.1** | UI text in the NRO and screenshots |
+
+These files are tracked in git and compiled into the NRO. Their licence texts are
+in `third_party/stb/LICENSE.stb` and `data/fonts/OFL.txt`; the Inter subset keeps
+the font's reserved name requirements (the subset is not sold and is used only as
+part of this GPL-3.0-or-later application).
 
 The optional local HTTP service uses no third-party HTTP library: the server and
 client are written against BSD sockets (libnx `socket` on Horizon, Winsock/POSIX
@@ -119,8 +128,8 @@ These are recorded so the licence position is decided before code lands.
 
 | Component | Licence | Planned use | Status |
 |---|---|---|---|
-| `stb_truetype.h` (nothings/stb) | Public domain / MIT (dual) | TTF rasterisation for the native UI | Not vendored |
-| Inter typeface | SIL Open Font License 1.1 | UI font (if stb_truetype is adopted) | Not vendored |
+| `stb_image.h` (nothings/stb) | Public domain / MIT (dual) | Decoding hub preview images | Not vendored |
+| mbedTLS | Apache-2.0 | TLS for the console build | Not integrated yet |
 | Mesa / NVK (`danfromtico/mesa-switch`, `jhuz0/nvk-switch`) | MIT (Mesa); wrapper repos: NOASSERTION / GPL-2.0 | Experimental Vulkan route | Not adopted; licence review required before adoption |
 | `uam` shader compiler | Mesa/nouveau-derived (NOASSERTION upstream); used as a **build-time tool**, output is data | Compile GLSL compute shaders to `.dksh` for deko3d | Not integrated |
 

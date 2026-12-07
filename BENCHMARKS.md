@@ -25,18 +25,26 @@ Notes:
 
 ## 2. Correctness checks tied to the numbers
 
-- Greedy parity with llama.cpp (`llama-cli`, same GGUF, `--temp 0`): `" Paris. Paris is the largest
-  city in France and"` — both produce this continuation for `"The capital of France is"`.
+- Greedy parity with llama.cpp (`llama-cli`, same GGUF, `--temp 0`): both answer
+  `The capital of France is Paris.` (14 prompt tokens, 7 generated, EOS) for
+  `"The capital of France is"`.
 - Tokenizer IDs match `llama-tokenize` for the tested prompts.
 - KV cache reuse across turns produces identical logits to a fresh prefill in the manual chat run
   (same seed, temp 0).
 
 ## 3. Estimates — Switch V1 (not measured, clearly labelled)
 
-Basis: Tegra X1 memory bandwidth 25.6 GB/s theoretical LPDDR4, ~55% achievable in practice
-(assumption), weights-only traffic for token generation, plus 20% overhead for KV reads and
-activations. Cortex-A57 at 1.02 GHz (handheld) / 1.78 GHz (docked), 4 cores but homebrew applets
-typically get 3.
+Basis: two independent bounds, neither measured on a console.
+
+1. **Bandwidth.** Moving the weights once per generated token: 145 MB/token at an assumed
+   8-12 GB/s effective LPDDR4 bandwidth for one A57 cluster gives 55-83 tok/s as a ceiling.
+2. **Compute.** 2 FLOP per parameter (multiply + add): 135M params = 0.27 GFLOP/token. Four A57
+   cores at ~1 GHz with NEON realistically deliver 8-20 GFLOP/s, i.e. 30-75 tok/s as a ceiling.
+
+Both ceilings are far above the listed ranges because real engines add dequantisation, attention
+and memory latency, and because no published homebrew measurement exists for this exact kernel.
+The ranges below apply a deliberately wide 10-20% efficiency factor to the tighter (compute)
+bound and round outward. They exist to set expectations and must be replaced by measurements.
 
 | Model (quant) | Weight bytes | Est. tg tok/s handheld | Est. tg tok/s docked | Est. model memory |
 |---|---|---|---|---|

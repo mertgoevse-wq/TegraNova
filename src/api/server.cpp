@@ -58,19 +58,18 @@ void close_socket(socket_t s) { ::close(s); }
 bool socket_would_block() { return errno == EAGAIN || errno == EWOULDBLOCK; }
 #endif
 
-struct WsaGuard {
-    WsaGuard() {
 #ifdef _WIN32
+// Winsock must stay initialised for as long as any socket lives. A scoped guard
+// that called WSACleanup() at the end of start() invalidated the listening
+// socket before accept_loop() ran, so initialise once per process instead.
+bool ensure_winsock() {
+    static const bool ok = [] {
         WSADATA data;
-        WSAStartup(MAKEWORD(2, 2), &data);
+        return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    return ok;
+}
 #endif
-    }
-    ~WsaGuard() {
-#ifdef _WIN32
-        WSACleanup();
-#endif
-    }
-};
 
 }  // namespace
 
@@ -118,7 +117,11 @@ bool ApiServer::is_loopback_address(const std::string& ip) {
 
 Status ApiServer::start() {
     if (running_.load()) return Status(Code::Busy, "API server already running");
-    WsaGuard guard;
+#ifdef TEGRANOVA_SWITCH
+    return Status(Code::Unsupported, "API server is not available in the console build yet");
+#elif defined(_WIN32)
+    if (!ensure_winsock()) return Status(Code::Network, "WSAStartup failed");
+#endif
     stop_.store(false);
     socket_t fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd == kInvalidSocket) return Status(Code::Network, "socket() failed");
@@ -729,9 +732,20 @@ ApiExchange ApiServer::handle_delete(const std::string& body) {
         return ex;
     }
     const std::string target = deps_.engine->info().path;
-    // Only delete files inside the configured data root and only GGUF model files.
-    const std::string root = config_.data_root;
-    if (root.empty() || target.rfind(root, 0) != 0 || fs::extension(target) != "gguf") {
+    const std::string base = fs::basename(target);
+    // Never delete a file the caller did not name: the loaded engine is the only
+    // model this endpoint may remove.
+    if (name != config_.model_name && name != base) {
+        ex.status = 400;
+        ex.body = error_body("only the loaded model can be deleted: " + base, 400).dump();
+        return ex;
+    }
+    // Only delete files inside the configured model root and only GGUF files.
+    // Compare with a separator so <root>Evil/x.gguf cannot pass a prefix test.
+    std::string root = config_.data_root;
+    if (!root.empty() && root.back() != '/') root.push_back('/');
+    if (root.empty() || target.rfind(root, 0) != 0 || target.find("..") != std::string::npos ||
+        fs::extension(target) != "gguf") {
         ex.status = 403;
         ex.body = error_body("refusing to delete a file outside the model directory", 403).dump();
         return ex;

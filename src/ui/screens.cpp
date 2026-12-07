@@ -11,7 +11,7 @@ namespace {
 
 constexpr int kBullet = 3;
 
-std::string pct_text(double v) {
+[[maybe_unused]] std::string pct_text(double v) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%.0f%%", v);
     return buf;
@@ -258,7 +258,6 @@ void UiRenderer::draw_video(Canvas& c) {
 
 void UiRenderer::draw_hub(Canvas& c, bool civitai) {
     const Rect area = content_area();
-    const float gap = S(14.0f);
     const std::string title = civitai ? "Civitai" : "Hugging Face";
     const std::string endpoint = civitai ? "civitai.com/api/v1/models" : "huggingface.co/api/models";
 

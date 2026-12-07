@@ -39,7 +39,11 @@ UiState g_state;
 Screen g_screen = Screen::Dashboard;
 int g_selected_model = 0;
 std::vector<std::string> g_model_paths;
+std::vector<UiChatMessage> g_chat;  // survives refresh_state(), persisted to chats/session.json
 bool g_generating = false;
+const HardwareProfile* g_hw = nullptr;
+const Paths* g_paths = nullptr;
+const Settings* g_settings = nullptr;
 
 void blit(Canvas& canvas, u32 stride) {
     auto* dst = static_cast<uint8_t*>(framebufferBegin(&g_fb, &stride));
@@ -107,6 +111,14 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
                                            g_model_paths[static_cast<size_t>(g_selected_model % g_model_paths.size())]));
     g_state = build_ui_state(in);
     if (!selected.empty() && !g_engine) g_state.model_name = fs::basename(selected);
+    // build_ui_state() cannot know about the device session or the list cursor,
+    // so re-apply them here; otherwise every refresh wipes the conversation.
+    g_state.chat = g_chat;
+    g_state.selection = g_selected_model;
+    if (g_generating) {
+        g_state.notice = "generating... B cancels";
+        g_state.notice_tone = "info";
+    }
 }
 
 void scan_models(const Paths& paths) {
@@ -116,6 +128,19 @@ void scan_models(const Paths& paths) {
     for (const auto& name : *files) {
         if (fs::extension(name) == "gguf") g_model_paths.push_back(fs::join(fs::join(paths.models, "llm"), name));
     }
+    if (g_selected_model >= static_cast<int>(g_model_paths.size())) g_selected_model = 0;
+}
+
+// Restore the last conversation so a reboot does not lose the transcript.
+void load_chat(const Paths& paths) {
+    g_chat.clear();
+    auto session = ChatSession::load(fs::join(paths.chats, "session.json"));
+    if (!session.ok()) return;
+    for (const auto& e : session->history()) {
+        if (e.role == "system") continue;
+        g_chat.push_back(UiChatMessage{e.role, e.content, ""});
+    }
+    if (!g_chat.empty()) TN_INFO("chat", "restored %zu messages", g_chat.size());
 }
 
 tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, const Paths& paths, const Settings& settings) {
@@ -147,7 +172,7 @@ int console_ui(const HardwareProfile& hw) {
     return 0;
 }
 
-void generate_reply(const Paths& paths) {
+void generate_reply(Canvas& canvas, const Paths& paths) {
     if (!g_engine) return;
     GenerationParams params;
     params.max_tokens = 160;
@@ -156,39 +181,47 @@ void generate_reply(const Paths& paths) {
     params.repeat_penalty = 1.1f;
     std::vector<ChatMessage> messages;
     messages.push_back({"system", "You are a concise assistant running offline on a Nintendo Switch."});
-    for (const auto& m : g_state.chat)
+    for (const auto& m : g_chat)
         if (m.role == "user" || m.role == "assistant") messages.push_back({m.role, m.text});
     const std::string prompt = g_engine->chat_template().format(messages);
-    g_state.chat.push_back(UiChatMessage{"assistant", "", ""});
+    g_chat.push_back(UiChatMessage{"assistant", "", ""});
     g_generating = true;
+    refresh_state(*g_hw, *g_paths, *g_settings);
+    draw_frame(canvas);
     int since_draw = 0;
     auto stats = g_engine->generate_text(
         prompt, params,
         [&](int32_t, const std::string& piece) {
-            g_generating = false;
-            g_state.chat.back().text += piece;
-            // Keep the UI responsive: redraw a few times per second at most.
-            if (++since_draw >= 8) {
+            g_chat.back().text += piece;
+            // Redraw while generating: at console speeds a token arrives rarely
+            // enough that this is cheap, and it proves the UI is still alive.
+            if (++since_draw >= 2) {
                 since_draw = 0;
+                refresh_state(*g_hw, *g_paths, *g_settings);
+                draw_frame(canvas);
                 padUpdate(&g_pad);
                 if (padGetButtonsDown(&g_pad) & HidNpadButton_B) g_engine->cancel();
             }
             return true;
         },
         true);
-    g_generating = false;
     if (stats.ok()) {
         char meta[96];
-        std::snprintf(meta, sizeof(meta), "%.1f tok/s · %u tokens", stats->gen_tokens_per_s(), stats->generated_tokens);
-        g_state.chat.back().meta = meta;
+        std::snprintf(meta, sizeof(meta), "%.1f tok/s - %u tokens", stats->gen_tokens_per_s(), stats->generated_tokens);
+        g_chat.back().meta = meta;
         TN_INFO("engine", "generated %u tokens at %.2f tok/s", stats->generated_tokens, stats->gen_tokens_per_s());
-        ChatSession session;
-        for (const auto& m : g_state.chat) session.add(m.role, m.text);
-        fs::ensure_dirs(paths.chats);
-        session.save(fs::join(paths.chats, "session.json"));
     } else {
-        g_state.chat.back().text = "Error: " + stats.status.message;
+        g_chat.back().text = "Error: " + stats.status.message;
+        g_chat.back().meta = "failed";
     }
+    g_generating = false;
+    ChatSession session;
+    for (const auto& m : g_chat) session.add(m.role, m.text);
+    fs::ensure_dirs(paths.chats);
+    const Status saved = session.save(fs::join(paths.chats, "session.json"));
+    if (!saved.ok()) TN_WARN("chat", "session save failed: %s", saved.message.c_str());
+    refresh_state(*g_hw, *g_paths, *g_settings);
+    draw_frame(canvas);
 }
 
 }  // namespace
@@ -210,7 +243,11 @@ int main(int argc, char** argv) {
     Settings settings;
     load_settings(&settings, paths);
     settings.validate();
+    g_hw = &hw;
+    g_paths = &paths;
+    g_settings = &settings;
     scan_models(paths);
+    load_chat(paths);
 
     auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
     if (!font.ok()) {
@@ -277,12 +314,23 @@ int main(int argc, char** argv) {
         if (g_screen == Screen::Chat && (down & HidNpadButton_X)) {
             const std::string text = ask_text("Message to TegraNova");
             if (!text.empty()) {
-                g_state.chat.push_back(UiChatMessage{"user", text, ""});
+                g_chat.push_back(UiChatMessage{"user", text, ""});
                 draw_frame(canvas);
-                generate_reply(paths);
-                refresh_state(hw, paths, settings);
+                generate_reply(canvas, paths);
                 dirty = true;
             }
+        }
+
+        if (g_screen == Screen::Models && !g_model_paths.empty() &&
+            (down & (HidNpadButton_L | HidNpadButton_R))) {
+            const int count = static_cast<int>(g_model_paths.size());
+            if (down & HidNpadButton_R) g_selected_model = (g_selected_model + 1) % count;
+            if (down & HidNpadButton_L) g_selected_model = (g_selected_model + count - 1) % count;
+            g_state.notice = "Selected: " + fs::basename(g_model_paths[static_cast<size_t>(g_selected_model)]) +
+                             "  (A loads, L/R changes)";
+            g_state.notice_tone = "info";
+            refresh_state(hw, paths, settings);
+            dirty = true;
         }
 
         if (g_screen == Screen::Models && (down & HidNpadButton_A)) {
@@ -304,19 +352,31 @@ int main(int argc, char** argv) {
         }
 
         if (down & HidNpadButton_Y) {
-            auto loaded = load_selected(hw, paths, settings);
-            if (loaded.ok() && *loaded) {
-                Engine& engine = **loaded;
+            // Never load a second engine while one is resident: that doubles the
+            // memory footprint and is the fastest way to OOM an applet.
+            Engine* engine = g_engine.get();
+            std::unique_ptr<Engine> temporary;
+            Status load_status = Status::success();
+            if (!engine) {
+                auto loaded = load_selected(hw, paths, settings);
+                if (loaded.ok()) {
+                    temporary = std::move(*loaded);
+                    engine = temporary.get();
+                } else {
+                    load_status = loaded.status;
+                }
+            }
+            if (engine) {
                 GenerationParams params;
                 params.max_tokens = 32;
                 params.temperature = 0.0f;
-                auto stats = engine.generate_text("The quick brown fox jumps over the lazy dog. ", params, nullptr, true);
+                auto stats = engine->generate_text("The quick brown fox jumps over the lazy dog. ", params, nullptr, true);
                 g_state.notice = stats.ok() ? "Benchmark: " + std::to_string(stats->prompt_tokens_per_s()) +
                                                   " prompt / " + std::to_string(stats->gen_tokens_per_s()) + " gen tok/s"
                                             : stats.status.message;
                 g_state.notice_tone = stats.ok() ? "success" : "danger";
             } else {
-                g_state.notice = loaded.status.message;
+                g_state.notice = load_status.message;
                 g_state.notice_tone = "danger";
             }
             dirty = true;

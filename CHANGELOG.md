@@ -59,6 +59,22 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
   type, `hosversionGet()` + `HOSVER_*` instead of nonexistent accessors.
 - `usable_model_memory()` moved from the desktop platform into `src/memory` so the Horizon build
   and diagnostics link without desktop code.
+- `tegranova serve` never accepted a connection: a scoped Winsock guard called `WSACleanup()`
+  before `accept()` ran, invalidating the listening socket. Winsock is now initialised once per
+  process, and a real socket test covers `/api/version`, `/api/tags`, 404 and bearer auth.
+- Loopback serving no longer demands a token by default; LAN (`--lan`) still forces one.
+- Device chat lost its transcript because every `refresh_state()` rebuilt `UiState` from scratch.
+  The session now lives in a device-side vector, is restored from `chats/session.json` on start,
+  saved after each turn and re-applied after refreshes; the token callback redraws so the screen
+  is not frozen during generation.
+- Model selection on the Models screen: L/R cycles the scanned GGUF list, A loads or unloads the
+  selected file; the benchmark key reuses a resident engine instead of loading a second copy.
+- `/api/delete` now refuses to delete a model whose name was not requested and compares the path
+  with a trailing separator, closing both a wrong-file and a prefix-escape bug.
+- Download filenames derived from URLs are sanitised (query strings, separators, `..`, control
+  characters) so a hostile provider name cannot escape the download directory.
+- README/BENCHMARKS/ROADMAP/TEST_REPORT/HANDOFF quoted a stale greedy completion; the verified
+  output is `The capital of France is Paris.` (14 prompt tokens, 7 generated, EOS).
 
 ### Known limitations
 - No hardware test; all on-console claims are `BLOCKED`.

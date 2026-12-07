@@ -11,6 +11,8 @@ switch/app/build/
 switch/diag/build/
 switch/app/TegraNova.nro
 switch/diag/TegraNovaDiag.nro
+# release NROs are tracked on purpose so a clone can install without rebuilding
+!dist/switch/*.nro
 
 # Release staging (dist/switch and dist/*.zip are release artifacts, kept on purpose)
 dist/pkg/

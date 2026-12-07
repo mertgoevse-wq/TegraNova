@@ -192,7 +192,7 @@
       "milestone": "M10",
       "status": "HOST_TESTED",
       "evidence": ["src/api/server.cpp", "tests/test_api.cpp", "tools/cli/main.cpp serve"],
-      "verified_by": ["8 API tests", "host smoke"],
+      "verified_by": ["8 in-process API tests", "2 real socket tests", "host curl smoke with live generation"],
       "blocked_by": ["not started inside NRO"],
       "acceptance": "Socket-level integration test + console listener with token",
       "dependencies": ["M2-ENGINE"]
@@ -205,7 +205,7 @@
       "evidence": ["scripts/package_switch.sh", "dist/SHA256SUMS", "docs/INSTALL_DE.md", "docs/TROUBLESHOOTING_DE.md", "docs/MODEL_DOWNLOAD_DE.md"],
       "verified_by": ["zip -T / testzip", "sha256sum -c"],
       "blocked_by": ["README must exist before packaging to be included"],
-      "acceptance": "Fresh machine reproduces ZIP byte-for-byte",
+      "acceptance": "Fresh machine reproduces the ZIP contents; byte-identical hashes need a reproducible-build pass (debug paths currently embed the build directory)",
       "dependencies": ["M1-APP"]
     },
     {
@@ -214,7 +214,7 @@
       "milestone": "QA",
       "status": "HOST_TESTED",
       "evidence": ["tests/test_core.cpp", "tests/test_hub.cpp", "tests/test_download.cpp", "tests/test_api.cpp", "tests/test_ui.cpp"],
-      "verified_by": ["35 tests, 360 checks, 0 failures"],
+      "verified_by": ["37 tests, 375 checks, 0 failures (includes a real socket API test)"],
       "blocked_by": ["no hardware tests", "no socket-level SSE test"],
       "acceptance": "Hardware acceptance suite added alongside console run",
       "dependencies": []

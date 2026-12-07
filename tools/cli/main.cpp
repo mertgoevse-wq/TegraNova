@@ -648,7 +648,9 @@ int cmd_serve(const Args& a) {
     cfg.enabled = true;
     cfg.port = static_cast<uint16_t>(a.port > 0 ? a.port : settings.api_port);
     cfg.lan = a.lan;
-    cfg.require_token = !a.no_token;
+    // Loopback-only serving may run unauthenticated when the user opted out;
+    // ApiServer forces a token whenever lan == true.
+    cfg.require_token = a.lan && !a.no_token;
     cfg.token = a.token;
     cfg.model_name = engine ? fs::basename(engine->info().path) : "none";
     cfg.data_root = paths.models;

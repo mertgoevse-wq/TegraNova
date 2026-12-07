@@ -19,10 +19,10 @@ public:
     Json() = default;
     Json(std::nullptr_t) {}
     Json(bool v) : type_(Type::Bool), bool_(v) {}
-    Json(int v) : type_(Type::Number), num_(static_cast<double>(v)), is_int_(true) {}
-    Json(int64_t v) : type_(Type::Number), num_(static_cast<double>(v)), is_int_(true) {}
-    Json(uint32_t v) : type_(Type::Number), num_(static_cast<double>(v)), is_int_(true) {}
-    Json(uint64_t v) : type_(Type::Number), num_(static_cast<double>(v)), is_int_(true) {}
+    Json(int v) : type_(Type::Number), is_int_(true), num_(static_cast<double>(v)) {}
+    Json(int64_t v) : type_(Type::Number), is_int_(true), num_(static_cast<double>(v)) {}
+    Json(uint32_t v) : type_(Type::Number), is_int_(true), num_(static_cast<double>(v)) {}
+    Json(uint64_t v) : type_(Type::Number), is_int_(true), num_(static_cast<double>(v)) {}
     Json(double v) : type_(Type::Number), num_(v) {}
     Json(const char* v) : type_(Type::String), str_(v) {}
     Json(std::string v) : type_(Type::String), str_(std::move(v)) {}

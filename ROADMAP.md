@@ -36,7 +36,8 @@ sequential read/write throughput numbers from a real SD card.
 
 - GGUF reader, 10 quant formats, llama/qwen2/qwen3 forward pass, KV cache reuse, chat templates,
   streaming, cancellation, unload, sampling controls, system prompts, seeds.
-- Real parity check against llama.cpp: greedy `" Paris. Paris is the largest city in France and"`.
+- Real parity check against llama.cpp: greedy `The capital of France is Paris.` (14 prompt
+  tokens, 7 generated, EOS), identical in both engines.
 - Measured host throughput in BENCHMARKS.md.
 - LoRA: manifest + compatibility checks only; tensor application is **not implemented**.
 
