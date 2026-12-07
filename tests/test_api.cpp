@@ -11,7 +11,10 @@
 #include <vector>
 
 #include "test_framework.hpp"
+#include "tiny_model.hpp"
 #include "tn/api.hpp"
+#include "tn/engine.hpp"
+#include "tn/fs.hpp"
 #include "tn/json.hpp"
 
 using namespace tn;
@@ -163,12 +166,36 @@ TEST_CASE(api_loopback_detection) {
     CHECK(!ApiServer::is_loopback_address(""));
 }
 
-TEST_CASE(api_generated_tokens_are_unique) {
+TEST_CASE(api_generated_tokens_are_256_bit_hex_and_unique) {
     const std::string a = ApiServer::generate_token();
     const std::string b = ApiServer::generate_token();
-    CHECK_EQ(a.size(), static_cast<size_t>(32));
-    CHECK_EQ(b.size(), static_cast<size_t>(32));
+    CHECK_EQ(a.size(), static_cast<size_t>(64));
+    CHECK_EQ(b.size(), static_cast<size_t>(64));
+    CHECK(a.find_first_not_of("0123456789abcdef") == std::string::npos);
     CHECK(a != b);
+}
+
+TEST_CASE(api_set_engine_names_the_loaded_model) {
+    // The served model id follows the engine, so /api/tags and /v1/models never name a stale file.
+    const std::string model = "tn_api_engine.gguf";
+    CHECK(tn_test::write_tiny_llama_model(model, "llama", false));
+    {
+        Engine::Options opts;
+        opts.n_ctx = 32;
+        opts.n_threads = 1;
+        auto engine = Engine::load(model, opts);
+        CHECK(engine.ok());
+        if (engine.ok()) {
+            ApiConfig cfg;
+            cfg.require_token = false;
+            ApiServer server(cfg, ApiDependencies{});
+            server.set_engine(engine->get());
+            CHECK_EQ(server.config().model_name, std::string("tn_api_engine.gguf"));
+            server.set_engine(nullptr);
+            CHECK(server.config().model_name == "none");
+        }
+    }
+    fs::remove_file(model);
 }
 
 TEST_CASE(api_params_from_json) {

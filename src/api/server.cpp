@@ -5,6 +5,10 @@
 #include <cstring>
 #include <random>
 
+#ifdef TEGRANOVA_SWITCH
+#include <switch/kernel/random.h>
+#endif
+
 #include "tn/chat.hpp"
 #include "tn/fs.hpp"
 #include "tn/log.hpp"
@@ -16,7 +20,9 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -56,6 +62,46 @@ using socket_t = int;
 constexpr socket_t kInvalidSocket = -1;
 void close_socket(socket_t s) { ::close(s); }
 #endif
+
+// Bounds recv() so one stalled client cannot pin a worker thread or, on the
+// console, the whole UI loop.
+constexpr int kRecvTimeoutMs = 3000;
+// How often the accept thread re-checks the stop flag.
+constexpr int kAcceptPollMs = 200;
+
+void set_recv_timeout(socket_t fd, int timeout_ms) {
+#ifdef _WIN32
+    const DWORD ms = static_cast<DWORD>(timeout_ms);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+#else
+    timeval tv{};
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+}
+
+// True when a connection is pending on the listener, false after the timeout.
+// poll() rather than select(): libnx ships no sys/select.h.
+bool wait_readable(socket_t fd, int timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLRDNORM;
+    return WSAPoll(&pfd, 1, timeout_ms) > 0;
+#else
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    return ::poll(&pfd, 1, timeout_ms) > 0;
+#endif
+}
+
+std::string peer_address(const sockaddr_in& peer) {
+    char ip[64] = {0};
+    inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
+    return ip;
+}
 
 #ifdef _WIN32
 // Winsock must stay initialised for as long as any socket lives. A scoped guard
@@ -102,12 +148,23 @@ ApiServer::ApiServer(ApiConfig config, ApiDependencies deps) : config_(std::move
 ApiServer::~ApiServer() { stop(); }
 
 std::string ApiServer::generate_token() {
+    // 256 bits straight from the OS: the kernel RNG on the console, the platform
+    // entropy source (random_device) on the host.
+    unsigned char bytes[32];
+#ifdef TEGRANOVA_SWITCH
+    randomGet(bytes, sizeof(bytes));
+#else
     std::random_device rd;
-    std::mt19937_64 rng(rd());
-    char buf[48];
-    std::snprintf(buf, sizeof(buf), "%016llx%016llx", static_cast<unsigned long long>(rng()),
-                  static_cast<unsigned long long>(rng()));
-    return std::string(buf);
+    for (unsigned char& b : bytes) b = static_cast<unsigned char>(rd() & 0xffu);
+#endif
+    static const char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(sizeof(bytes) * 2);
+    for (unsigned char b : bytes) {
+        out += kHex[b >> 4];
+        out += kHex[b & 0x0fu];
+    }
+    return out;
 }
 
 bool ApiServer::is_loopback_address(const std::string& ip) {
@@ -116,9 +173,7 @@ bool ApiServer::is_loopback_address(const std::string& ip) {
 
 Status ApiServer::start() {
     if (running_.load()) return Status(Code::Busy, "API server already running");
-#ifdef TEGRANOVA_SWITCH
-    return Status(Code::Unsupported, "API server is not available in the console build yet");
-#elif defined(_WIN32)
+#ifdef _WIN32
     if (!ensure_winsock()) return Status(Code::Network, "WSAStartup failed");
 #endif
     stop_.store(false);
@@ -149,56 +204,62 @@ Status ApiServer::start() {
     }
     listen_fd_ = static_cast<int>(fd);
     running_.store(true);
-    accept_thread_ = std::thread([this] { accept_loop(); });
+    // Console builds never start a thread: the UI loop drives poll() instead.
+    if (!config_.poll_driven) accept_thread_ = std::thread([this, listen_fd = listen_fd_] { accept_loop(listen_fd); });
     TN_INFO("api", "listening on %s:%u (token %s)", config_.lan ? "0.0.0.0" : "127.0.0.1", port_,
             config_.require_token ? "required" : "not required");
     return Status::success();
 }
 
 void ApiServer::stop() {
-    if (!running_.exchange(false)) {
-        if (listen_fd_ >= 0) {
-            close_socket(static_cast<socket_t>(listen_fd_));
-            listen_fd_ = -1;
-        }
-        return;
-    }
+    // Order matters: the accept loop notices stop_ within kAcceptPollMs, so the
+    // join is bounded and the listener is only closed once nothing reads it.
     stop_.store(true);
+    if (accept_thread_.joinable()) accept_thread_.join();
+    {
+        std::lock_guard<std::mutex> lock(workers_mutex_);
+        for (auto& t : workers_)
+            if (t.joinable()) t.join();
+        workers_.clear();
+    }
     if (listen_fd_ >= 0) {
         close_socket(static_cast<socket_t>(listen_fd_));
         listen_fd_ = -1;
     }
-#ifdef _WIN32
-    if (accept_thread_.joinable()) {
-        // Closing the listening socket makes accept() fail immediately on
-        // Windows as well; join is therefore bounded.
-        accept_thread_.join();
-    }
-#else
-    if (accept_thread_.joinable()) accept_thread_.join();
-#endif
-    std::lock_guard<std::mutex> lock(workers_mutex_);
-    for (auto& t : workers_)
-        if (t.joinable()) t.join();
-    workers_.clear();
+    running_.store(false);
 }
 
-void ApiServer::accept_loop() {
+void ApiServer::set_engine(Engine* engine) {
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    deps_.engine = engine;
+    config_.model_name = engine ? fs::basename(engine->info().path) : "none";
+}
+
+bool ApiServer::poll(int timeout_ms) {
+    if (!running_.load() || !config_.poll_driven || listen_fd_ < 0) return false;
+    const socket_t listener = static_cast<socket_t>(listen_fd_);
+    if (!wait_readable(listener, timeout_ms)) return false;
+    sockaddr_in peer{};
+    socklen_t peer_len = sizeof(peer);
+    const socket_t client = ::accept(listener, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+    if (client == kInvalidSocket) return false;
+    set_recv_timeout(client, kRecvTimeoutMs);
+    serve_connection(static_cast<int>(client), peer_address(peer));
+    return true;
+}
+
+void ApiServer::accept_loop(int listen_fd) {
+    const socket_t listener = static_cast<socket_t>(listen_fd);
     while (!stop_.load()) {
+        if (!wait_readable(listener, kAcceptPollMs)) continue;
         sockaddr_in peer{};
         socklen_t peer_len = sizeof(peer);
-        socket_t client = ::accept(static_cast<socket_t>(listen_fd_), reinterpret_cast<sockaddr*>(&peer), &peer_len);
-        if (client == kInvalidSocket) {
-            if (stop_.load()) break;
-            continue;
-        }
-        char ip[64] = {0};
-        inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
-        const std::string peer_ip = ip;
+        const socket_t client = ::accept(listener, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        if (client == kInvalidSocket) continue;
+        set_recv_timeout(client, kRecvTimeoutMs);
+        const std::string peer_ip = peer_address(peer);
         std::lock_guard<std::mutex> lock(workers_mutex_);
-        workers_.emplace_back([this, client, peer_ip] {
-            serve_connection(static_cast<int>(client), peer_ip);
-        });
+        workers_.emplace_back([this, client, peer_ip] { serve_connection(static_cast<int>(client), peer_ip); });
     }
 }
 

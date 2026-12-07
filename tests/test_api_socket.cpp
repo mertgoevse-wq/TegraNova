@@ -5,6 +5,7 @@
 // was invalidated by WSACleanup before accept() ran).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <string>
+#include <thread>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -119,5 +120,44 @@ TEST_CASE(api_socket_requires_token_off_loopback_setting) {
     CHECK(allowed.find("200") != std::string::npos);
     CHECK(allowed.find("\"version\"") != std::string::npos);
 
+    server.stop();
+}
+
+TEST_CASE(api_socket_restarts_after_stop) {
+    ApiConfig cfg;
+    cfg.port = 0;
+    cfg.require_token = false;
+    ApiDependencies deps;
+    ApiServer server(cfg, deps);
+    CHECK(server.start().ok());
+    server.stop();
+    CHECK(!server.running());
+    CHECK(!server.poll(0));
+
+    CHECK(server.start().ok());
+    const std::string version = get(server.port(), "/api/version");
+    CHECK(version.find("200") != std::string::npos);
+    server.stop();
+}
+
+TEST_CASE(api_poll_driven_serves_on_caller_thread) {
+    // Console builds run no accept thread: the UI loop calls poll() between frames.
+    ApiConfig cfg;
+    cfg.port = 0;
+    cfg.require_token = false;
+    cfg.poll_driven = true;
+    ApiDependencies deps;
+    ApiServer server(cfg, deps);
+    CHECK(server.start().ok());
+    CHECK(!server.poll(0));  // nothing pending yet
+
+    std::string response;
+    std::thread client([&] { response = get(server.port(), "/api/version"); });
+    bool served = false;
+    for (int i = 0; i < 100 && !served; ++i) served = server.poll(100);
+    client.join();
+
+    CHECK(served);
+    CHECK(response.find("200") != std::string::npos);
     server.stop();
 }

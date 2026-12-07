@@ -120,6 +120,7 @@ Status Credentials::load(const std::string& path) {
     if (!parsed.ok()) return Status(Code::ParseError, "credentials.json: " + parsed.status.message);
     hf_token = (*parsed)["hf_token"].as_string("");
     civitai_token = (*parsed)["civitai_token"].as_string("");
+    api_token = (*parsed)["api_token"].as_string("");
     return Status::success();
 }
 
@@ -127,6 +128,7 @@ Status Credentials::save(const std::string& path) const {
     Json j = Json::object();
     j["hf_token"] = hf_token;
     j["civitai_token"] = civitai_token;
+    j["api_token"] = api_token;
     j["warning"] = "plain text on SD card; not encrypted";
     return j.write_file(path, 2);
 }
@@ -134,6 +136,7 @@ Status Credentials::save(const std::string& path) const {
 void Credentials::clear() {
     hf_token.clear();
     civitai_token.clear();
+    api_token.clear();
 }
 
 Paths Paths::from_root(const std::string& root) {

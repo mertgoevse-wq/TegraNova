@@ -55,6 +55,7 @@ struct Settings {
 struct Credentials {
     std::string hf_token;
     std::string civitai_token;
+    std::string api_token;  // bearer token for the local API; generated on first enable
     bool hf_token_set() const { return !hf_token.empty(); }
     bool civitai_token_set() const { return !civitai_token.empty(); }
     Status load(const std::string& path);
