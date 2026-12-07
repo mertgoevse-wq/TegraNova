@@ -208,9 +208,10 @@ measured.
 `dist/switch/TegraNovaDiag.nro`, checksums in `dist/SHA256SUMS`:
 
 ```
-e415640db0f55c299acb58833b3316d81dd3e8225ed6088547511aafc1be105d  TegraNova-Switch-v0.1.0.zip
 a2ab5622ae9dd875223b4c1414f384b5bb60286767f6f21e4e0b4ba75b793243  switch/TegraNova.nro
 c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9  switch/TegraNovaDiag.nro
+# ZIP checksum: see dist/SHA256SUMS (the ZIP contains this README, so its own
+# hash cannot be listed here without changing the archive it describes).
 ```
 
 Rebuild the ZIP with `bash scripts/package_switch.sh` (regenerates `dist/SHA256SUMS`).

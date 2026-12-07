@@ -14,7 +14,7 @@ cross-compiled, never run on a console; no GPU, diffusion or video engine.**
 |---|---|---|
 | `dist/switch/TegraNova.nro` | 933,921 B | `a2ab5622ae9dd875223b4c1414f384b5bb60286767f6f21e4e0b4ba75b793243` |
 | `dist/switch/TegraNovaDiag.nro` | 413,729 B | `c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9` |
-| `dist/TegraNova-Switch-v0.1.0.zip` | 658,610 B | `e415640db0f55c299acb58833b3316d81dd3e8225ed6088547511aafc1be105d` |
+| `dist/TegraNova-Switch-v0.1.0.zip` | 658,615 B | `6b7a8963b85dd785a45ae099cceecd7c94ea5d0b68cf02fb6b921747d1e98000` |
 | `build/host/Release/tegranova.exe` | host CLI | n/a (development build) |
 | `build/host/Release/tn_tests.exe` | host tests | n/a |
 
