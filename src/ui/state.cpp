@@ -48,7 +48,7 @@ std::string short_quant(const std::string& filename, const std::string& fallback
 
 // Approximate parameter count from a repository name (135M, 1.7B): a hint for
 // the list view, never used for memory decisions.
-std::string param_hint(const std::string& id) {
+[[maybe_unused]] std::string param_hint(const std::string& id) {
     for (size_t i = 0; i + 1 < id.size(); ++i) {
         if (!std::isdigit(static_cast<unsigned char>(id[i]))) continue;
         size_t j = i;

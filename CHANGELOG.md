@@ -39,12 +39,21 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
   GPU_OPERATOR_MATRIX, TASK_LEDGER, PROJECT_STATE, NEXT_ACTION, HANDOFF, TEST_REPORT, BENCHMARKS,
   SECURITY, THIRD_PARTY_NOTICES, CHANGELOG, upstream research, German install/troubleshooting/model
   guides.
-- **Tests**: 35 host tests / 360 checks covering JSON, SHA-256, fs, hub URL/parse/errors, download
-  resume/hash/atomic/cancel, API routing/auth/shapes, UI state/input/settings.
+- **Tests**: 37 host tests / 375 checks covering JSON, SHA-256, fs, hub URL/parse/errors, download
+  resume/hash/atomic/cancel, API routing/auth/shapes through the in-process handler **and a real
+  socket**, UI state/input/settings.
 - **Packaging**: `scripts/package_switch.sh` produces `TegraNova-Switch-v0.1.0.zip` with the SD tree
   and `dist/SHA256SUMS`.
 
 ### Fixed during the release cycle
+- Device chat no longer re-scans the SD card per token: the transcript is redrawn from the cached
+  `UiState` at most every 200 ms, `notice` survives `refresh_state()`, history is trimmed to the
+  context window (with a visible warning), and the benchmark reuses a resident engine.
+- Model selection is one action: L/R picks a GGUF and A loads it directly (or unloads it when the
+  same file is already active). `tegranova serve --lan --no-token` is rejected instead of silently
+  generating a token.
+- Clean AArch64 build reports zero warnings (dead helpers removed, quant parentheses fixed, stb
+  unused-function noise suppressed locally in `font.cpp`).
 - Use-after-free in `/api/pull` and `/api/delete` when only one of `name`/`model` was present: the
   fallback `operator[]` could reallocate the JSON member vector while a reference into it was held.
   Values are now read into locals first, with a regression test using a single-key body.

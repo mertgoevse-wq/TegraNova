@@ -647,10 +647,14 @@ int cmd_serve(const Args& a) {
     ApiConfig cfg;
     cfg.enabled = true;
     cfg.port = static_cast<uint16_t>(a.port > 0 ? a.port : settings.api_port);
+    if (a.lan && a.no_token) {
+        std::fprintf(stderr, "error: --lan always requires a token; drop --no-token\n");
+        return 1;
+    }
     cfg.lan = a.lan;
-    // Loopback-only serving may run unauthenticated when the user opted out;
-    // ApiServer forces a token whenever lan == true.
-    cfg.require_token = a.lan && !a.no_token;
+    // Loopback-only serving may run unauthenticated; LAN always needs a token
+    // (ApiServer forces require_token for lan, the CLI generates it if empty).
+    cfg.require_token = a.lan;
     cfg.token = a.token;
     cfg.model_name = engine ? fs::basename(engine->info().path) : "none";
     cfg.data_root = paths.models;

@@ -119,13 +119,13 @@ Switch-NRO (dieser zeigt den Status nur an):
 ```bash
 # auf dem PC, Modell optional
 tegranova serve -m pfad/zu/modell.gguf
-# → http://127.0.0.1:11434, Bearer-Token wird beim Start ausgegeben
+# → http://127.0.0.1:11434, keine Authentifizierung auf Loopback
 ```
 
-- Standardbindung: `127.0.0.1` (nur lokal).
-- LAN-Zugriff nur mit `--lan` **und** Token; ohne Token verweigert der Server
-  den Start nicht, aber jeder Request braucht dann den Bearer-Header.
-- `--no-token` ist ausschließlich für Loopback-Tests gedacht.
+- Standardbindung: `127.0.0.1` (nur lokal), **ohne** Token-Prüfung.
+- LAN-Zugriff nur mit `--lan`; dabei ist ein Token **immer** Pflicht. Ist keins
+  angegeben (`--token`), erzeugt der Server eins und gibt es einmal aus.
+- `--lan --no-token` wird mit einer Fehlermeldung abgelehnt.
 - Ein NRO kann nach dem Beenden **nicht** im Hintergrund weiterlaufen —
   Horizon beendet den Prozess. Es gibt keinen Dienst, der ohne die App läuft.
 

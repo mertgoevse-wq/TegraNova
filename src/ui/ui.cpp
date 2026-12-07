@@ -30,7 +30,7 @@ constexpr int kIconChevron = 16;
 constexpr int kIconCheck = 17;
 constexpr int kIconSpark = 18;
 
-std::string format_bytes(uint64_t bytes) {
+[[maybe_unused]] std::string format_bytes(uint64_t bytes) {
     char buf[64];
     if (bytes >= 1024ull * 1024 * 1024) {
         std::snprintf(buf, sizeof(buf), "%.1f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));

@@ -52,8 +52,10 @@ There is no server-side multi-tenancy: this is a single-user console application
   with 128 bits of entropy and compared in constant time. Missing/invalid → 401 with no detail.
 - LAN mode logs a visible warning and shows the bound address in the UI/CLI; there is no UPnP,
   no port forwarding, no public default.
-- `/api/delete` only deletes files inside the configured data root whose extension is `.gguf`, and
-  refuses when the resolved path escapes the root.
+- `/api/delete` only deletes **the currently loaded model**: the requested `model`/`name` must
+  match the served model name or the loaded file's basename, the path must start with the data
+  root **including its trailing separator**, must not contain `..`, and must end in `.gguf`.
+  Deleting arbitrary models by name is deliberately unsupported.
 - Request bodies are size-capped; streaming responses are cancelled when the client disconnects.
 - No shell, file-read or arbitrary-path endpoint exists.
 

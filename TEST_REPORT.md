@@ -36,8 +36,8 @@ on-device behaviour (blocked).
 
 | Target | Command | Result |
 |---|---|---|
-| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 929,825 bytes → sha256 `13f1b44e…19071` |
-| `TegraNovaDiag.nro` | `make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `1bf52c52…d0909` |
+| `TegraNova.nro` | `make clean && make -j4` in `switch/app` | **built**, 933,921 bytes → sha256 `a2ab5622…93243`, zero warnings |
+| `TegraNovaDiag.nro` | `make clean && make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `c1cf3340…f8acc9`, zero warnings |
 
 Warnings on AArch64: GCC `-Wdangling-pointer`/`-Wmaybe-uninitialized` notes from `Json` copies.
 Reviewed; the real cases (iterating `to_json().members()` in `server.cpp`) were fixed. No errors.

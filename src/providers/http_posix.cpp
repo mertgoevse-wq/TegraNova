@@ -42,7 +42,7 @@
 namespace tn {
 namespace {
 
-int last_error() { return errno; }
+[[maybe_unused]] int last_error() { return errno; }
 
 class PosixTransport : public HttpTransport {
 public:
@@ -312,7 +312,6 @@ private:
                 const size_t cl = lower_head.find("content-length: ");
                 const bool chunked = lower_head.find("transfer-encoding: chunked") != std::string::npos;
                 if (cl != std::string::npos && !chunked) {
-                    const size_t line_end = lower_head.find("\r\n", cl);
                     const size_t len = static_cast<size_t>(
                         std::strtoul(lower_head.c_str() + cl + 16, nullptr, 10));
                     if (raw.size() >= head_end + 4 + len) break;

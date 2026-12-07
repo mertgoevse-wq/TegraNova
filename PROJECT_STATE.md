@@ -12,9 +12,9 @@ cross-compiled, never run on a console; no GPU, diffusion or video engine.**
 
 | Artifact | Size | SHA-256 |
 |---|---|---|
-| `dist/switch/TegraNova.nro` | 929,825 B | `13f1b44e5af64d59247d7dc488cc8828fce903b9403a1e7af34bba40d8719071` |
-| `dist/switch/TegraNovaDiag.nro` | 413,729 B | `1bf52c528511ead3f2fe547ac8e8cd17546c38b2c13e2ce790e2804f085d0909` |
-| `dist/TegraNova-Switch-v0.1.0.zip` | 655,409 B | `17211f5d118792140cbc66b193dc48e2f04f6f378bf0b9e35416abecd788b5d1` |
+| `dist/switch/TegraNova.nro` | 933,921 B | `a2ab5622ae9dd875223b4c1414f384b5bb60286767f6f21e4e0b4ba75b793243` |
+| `dist/switch/TegraNovaDiag.nro` | 413,729 B | `c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9` |
+| `dist/TegraNova-Switch-v0.1.0.zip` | 658,610 B | `e415640db0f55c299acb58833b3316d81dd3e8225ed6088547511aafc1be105d` |
 | `build/host/Release/tegranova.exe` | host CLI | n/a (development build) |
 | `build/host/Release/tn_tests.exe` | host tests | n/a |
 
@@ -54,12 +54,11 @@ Hashes change whenever sources change; regenerate with `bash scripts/package_swi
 6. **API pull.** `/api/pull` needs a hub client + download manager injected; otherwise 501.
 7. **Performance on A57.** Host numbers do not transfer. Expect substantially lower tok/s on
    console; measure before quoting anything.
-8. **Warning debt.** The clean AArch64 build emits ~200 warnings, mostly from the vendored stb
-   headers and GCC's template diagnostics (`-Wdangling-pointer`, `-Wmaybe-uninitialized`) around
-   small `Json` copies. The one real defect behind that family (iterating
-   `to_json().members()` on a temporary) is fixed and covered by tests. `Json` member-order
-   warnings were fixed by matching the constructor initialiser order. New warnings in our own
-   files should be treated as bugs; vendored-header noise is documented, not silenced.
+8. **Warning debt.** A clean AArch64 build now reports **zero warnings**: dead helpers were
+   removed, `-Wparentheses` sites in the quant kernels were parenthesised, `Json` member order
+   was fixed, and the unused static helpers in the vendored stb header are suppressed locally in
+   `font.cpp` (with a comment) instead of globally. Keep it at zero; a new warning in our own
+   files is a bug.
 9. **Build reproducibility.** NRO hashes are not bit-identical across build directories because
    `-g` embeds absolute paths. Rebuilding in `/root/tnbuild` reproduces the sizes and behaviour,
    and the shipped `dist/` hashes are for the binaries in this tree only. A reproducible-build

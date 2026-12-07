@@ -55,7 +55,6 @@ bool socket_would_block() { return WSAGetLastError() == WSAEWOULDBLOCK; }
 using socket_t = int;
 constexpr socket_t kInvalidSocket = -1;
 void close_socket(socket_t s) { ::close(s); }
-bool socket_would_block() { return errno == EAGAIN || errno == EWOULDBLOCK; }
 #endif
 
 #ifdef _WIN32

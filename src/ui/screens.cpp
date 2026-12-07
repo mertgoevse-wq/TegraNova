@@ -11,12 +11,6 @@ namespace {
 
 constexpr int kBullet = 3;
 
-[[maybe_unused]] std::string pct_text(double v) {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.0f%%", v);
-    return buf;
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------- input

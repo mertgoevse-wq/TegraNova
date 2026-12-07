@@ -76,7 +76,7 @@ TegraNova/
   src/platform/horizon/  libnx platform (heap probe, services, pad, touch, swkbd)
   src/platform/desktop/  host harness
   tools/cli/             `tegranova` desktop CLI
-  tests/                 host unit/integration tests (35 tests, 360 checks)
+  tests/                 host unit/integration tests (37 tests, 375 checks)
   switch/app/            libnx application NRO (framebuffer UI)
   switch/diag/           M0 diagnostic NRO (console + JSON export)
   scripts/               font embedding, Switch packaging
@@ -159,9 +159,9 @@ Ollama-shaped API on loopback: `/api/version`, `/api/tags`, `/api/ps`, `/api/sho
 download manager), `/api/delete`, plus `/v1/models` and `/v1/chat/completions` (SSE).
 `/v1/images/generations` answers `501` with an explanation — no diffusion engine exists.
 
-Loopback serving is unauthenticated unless a token is configured. LAN binding is opt-in with
-`--lan` (optional `--token <value>`, otherwise one is generated and printed) and is logged
-visibly; `--no-token` is refused for LAN. There is no background service on Horizon, so the API
+Loopback serving performs **no authentication at all**. LAN binding is opt-in with `--lan`
+(`--token <value>` or a generated token that is printed once) and is logged visibly; `--lan`
+combined with `--no-token` is rejected. There is no background service on Horizon, so the API
 dies with the process. The console NRO does not start the listener yet — `serve` is the host CLI.
 
 ```bash
@@ -208,9 +208,9 @@ measured.
 `dist/switch/TegraNovaDiag.nro`, checksums in `dist/SHA256SUMS`:
 
 ```
-17211f5d118792140cbc66b193dc48e2f04f6f378bf0b9e35416abecd788b5d1  TegraNova-Switch-v0.1.0.zip
-13f1b44e5af64d59247d7dc488cc8828fce903b9403a1e7af34bba40d8719071  switch/TegraNova.nro
-1bf52c528511ead3f2fe547ac8e8cd17546c38b2c13e2ce790e2804f085d0909  switch/TegraNovaDiag.nro
+e415640db0f55c299acb58833b3316d81dd3e8225ed6088547511aafc1be105d  TegraNova-Switch-v0.1.0.zip
+a2ab5622ae9dd875223b4c1414f384b5bb60286767f6f21e4e0b4ba75b793243  switch/TegraNova.nro
+c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9  switch/TegraNovaDiag.nro
 ```
 
 Rebuild the ZIP with `bash scripts/package_switch.sh` (regenerates `dist/SHA256SUMS`).

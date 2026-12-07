@@ -7,7 +7,16 @@
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
+#if defined(__GNUC__)
+// The single-header library exposes many static helpers we do not use; do not
+// let vendored noise hide warnings from our own code.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
 #include "stb_truetype.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace tn {
 

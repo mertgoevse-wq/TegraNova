@@ -109,10 +109,18 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
                                      ? std::string()
                                      : fs::join(fs::join(paths.models, "llm"), fs::basename(
                                            g_model_paths[static_cast<size_t>(g_selected_model % g_model_paths.size())]));
+    const std::string notice_before = g_state.notice;
+    const std::string tone_before = g_state.notice_tone;
     g_state = build_ui_state(in);
+    if (!notice_before.empty()) {
+        g_state.notice = notice_before;
+        g_state.notice_tone = tone_before;
+    }
     if (!selected.empty() && !g_engine) g_state.model_name = fs::basename(selected);
     // build_ui_state() cannot know about the device session or the list cursor,
     // so re-apply them here; otherwise every refresh wipes the conversation.
+    // The transient notice is also lost by the rebuild, and that is what shows
+    // selection and benchmark results, so carry it across explicitly.
     g_state.chat = g_chat;
     g_state.selection = g_selected_model;
     if (g_generating) {
@@ -179,25 +187,52 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     params.temperature = 0.7f;
     params.top_p = 0.95f;
     params.repeat_penalty = 1.1f;
+    // Trim history to what the context can hold, newest turns first. Without
+    // this a long conversation eventually fails forever and the broken state is
+    // even persisted to session.json.
     std::vector<ChatMessage> messages;
     messages.push_back({"system", "You are a concise assistant running offline on a Nintendo Switch."});
-    for (const auto& m : g_chat)
-        if (m.role == "user" || m.role == "assistant") messages.push_back({m.role, m.text});
+    int budget = static_cast<int>(g_engine->n_ctx()) - params.max_tokens - 16;
+    std::vector<ChatMessage> tail;
+    bool dropped = false;
+    for (size_t i = g_chat.size(); i-- > 0;) {
+        const auto& m = g_chat[i];
+        if (m.role != "user" && m.role != "assistant") continue;
+        const int cost = static_cast<int>(g_engine->tokenizer().encode(m.text, false).size()) + 4;
+        if (cost > budget) {
+            dropped = true;  // too large to fit even alone: skip older content
+            continue;
+        }
+        budget -= cost;
+        tail.insert(tail.begin(), ChatMessage{m.role, m.text});
+        if (budget <= 0) {
+            dropped = true;
+            break;
+        }
+    }
+    messages.insert(messages.end(), tail.begin(), tail.end());
+    if (dropped) {
+        g_state.notice = "Context window: older turns were dropped from this request";
+        g_state.notice_tone = "warn";
+    }
     const std::string prompt = g_engine->chat_template().format(messages);
     g_chat.push_back(UiChatMessage{"assistant", "", ""});
     g_generating = true;
-    refresh_state(*g_hw, *g_paths, *g_settings);
+    g_state.chat = g_chat;
+    g_state.notice = "generating... B cancels";
+    g_state.notice_tone = "info";
     draw_frame(canvas);
-    int since_draw = 0;
+    uint64_t last_draw = 0;
     auto stats = g_engine->generate_text(
         prompt, params,
         [&](int32_t, const std::string& piece) {
             g_chat.back().text += piece;
-            // Redraw while generating: at console speeds a token arrives rarely
-            // enough that this is cheap, and it proves the UI is still alive.
-            if (++since_draw >= 2) {
-                since_draw = 0;
-                refresh_state(*g_hw, *g_paths, *g_settings);
+            // Only touch the transcript while generating. Calling refresh_state()
+            // here would rescan the SD card and inspect every GGUF per token.
+            const uint64_t now = Clock::monotonic_ns();
+            if (now - last_draw >= 200ull * 1000 * 1000) {
+                last_draw = now;
+                g_state.chat = g_chat;
                 draw_frame(canvas);
                 padUpdate(&g_pad);
                 if (padGetButtonsDown(&g_pad) & HidNpadButton_B) g_engine->cancel();
@@ -213,6 +248,15 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     } else {
         g_chat.back().text = "Error: " + stats.status.message;
         g_chat.back().meta = "failed";
+        g_state.notice = stats.status.message;
+        g_state.notice_tone = "danger";
+    }
+    if (stats.ok()) {
+        char done[96];
+        std::snprintf(done, sizeof(done), "Generated %u tokens at %.1f tok/s", stats->generated_tokens,
+                      stats->gen_tokens_per_s());
+        g_state.notice = done;
+        g_state.notice_tone = "success";
     }
     g_generating = false;
     ChatSession session;
@@ -334,17 +378,28 @@ int main(int argc, char** argv) {
         }
 
         if (g_screen == Screen::Models && (down & HidNpadButton_A)) {
-            if (g_engine) {
-                g_engine.reset();
+            if (g_model_paths.empty()) {
+                g_state.notice = "No GGUF model found in models/llm";
+                g_state.notice_tone = "danger";
             } else {
-                auto loaded = load_selected(hw, paths, settings);
-                if (loaded.ok()) {
-                    g_engine = std::move(*loaded);
-                    settings.last_model = g_engine->info().path;
-                    save_settings(settings, paths);
+                const std::string want = g_model_paths[static_cast<size_t>(g_selected_model)];
+                const bool same_loaded = g_engine && g_engine->info().path == want;
+                if (g_engine) g_engine.reset();
+                if (same_loaded) {
+                    g_state.notice = "Unloaded " + fs::basename(want);
+                    g_state.notice_tone = "info";
                 } else {
-                    g_state.notice = loaded.status.message;
-                    g_state.notice_tone = "danger";
+                    auto loaded = load_selected(hw, paths, settings);
+                    if (loaded.ok()) {
+                        g_engine = std::move(*loaded);
+                        settings.last_model = g_engine->info().path;
+                        save_settings(settings, paths);
+                        g_state.notice = "Loaded " + fs::basename(want);
+                        g_state.notice_tone = "success";
+                    } else {
+                        g_state.notice = loaded.status.message;
+                        g_state.notice_tone = "danger";
+                    }
                 }
                 refresh_state(hw, paths, settings);
                 dirty = true;

@@ -1,8 +1,9 @@
 // Local HTTP API: routing, auth, honest no-model responses, option parsing.
 //
-// The socket accept loop is not exercised here; tests drive the same handle()
-// entry point the UI's "test API" button uses. Streaming SSE needs a loaded
-// GGUF and is covered by the host CLI/API smoke run, not by this mock suite.
+// These tests drive the in-process handle() entry point that the UI's "test
+// API" button uses. The real accept loop is covered separately by
+// tests/test_api_socket.cpp; streaming SSE needs a loaded GGUF and is covered
+// by the host CLI/API smoke run, not by this suite.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cstdio>
 #include <string>

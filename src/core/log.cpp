@@ -34,7 +34,7 @@ std::string timestamp() {
     return std::string(buf);
 }
 
-bool starts_with(const std::string& s, const char* prefix) {
+[[maybe_unused]] bool starts_with(const std::string& s, const char* prefix) {
     size_t n = std::strlen(prefix);
     return s.size() >= n && std::memcmp(s.data(), prefix, n) == 0;
 }

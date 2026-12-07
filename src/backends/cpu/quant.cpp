@@ -233,8 +233,8 @@ float dot_q5_0(const void* row, const float* x, uint64_t n) {
         for (int j = 0; j < 16; ++j) {
             const int h0 = (qh >> j) & 1;
             const int h1 = (qh >> (j + 16)) & 1;
-            const int lo = static_cast<int>(q[j] & 0x0Fu | (h0 << 4)) - 16;
-            const int hi = static_cast<int>(q[j] >> 4 | (h1 << 4)) - 16;
+            const int lo = static_cast<int>((q[j] & 0x0Fu) | (h0 << 4)) - 16;
+            const int hi = static_cast<int>((q[j] >> 4) | (h1 << 4)) - 16;
             s += static_cast<float>(lo) * xb[j] + static_cast<float>(hi) * xb[j + 16];
         }
         acc += d * s;
@@ -257,8 +257,8 @@ float dot_q5_1(const void* row, const float* x, uint64_t n) {
         for (int j = 0; j < 16; ++j) {
             const int h0 = (qh >> j) & 1;
             const int h1 = (qh >> (j + 16)) & 1;
-            sq += static_cast<float>(q[j] & 0x0F | (h0 << 4)) * xb[j] +
-                  static_cast<float>(q[j] >> 4 | (h1 << 4)) * xb[j + 16];
+            sq += static_cast<float>((q[j] & 0x0F) | (h0 << 4)) * xb[j] +
+                  static_cast<float>((q[j] >> 4) | (h1 << 4)) * xb[j + 16];
             sx += xb[j] + xb[j + 16];
         }
         acc += d * sq + m * sx;
@@ -410,9 +410,9 @@ void dequantize_row(gguf::TensorType type, const void* src, float* dst, uint64_t
                     const int h0 = (qh >> j) & 1;
                     const int h1 = (qh >> (j + 16)) & 1;
                     dst[b * 32 + j] =
-                        d * static_cast<float>(static_cast<int>(blocks[b].qs[j] & 0x0F | (h0 << 4)) - 16);
+                        d * static_cast<float>(static_cast<int>((blocks[b].qs[j] & 0x0F) | (h0 << 4)) - 16);
                     dst[b * 32 + j + 16] =
-                        d * static_cast<float>(static_cast<int>(blocks[b].qs[j] >> 4 | (h1 << 4)) - 16);
+                        d * static_cast<float>(static_cast<int>((blocks[b].qs[j] >> 4) | (h1 << 4)) - 16);
                 }
             }
             return;
@@ -427,8 +427,8 @@ void dequantize_row(gguf::TensorType type, const void* src, float* dst, uint64_t
                 for (int j = 0; j < 16; ++j) {
                     const int h0 = (qh >> j) & 1;
                     const int h1 = (qh >> (j + 16)) & 1;
-                    dst[b * 32 + j] = d * static_cast<float>(blocks[b].qs[j] & 0x0F | (h0 << 4)) + m;
-                    dst[b * 32 + j + 16] = d * static_cast<float>(blocks[b].qs[j] >> 4 | (h1 << 4)) + m;
+                    dst[b * 32 + j] = d * static_cast<float>((blocks[b].qs[j] & 0x0F) | (h0 << 4)) + m;
+                    dst[b * 32 + j + 16] = d * static_cast<float>((blocks[b].qs[j] >> 4) | (h1 << 4)) + m;
                 }
             }
             return;
