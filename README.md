@@ -36,12 +36,20 @@ Evidence vocabulary: `RESEARCHED` < `IMPLEMENTED` < `HOST_TESTED` < `CROSS_COMPI
 
 ## Screenshots (rendered from the real UI code, host)
 
-| | |
+| Dashboard | Chat — real SmolLM2 output, German UI, 1600×900 |
 |---|---|
 | ![Dashboard](docs/screens/dashboard.png) | ![Chat](docs/screens/chat.png) |
-| **Chat with real SmolLM2 output** (German UI, 1600×900) | ![Models](docs/screens/models.png) |
-| ![Hugging Face](docs/screens/huggingface.png) | ![Hardware](docs/screens/hardware.png) |
-| **Live Hugging Face search** (`--online`) | ![Benchmarks](docs/screens/benchmarks.png) |
+
+| Installed models | Hugging Face — live search (`--online`) |
+|---|---|
+| ![Models](docs/screens/models.png) | ![Hugging Face](docs/screens/huggingface.png) |
+
+| Hardware Center | Benchmark Center |
+|---|---|
+| ![Hardware](docs/screens/hardware.png) | ![Benchmarks](docs/screens/benchmarks.png) |
+
+| Settings | Diagnostics |
+|---|---|
 | ![Settings](docs/screens/settings.png) | ![Diagnostics](docs/screens/diagnostics.png) |
 
 German variants live in `docs/screens/de/`. These PNGs are produced by
