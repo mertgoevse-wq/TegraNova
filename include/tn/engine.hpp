@@ -112,6 +112,7 @@ public:
     const Tokenizer& tokenizer() const { return tokenizer_; }
     const ChatTemplate& chat_template() const { return chat_template_; }
     uint32_t n_ctx() const { return info_.n_ctx_configured; }
+    uint32_t thread_count() const { return pool_.concurrency(); }
     uint32_t position() const { return pos_; }
     uint64_t memory_bytes() const;
 
@@ -121,7 +122,8 @@ public:
     void clear_cancel() { cancel_.store(false); }
 
     // Evaluates tokens at start_pos (KV cache must already contain [0,start_pos)).
-    VoidResult eval(const std::vector<int32_t>& tokens, uint32_t start_pos);
+    VoidResult eval(const std::vector<int32_t>& tokens, uint32_t start_pos,
+                    const CancelFn& should_cancel = nullptr);
     const std::vector<float>& logits() const { return logits_; }
 
     // Streams a completion for already-tokenised prompt ids.

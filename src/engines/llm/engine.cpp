@@ -496,7 +496,7 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
     }
 }
 
-VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos) {
+VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, const CancelFn& should_cancel) {
     if (tokens.empty()) return fail(Code::InvalidArgument, "empty token batch");
     if (start_pos + tokens.size() > info_.n_ctx_configured) {
         return fail(Code::Exhausted, "context window full");
@@ -510,7 +510,7 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos) 
     for (size_t ti = 0; ti < tokens.size(); ++ti) {
         // Checked per token so that prompt processing is cancellable too; without
         // this, B did nothing until prefill finished.
-        if (cancel_.load(std::memory_order_relaxed)) {
+        if (cancel_.load(std::memory_order_relaxed) || (should_cancel && should_cancel())) {
             return fail(Code::Cancelled, "generation cancelled during prompt processing");
         }
         const uint32_t pos = start_pos + static_cast<uint32_t>(ti);
@@ -679,7 +679,7 @@ Result<GenerationStats> Engine::generate_ids(const std::vector<int32_t>& prompt,
     recent.reserve(prompt.size() + static_cast<size_t>(params.max_tokens));
 
     const double t0 = Clock::monotonic_s();
-    auto st = eval(prompt, 0);
+    auto st = eval(prompt, 0, should_cancel);
     if (!st.ok() && st.status.code == Code::Cancelled) {
         stats.cancelled = true;
         clear_cancel();

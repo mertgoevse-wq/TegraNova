@@ -214,7 +214,7 @@
       "milestone": "QA",
       "status": "HOST_TESTED",
       "evidence": ["tests/test_core.cpp", "tests/test_hub.cpp", "tests/test_download.cpp", "tests/test_api.cpp", "tests/test_ui.cpp"],
-      "verified_by": ["37 tests, 375 checks, 0 failures (includes a real socket API test)"],
+      "verified_by": ["42 tests, 391 checks, 0 failures (includes a real socket API test and chat trimming)"],
       "blocked_by": ["no hardware tests", "no socket-level SSE test"],
       "acceptance": "Hardware acceptance suite added alongside console run",
       "dependencies": []

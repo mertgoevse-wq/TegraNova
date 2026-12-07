@@ -39,7 +39,8 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
   GPU_OPERATOR_MATRIX, TASK_LEDGER, PROJECT_STATE, NEXT_ACTION, HANDOFF, TEST_REPORT, BENCHMARKS,
   SECURITY, THIRD_PARTY_NOTICES, CHANGELOG, upstream research, German install/troubleshooting/model
   guides.
-- **Tests**: 37 host tests / 375 checks covering JSON, SHA-256, fs, hub URL/parse/errors, download
+- **Tests**: 42 host tests / 391 checks covering JSON, SHA-256, fs, hub URL/parse/errors, chat
+  history trimming, download
   resume/hash/atomic/cancel, API routing/auth/shapes through the in-process handler **and a real
   socket**, UI state/input/settings.
 - **Packaging**: `scripts/package_switch.sh` produces `TegraNova-Switch-v0.1.0.zip` with the SD tree
@@ -59,6 +60,10 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
 - ROADMAP no longer claims an SD throughput probe or CPU/GPU microbenchmarks that do not exist;
   README marks cancellation/unload as IMPLEMENTED (not automated-tested); M0 and install docs
   state the real evidence.
+- Prompt processing is cancellable: `eval()` accepts the cancel predicate and checks it per
+  prompt token, so B also stops a long prefill instead of freezing until the first token. The
+  console benchmark now writes the same `benchmarks/latest.json` schema as the host, and the
+  release ZIP ships GPL/OFL/stb licence files.
 - Device chat no longer re-scans the SD card per token: the transcript is redrawn from the cached
   `UiState` at most every 200 ms, `notice` survives `refresh_state()`, history is trimmed to the
   context window (with a visible warning), and the benchmark reuses a resident engine.

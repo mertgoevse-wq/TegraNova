@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "tn/chat.hpp"
+#include "tn/chat_history.hpp"
 #include "tn/config.hpp"
 #include "tn/diag.hpp"
 #include "tn/engine.hpp"
@@ -167,7 +168,7 @@ void record_benchmark(const Paths& paths, const Engine& engine, const Generation
     run["arch"] = engine.info().arch;
     run["quantization"] = engine.info().quantization;
     run["quant"] = engine.info().quantization;
-    run["threads"] = static_cast<int64_t>(g_settings->threads);
+    run["threads"] = static_cast<int64_t>(engine.thread_count());
     run["ctx"] = static_cast<int64_t>(engine.n_ctx());
     run["load_time_s"] = load_s;
     run["prompt_tokens"] = static_cast<int64_t>(stats.prompt_tokens);
@@ -240,36 +241,23 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     // even persisted to session.json.
     std::vector<ChatMessage> messages;
     messages.push_back({"system", "You are a concise assistant running offline on a Nintendo Switch."});
-    std::vector<ChatMessage> tail;
-    bool dropped = false;
-    // Measure the *formatted* prompt, not just message text: the chat template
-    // adds role wrappers and its own system block, which an estimate misses.
-    auto fits = [&](const std::vector<ChatMessage>& candidate) {
+    std::vector<ChatMessage> history;
+    for (const auto& m : g_chat)
+        if (m.role == "user" || m.role == "assistant") history.push_back(ChatMessage{m.role, m.text});
+    // Measure the *formatted* prompt, template wrappers included; the helper
+    // keeps the newest message even when it has to truncate it.
+    auto count_tokens = [&](const std::vector<ChatMessage>& candidate) {
         std::vector<ChatMessage> all;
         all.reserve(candidate.size() + 1);
         all.push_back(messages.front());
         all.insert(all.end(), candidate.begin(), candidate.end());
-        const std::string formatted = g_engine->chat_template().format(all);
-        const int want = static_cast<int>(g_engine->tokenizer().encode(formatted, true).size());
-        return want <= static_cast<int>(g_engine->n_ctx()) - params.max_tokens - 4;
+        return static_cast<int>(g_engine->tokenizer()
+                                    .encode(g_engine->chat_template().format(all), true)
+                                    .size());
     };
-    for (size_t i = g_chat.size(); i-- > 0;) {
-        const auto& m = g_chat[i];
-        if (m.role != "user" && m.role != "assistant") continue;
-        tail.insert(tail.begin(), ChatMessage{m.role, m.text});
-        while (!tail.empty() && !fits(tail)) {
-            tail.erase(tail.begin());
-            dropped = true;
-        }
-        if (tail.empty()) break;
-    }
-    // A single message can still be too large: halve its text until it fits.
-    if (!tail.empty() && !fits(tail)) {
-        while (tail.back().content.size() > 64 && !fits(tail)) {
-            tail.back().content.resize(tail.back().content.size() / 2);
-            dropped = true;
-        }
-    }
+    bool dropped = false;
+    const int budget = static_cast<int>(g_engine->n_ctx()) - params.max_tokens - 4;
+    const std::vector<ChatMessage> tail = trim_chat_history(history, count_tokens, budget, &dropped);
     messages.insert(messages.end(), tail.begin(), tail.end());
     const std::string prompt = g_engine->chat_template().format(messages);
     g_chat.push_back(UiChatMessage{"assistant", "", ""});
@@ -302,23 +290,28 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
             padUpdate(&g_pad);
             return (padGetButtonsDown(&g_pad) & HidNpadButton_B) != 0;
         });
-    if (stats.ok()) {
+    if (stats.ok() && stats->cancelled) {
+        if (g_chat.back().text.empty()) g_chat.back().text = "(cancelled)";
+        g_chat.back().meta = "cancelled";
+        char done[96];
+        std::snprintf(done, sizeof(done), "Cancelled after %u tokens", stats->generated_tokens);
+        g_state.notice = done;
+        g_state.notice_tone = "warn";
+    } else if (stats.ok()) {
         char meta[96];
         std::snprintf(meta, sizeof(meta), "%.1f tok/s - %u tokens", stats->gen_tokens_per_s(), stats->generated_tokens);
         g_chat.back().meta = meta;
         TN_INFO("engine", "generated %u tokens at %.2f tok/s", stats->generated_tokens, stats->gen_tokens_per_s());
-    } else {
-        g_chat.back().text = "Error: " + stats.status.message;
-        g_chat.back().meta = "failed";
-        g_state.notice = stats.status.message;
-        g_state.notice_tone = "danger";
-    }
-    if (stats.ok()) {
         char done[96];
         std::snprintf(done, sizeof(done), "Generated %u tokens at %.1f tok/s", stats->generated_tokens,
                       stats->gen_tokens_per_s());
         g_state.notice = done;
         g_state.notice_tone = "success";
+    } else {
+        g_chat.back().text = "Error: " + stats.status.message;
+        g_chat.back().meta = "failed";
+        g_state.notice = stats.status.message;
+        g_state.notice_tone = "danger";
     }
     g_generating = false;
     ChatSession session;
@@ -491,7 +484,7 @@ int main(int argc, char** argv) {
                 params.max_tokens = 32;
                 params.temperature = 0.0f;
                 auto stats = engine->generate_text("The quick brown fox jumps over the lazy dog. ", params, nullptr, true);
-                if (stats.ok()) {
+                if (stats.ok() && !stats->cancelled) {
                     record_benchmark(paths, *engine, *stats, load_s);
                     g_state.notice = "Benchmark: " + std::to_string(stats->prompt_tokens_per_s()) +
                                      " prompt / " + std::to_string(stats->gen_tokens_per_s()) +
