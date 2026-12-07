@@ -47,21 +47,6 @@ std::string short_quant(const std::string& filename, const std::string& fallback
     return fallback;
 }
 
-// Approximate parameter count from a repository name (135M, 1.7B): a hint for
-// the list view, never used for memory decisions.
-[[maybe_unused]] std::string param_hint(const std::string& id) {
-    for (size_t i = 0; i + 1 < id.size(); ++i) {
-        if (!std::isdigit(static_cast<unsigned char>(id[i]))) continue;
-        size_t j = i;
-        while (j < id.size() && (std::isdigit(static_cast<unsigned char>(id[j])) || id[j] == '.')) ++j;
-        if (j < id.size() && (id[j] == 'M' || id[j] == 'B') && j + 1 < id.size() &&
-            !std::isalnum(static_cast<unsigned char>(id[j + 1]))) {
-            return "~" + id.substr(i, j - i + 1);
-        }
-    }
-    return "—";
-}
-
 int compat_tone(CompatibilityState s) {
     switch (s) {
         case CompatibilityState::VerifiedOnSwitch: return 2;
