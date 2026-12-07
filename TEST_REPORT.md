@@ -3,6 +3,14 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
+## Smoke test, parity and Switch API wiring
+
+- Host suite at HEAD `d66d7b3`: 1042 checks in 101 tests, 0 failures (`tn_tests.exe`, MSVC Release).
+- Parity: llama, qwen2 and qwen3 tiny checkpoints match an independent float64 reference within 1e-5 (observed maximum about 1.2e-7). Synthetic weights only.
+- Switch NRO `TegraNova.nro` (WSL, devkitA64, rsync copy of the repo): 0 warnings, 1757217 bytes. `TegraNovaDiag.nro`: 0 warnings, 532513 bytes. Not run on hardware.
+- Host UI render (`tegranova ui --all`): Settings and Civitai screens checked visually. Settings shows server state, port 11434, LAN and required bearer token. Civitai shows the offline-cache empty state. This is a host render, not a device screenshot.
+- Image generation for banners and logos (Nano Banana Pro/2): no image tool available in this session. Blocked; nothing was generated.
+
 ## Local chat, model installation and image update
 
 - Downloaded the official Qwen2.5-0.5B-Instruct Q4_0 GGUF through the Windows library and verified its SHA-256. After correcting Qwen RoPE, it answered `The capital of Germany is Berlin.` on the same prompt as llama.cpp. Peak engine memory was 456.4 MiB on Windows.

@@ -27,11 +27,10 @@ on the SD card, and the report is committed under `docs/hardware/` with the hash
 
 ## 3. Start the API server inside the NRO (optional, visible, loopback)
 
-- Reuse `ApiServer::handle()` behind a libnx socket thread; bind 127.0.0.1 by default.
-- Settings screen: off/on, port, LAN toggle with token generation + display, warning that the
-  service dies with the app.
-- Acceptance: `curl` from another device fails unless LAN+token; loopback works while the app is
-  open; server stops cleanly on exit.
+Done in code (`d66d7b3`, `CROSS_COMPILED` and `HOST_TESTED`): poll-driven server on the UI loop, no
+thread on Horizon; X toggles on Settings, L toggles LAN (token required); token is 256 random bits
+stored in `credentials.json`. Remaining, needs hardware: `curl` from another device fails without
+LAN+token, loopback works while the app is open, server stops cleanly on exit.
 
 ## 4. LoRA application for llama/qwen
 
