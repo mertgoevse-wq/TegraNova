@@ -22,6 +22,8 @@
 #include "tn/diag.hpp"
 #include "tn/engine.hpp"
 #include "tn/fs.hpp"
+#include "tn/http.hpp"
+#include "tn/hub_search.hpp"
 #include "tn/json.hpp"
 #include "tn/log.hpp"
 #include "tn/platform.hpp"
@@ -58,6 +60,11 @@ bool g_generating = false;
 const HardwareProfile* g_hw = nullptr;
 const Paths* g_paths = nullptr;
 const Settings* g_settings = nullptr;
+// Hub search results survive refresh_state(), which rebuilds g_state from scratch.
+std::vector<UiHubRow> g_hf_rows;
+std::vector<UiHubRow> g_civitai_rows;
+std::string g_hub_query;
+bool g_hub_online = false;
 
 void blit(Canvas& canvas, u32 stride) {
     auto* dst = static_cast<uint8_t*>(framebufferBegin(&g_fb, &stride));
@@ -131,6 +138,10 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     const std::string notice_seen_before = g_state.notice_seen;
     const uint64_t notice_since_before = g_state.notice_since_ns;
     g_state = build_ui_state(in);
+    g_state.hf_results = g_hf_rows;
+    g_state.civitai_results = g_civitai_rows;
+    g_state.hub_query = g_hub_query;
+    g_state.online = g_hub_online;
     g_models_scanned = true;
     if (!notice_before.empty()) {
         g_state.notice = notice_before;
@@ -462,6 +473,47 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     draw_frame(canvas);
 }
 
+// X on a hub screen opens the keyboard and runs one blocking search. Only
+// the rows are kept; nothing is downloaded from here.
+void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings) {
+    const bool civitai = g_screen == Screen::Civitai;
+    const std::string query =
+        ask_text(civitai ? "Search Civitai" : "Search GGUF models on Hugging Face", g_hub_query);
+    if (query.empty()) return;
+    g_state.notice = "Searching...";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    Credentials creds;
+    creds.load(fs::join(paths.config, "credentials.json"));
+    auto transport = make_http_transport();
+    if (civitai) {
+        auto rows = hub_search_civitai(*transport, settings.civitai_endpoint, creds.civitai_token, query);
+        if (rows.ok()) {
+            g_civitai_rows = std::move(*rows);
+            g_hub_online = true;
+            g_state.notice = std::to_string(g_civitai_rows.size()) + " results";
+            g_state.notice_tone = "success";
+        } else {
+            g_state.notice = rows.status.message;
+            g_state.notice_tone = "warn";
+        }
+    } else {
+        auto rows = hub_search_hf(*transport, settings.hf_endpoint, creds.hf_token, query);
+        if (rows.ok()) {
+            g_hf_rows = std::move(*rows);
+            g_hub_online = true;
+            g_state.notice = std::to_string(g_hf_rows.size()) + " results";
+            g_state.notice_tone = "success";
+        } else {
+            g_state.notice = rows.status.message;
+            g_state.notice_tone = "warn";
+        }
+    }
+    g_hub_query = query;
+    refresh_state(*g_hw, *g_paths, *g_settings);
+    draw_frame(canvas);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -585,6 +637,11 @@ int main(int argc, char** argv) {
                     dirty = true;
                 }
             }
+        }
+
+        if ((g_screen == Screen::HuggingFace || g_screen == Screen::Civitai) && (down & HidNpadButton_X)) {
+            search_hub(canvas, paths, settings);
+            dirty = true;
         }
 
         if (g_screen == Screen::Extensions && !g_templates.empty()) {

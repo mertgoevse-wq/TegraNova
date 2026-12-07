@@ -22,6 +22,7 @@
 #include "tn/engine.hpp"
 #include "tn/fs.hpp"
 #include "tn/hub.hpp"
+#include "tn/hub_search.hpp"
 #include "tn/http.hpp"
 #include "tn/json.hpp"
 #include "tn/log.hpp"
@@ -681,20 +682,6 @@ int cmd_diag(const Args& a) {
     return 0;
 }
 
-// Approximate parameter hint from a repo name ("~135M"); display only.
-std::string param_hint(const std::string& id) {
-    for (size_t i = 0; i + 1 < id.size(); ++i) {
-        if (id[i] < '0' || id[i] > '9') continue;
-        size_t j = i;
-        while (j < id.size() && ((id[j] >= '0' && id[j] <= '9') || id[j] == '.')) ++j;
-        if (j < id.size() && (id[j] == 'M' || id[j] == 'B') && j + 1 < id.size() &&
-            !std::isalnum(static_cast<unsigned char>(id[j + 1]))) {
-            return "~" + id.substr(i, j - i + 1);
-        }
-    }
-    return "—";
-}
-
 int cmd_ui(const Args& a) {
     auto platform = create_platform();
     HardwareProfile hw = platform->detect();
@@ -740,52 +727,22 @@ int cmd_ui(const Args& a) {
         creds.load(fs::join(paths.config, "credentials.json"));
         const std::string query = a.query.empty() ? "smollm2" : a.query;
         if (state.screen == Screen::Civitai) {
-            CivitaiClient client(*transport, settings.civitai_endpoint, creds.civitai_token);
-            CivitaiFilters f;
-            f.query = query;
-            f.limit = 8;
-            auto found = client.search(f);
-            if (found.ok()) {
-                for (const auto& m : *found) {
-                    UiHubRow row;
-                    row.id = m.name;
-                    row.meta = m.type + " · " + m.creator + " · " + std::to_string(m.downloads) + " downloads";
-                    row.badge = m.versions.empty() ? "no versions" : m.versions.front().base_model;
-                    row.badge_level = 5;
-                    row.size_text = m.versions.empty() || m.versions.front().files.empty()
-                                        ? "—"
-                                        : std::to_string(m.versions.front().files.front().size_bytes / 1048576) + " MB";
-                    row.license = m.nsfw ? "NSFW" : "public";
-                    state.civitai_results.push_back(std::move(row));
-                }
+            auto rows = hub_search_civitai(*transport, settings.civitai_endpoint, creds.civitai_token, query);
+            if (rows.ok()) {
+                state.civitai_results = std::move(*rows);
                 state.online = true;
             } else {
-                state.notice = found.status.message;
+                state.notice = rows.status.message;
                 state.notice_tone = "warn";
             }
         } else {
-            HuggingFaceClient client(*transport, settings.hf_endpoint, creds.hf_token);
-            HubFilters f;
-            f.search = query;
-            f.limit = 8;
-            f.task = "text-generation";
-            auto found = client.search(f);
-            if (found.ok()) {
-                for (const auto& m : found->models) {
-                    UiHubRow row;
-                    row.id = m.id;
-                    row.meta = std::to_string(m.downloads) + " downloads · " + std::to_string(m.likes) + " likes · " +
-                               m.last_modified.substr(0, 10);
-                    row.badge = m.gated == "false" ? "open" : "gated";
-                    row.badge_level = m.gated == "false" ? 2 : 3;
-                    row.size_text = param_hint(m.id);
-                    row.license = m.license.empty() ? "unknown" : m.license;
-                    state.hf_results.push_back(std::move(row));
-                }
+            auto rows = hub_search_hf(*transport, settings.hf_endpoint, creds.hf_token, query);
+            if (rows.ok()) {
+                state.hf_results = std::move(*rows);
                 state.online = true;
                 state.hub_query = query;
             } else {
-                state.notice = found.status.message;
+                state.notice = rows.status.message;
                 state.notice_tone = "warn";
             }
         }

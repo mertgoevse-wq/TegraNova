@@ -31,6 +31,45 @@ int auth_status(const HttpResponse& resp) {
     return 0;
 }
 
+CivitaiModel parse_civitai_model(const Json& m, const std::string& endpoint) {
+    CivitaiModel model;
+    model.id = m["id"].as_int(0);
+    model.name = m["name"].as_string("");
+    model.type = m["type"].as_string("");
+    model.nsfw = m["nsfw"].as_bool(false);
+    model.creator = m["creator"]["username"].as_string("");
+    model.downloads = m["stats"]["downloadCount"].as_uint(0);
+    model.likes = m["stats"]["thumbsUpCount"].as_uint(0);
+    model.url = join_url(endpoint, "/models/" + std::to_string(model.id));
+    for (size_t v = 0; v < m["modelVersions"].size(); ++v) {
+        const Json& ver = m["modelVersions"][v];
+        CivitaiVersion version;
+        version.id = ver["id"].as_int(0);
+        version.name = ver["name"].as_string("");
+        version.base_model = ver["baseModel"].as_string("");
+        for (size_t w = 0; w < ver["trainedWords"].size(); ++w) {
+            if (!version.trained_words.empty()) version.trained_words += ", ";
+            version.trained_words += ver["trainedWords"][w].as_string("");
+        }
+        for (size_t f = 0; f < ver["files"].size(); ++f) {
+            const Json& file = ver["files"][f];
+            CivitaiFile cf;
+            cf.name = file["name"].as_string("");
+            cf.size_bytes = static_cast<uint64_t>(file["sizeKB"].as_double(0.0) * 1024.0);
+            cf.sha256 = file["hashes"]["SHA256"].as_string("");
+            cf.download_url = file["downloadUrl"].as_string("");
+            cf.type = file["type"].as_string("");
+            version.files.push_back(std::move(cf));
+        }
+        for (size_t p = 0; p < ver["images"].size(); ++p) {
+            const std::string url = ver["images"][p]["url"].as_string("");
+            if (!url.empty()) version.preview_urls.push_back(url);
+        }
+        model.versions.push_back(std::move(version));
+    }
+    return model;
+}
+
 }  // namespace
 
 Json HubFile::to_json() const {
@@ -285,43 +324,7 @@ Result<CivitaiModel> CivitaiClient::model_info(int64_t model_id) {
     }
     auto json = Json::parse(resp->body);
     if (!json.ok()) return Result<CivitaiModel>::failure(Code::ParseError, json.status.message);
-    const Json& m = *json;
-    CivitaiModel model;
-    model.id = m["id"].as_int(0);
-    model.name = m["name"].as_string("");
-    model.type = m["type"].as_string("");
-    model.nsfw = m["nsfw"].as_bool(false);
-    model.creator = m["creator"]["username"].as_string("");
-    model.downloads = m["stats"]["downloadCount"].as_uint(0);
-    model.likes = m["stats"]["thumbsUpCount"].as_uint(0);
-    model.url = join_url(endpoint_, "/models/" + std::to_string(model.id));
-    for (size_t v = 0; v < m["modelVersions"].size(); ++v) {
-        const Json& ver = m["modelVersions"][v];
-        CivitaiVersion version;
-        version.id = ver["id"].as_int(0);
-        version.name = ver["name"].as_string("");
-        version.base_model = ver["baseModel"].as_string("");
-        for (size_t w = 0; w < ver["trainedWords"].size(); ++w) {
-            if (!version.trained_words.empty()) version.trained_words += ", ";
-            version.trained_words += ver["trainedWords"][w].as_string("");
-        }
-        for (size_t f = 0; f < ver["files"].size(); ++f) {
-            const Json& file = ver["files"][f];
-            CivitaiFile cf;
-            cf.name = file["name"].as_string("");
-            cf.size_bytes = static_cast<uint64_t>(file["sizeKB"].as_double(0.0) * 1024.0);
-            cf.sha256 = file["hashes"]["SHA256"].as_string("");
-            cf.download_url = file["downloadUrl"].as_string("");
-            cf.type = file["type"].as_string("");
-            version.files.push_back(std::move(cf));
-        }
-        for (size_t p = 0; p < ver["images"].size(); ++p) {
-            const std::string url = ver["images"][p]["url"].as_string("");
-            if (!url.empty()) version.preview_urls.push_back(url);
-        }
-        model.versions.push_back(std::move(version));
-    }
-    return Result<CivitaiModel>::success(std::move(model));
+    return Result<CivitaiModel>::success(parse_civitai_model(*json, endpoint_));
 }
 
 Result<std::vector<CivitaiModel>> CivitaiClient::search(const CivitaiFilters& filters, std::string* next_cursor) {
@@ -350,16 +353,7 @@ Result<std::vector<CivitaiModel>> CivitaiClient::search(const CivitaiFilters& fi
     std::vector<CivitaiModel> out;
     const Json& items = (*json)["items"];
     for (size_t i = 0; i < items.size(); ++i) {
-        CivitaiModel model;
-        const Json& m = items[i];
-        model.id = m["id"].as_int(0);
-        model.name = m["name"].as_string("");
-        model.type = m["type"].as_string("");
-        model.nsfw = m["nsfw"].as_bool(false);
-        model.creator = m["creator"]["username"].as_string("");
-        model.downloads = m["stats"]["downloadCount"].as_uint(0);
-        model.likes = m["stats"]["thumbsUpCount"].as_uint(0);
-        model.url = join_url(endpoint_, "/models/" + std::to_string(model.id));
+        CivitaiModel model = parse_civitai_model(items[i], endpoint_);
         if (!model.nsfw || filters.include_nsfw) out.push_back(std::move(model));
     }
     if (next_cursor) *next_cursor = (*json)["metadata"]["nextCursor"].as_string("");
