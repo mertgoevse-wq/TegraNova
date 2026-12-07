@@ -8,6 +8,7 @@ from tested behaviour.
 
 ### Added
 
+- Post-download smoke test (`tegranova smoke -m FILE [--register]`): greedy completion of a fixed prompt, compared token-for-token against a reference stored per GGUF SHA-256 under `<data>/smoke/`. Evidence: `HOST_TESTED` (unit tests against the generated tiny model). Not run on Switch hardware.
 - Local chat archives with migration, interrupted-write recovery and Switch controls for creating, reopening and scrolling conversations.
 - Device-side GGUF LoRA selection, local text prompt templates, and a paged installed model list with compatibility checks.
 - Hugging Face search and verified downloads in the Windows companion, offline image generation through stable-diffusion.cpp, and Ollama, an authenticated local API and TryFlama chat presets.

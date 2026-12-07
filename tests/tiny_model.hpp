@@ -1,6 +1,7 @@
 // Generates a tiny valid llama GGUF model for loader/LoRA integration tests.
 // No downloaded weights, no testdata dependency: the test is reproducible in
-// any checkout. F32 tensors, one layer, 32-token vocabulary.
+// any checkout. F32 tensors, one layer, 256-token byte-level vocabulary (the
+// GPT-2 byte alphabet, so ASCII prompts tokenise instead of collapsing to nothing).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
@@ -40,8 +41,41 @@ struct TmTensor {
     std::vector<float> data;
 };
 
+// UTF-8 encoding of one code point, used to spell the GPT-2 byte alphabet.
+inline std::string tm_utf8(uint32_t cp) {
+    std::string out;
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    return out;
+}
+
+// Token spelling of every byte in the GPT-2 byte-level BPE scheme.
+inline std::vector<std::string> tm_byte_level_tokens() {
+    std::vector<uint32_t> bs;
+    for (uint32_t b = 33; b <= 126; ++b) bs.push_back(b);
+    for (uint32_t b = 161; b <= 172; ++b) bs.push_back(b);
+    for (uint32_t b = 174; b <= 255; ++b) bs.push_back(b);
+    std::vector<uint32_t> cs = bs;
+    uint32_t extra = 0;
+    for (uint32_t b = 0; b < 256; ++b) {
+        bool listed = false;
+        for (uint32_t x : bs) listed = listed || x == b;
+        if (!listed) {
+            bs.push_back(b);
+            cs.push_back(256 + extra++);
+        }
+    }
+    std::vector<std::string> spelled(256);
+    for (size_t i = 0; i < bs.size(); ++i) spelled[bs[i]] = tm_utf8(cs[i]);
+    return spelled;
+}
+
 inline bool write_tiny_llama_model(const std::string& path, const std::string& arch = "llama") {
-    constexpr uint32_t kVocab = 32;
+    constexpr uint32_t kVocab = 256;
     constexpr uint32_t kEmbd = 8;
     constexpr uint32_t kHead = 2;
     constexpr uint32_t kHeadDim = 4;
@@ -96,8 +130,7 @@ inline bool write_tiny_llama_model(const std::string& path, const std::string& a
     akey("rope.dimension_count", 4); tm_u32(meta, kHeadDim);
     akey("attention.layer_norm_rms_epsilon", 6); tm_f32(meta, 1e-5f);
     key("tokenizer.ggml.model"); tm_u32(meta, 8); tm_str(meta, "gpt2");
-    std::vector<std::string> tokens;
-    for (uint32_t i = 0; i < kVocab; ++i) tokens.push_back("tok" + std::to_string(i));
+    std::vector<std::string> tokens = tm_byte_level_tokens();
     key("tokenizer.ggml.tokens"); tm_array_str(meta, tokens);
     key("tokenizer.ggml.token_type"); tm_array_i32(meta, std::vector<int32_t>(kVocab, 1));
     key("tokenizer.ggml.bos_token_id"); tm_u32(meta, 4); tm_u32(meta, 1);

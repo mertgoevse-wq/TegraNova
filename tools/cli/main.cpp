@@ -29,6 +29,7 @@
 #include "tn/platform.hpp"
 #include "tn/quant.hpp"
 #include "tn/sha256.hpp"
+#include "tn/smoke_test.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
 
@@ -75,6 +76,8 @@ struct Args {
     std::string theme;
     std::string lang;
     std::string query;
+    bool register_ref = false;
+    double timeout_s = 30.0;
 
     std::string next(int& i, int argc, char** argv, bool& ok) {
         if (i + 1 >= argc) {
@@ -125,6 +128,8 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--docked") a.docked = true;
         else if (s == "--online") a.online = true;
         else if (s == "--query") a.query = a.next(i, argc, argv, ok);
+        else if (s == "--register") a.register_ref = true;
+        else if (s == "--timeout") a.timeout_s = std::atof(a.next(i, argc, argv, ok).c_str());
         else if (s == "--no-chat") a.chat = false;
         else if (s == "--quiet" || s == "-q") a.quiet = true;
         else if (s == "--raw") a.raw = true;
@@ -148,6 +153,7 @@ void usage() {
         "  tokenize -m FILE -p TEXT    show token ids (compare with llama-tokenize)\n"
         "  compat -m FILE              hardware compatibility verdict\n"
         "  run -m FILE -p TEXT         generate text (real CPU inference)\n"
+        "  smoke -m FILE [--register]  post-download smoke test against the recorded reference\n"
         "  chat -m FILE                interactive chat session\n"
         "  cloud-chat --provider ID    chat via kilo, nim, groq, openrouter, tryflama, ollama or local-api\n"
         "    [-m ID] [-p TEXT]         model override and optional single prompt\n"
@@ -301,6 +307,53 @@ int cmd_run(const Args& a) {
                  stats->prompt_tokens, stats->prompt_tokens_per_s(), stats->generated_tokens,
                  stats->gen_tokens_per_s(), static_cast<double>(stats->peak_memory_bytes) / (1024.0 * 1024.0));
     if (a.stats_json) std::printf("%s\n", stats->to_json().dump(2).c_str());
+    return 0;
+}
+
+int cmd_smoke(const Args& a) {
+    if (a.model.empty()) {
+        std::fprintf(stderr, "error: --model is required\n");
+        return 2;
+    }
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+
+    SmokeOptions opts;
+    opts.n_threads = a.threads;
+    opts.n_ctx = a.ctx;
+    opts.timeout_s = a.timeout_s > 0.0 ? a.timeout_s : 30.0;
+    opts.record_observed = a.register_ref;
+
+    SmokeReport report;
+    auto st = run_smoke_test(a.model, paths.root, opts, report,
+                             [](const SmokeOutcome& o) {
+                                 std::fprintf(stderr, "  [%s] %s: %s\n", smoke_result_name(o.result),
+                                              o.case_name.c_str(), o.observed_text.c_str());
+                             });
+    if (a.json) {
+        std::printf("%s\n", report.to_json().dump(2).c_str());
+    } else {
+        std::printf("model   : %s\n", a.model.c_str());
+        std::printf("sha256  : %s\n", report.model_sha256.c_str());
+        std::printf("arch    : %s\n", report.arch.c_str());
+        std::printf("reference: %s\n", report.spec_found ? "found" : "none (use --register to create one)");
+        for (const auto& o : report.outcomes) {
+            std::printf("- %-22s %s\n", o.case_name.c_str(), smoke_result_name(o.result));
+            if (!o.observed_text.empty()) std::printf("  output : %s\n", o.observed_text.c_str());
+            if (!o.error_message.empty()) std::printf("  note   : %s\n", o.error_message.c_str());
+        }
+    }
+    if (!st.ok() && report.outcomes.empty()) {
+        std::fprintf(stderr, "error: %s\n", st.message.c_str());
+        return 1;
+    }
+    if (!report.all_passed()) {
+        std::fprintf(stderr, "SMOKE TEST FAILED (%s)\n", smoke_result_name(report.outcomes.empty()
+                                                                               ? SmokeResult::LoadFailed
+                                                                               : report.outcomes[0].result));
+        return 1;
+    }
+    std::fprintf(stderr, "SMOKE TEST PASSED\n");
     return 0;
 }
 
@@ -944,6 +997,7 @@ int main(int argc, char** argv) {
     if (cmd == "library") return cmd_library(a);
     if (cmd == "tokenize") return cmd_tokenize(a);
     if (cmd == "run") return cmd_run(a);
+    if (cmd == "smoke") return cmd_smoke(a);
     if (cmd == "bench") return cmd_bench(a);
     if (cmd == "chat") return cmd_chat(a);
     if (cmd == "cloud-chat") return cmd_cloud_chat(a);
