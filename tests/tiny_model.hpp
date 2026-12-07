@@ -74,7 +74,9 @@ inline std::vector<std::string> tm_byte_level_tokens() {
     return spelled;
 }
 
-inline bool write_tiny_llama_model(const std::string& path, const std::string& arch = "llama") {
+// qk_norm adds per-head Q/K RMSNorm tensors (the Qwen3 layout).
+inline bool write_tiny_llama_model(const std::string& path, const std::string& arch = "llama",
+                                   bool qk_norm = false) {
     constexpr uint32_t kVocab = 256;
     constexpr uint32_t kEmbd = 8;
     constexpr uint32_t kHead = 2;
@@ -106,6 +108,10 @@ inline bool write_tiny_llama_model(const std::string& path, const std::string& a
     add("blk.0.ffn_gate.weight", {kEmbd, kFF}, 0.2f);
     add("blk.0.ffn_up.weight", {kEmbd, kFF}, 0.2f);
     add("blk.0.ffn_down.weight", {kFF, kEmbd}, 0.2f);
+    if (qk_norm) {
+        add("blk.0.attn_q_norm.weight", {kHeadDim}, 1.0f);
+        add("blk.0.attn_k_norm.weight", {kHeadDim}, 1.0f);
+    }
 
     std::string meta;
     uint64_t kv_count = 0;

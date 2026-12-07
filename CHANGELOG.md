@@ -15,6 +15,8 @@ from tested behaviour.
 
 - Switch Models screen runs the smoke test on each freshly loaded model before chat can use it. A failed run does not activate the model and the notice says why. The first run on a file stores its output as the reference and says so. Evidence: `CROSS_COMPILED` (`switch/app` NRO links with the smoke test object, WSL devkitA64). Not run on Switch hardware; no timing on A57 has been measured.
 
+- Loader tests for the dense families llama, qwen2 and qwen3 (with Q/K-norm tensors) on generated tiny checkpoints: load, architecture and QK-norm flags, finite and repeatable logits; an unknown architecture returns an error instead of throwing. Evidence: `HOST_TESTED` (`tests/test_architectures.cpp`; host suite 1001 checks in 94 tests, 0 failures). These are not real Qwen or Llama weights and were not run on Switch hardware.
+
 - Local chat archives with migration, interrupted-write recovery and Switch controls for creating, reopening and scrolling conversations.
 - Device-side GGUF LoRA selection, local text prompt templates, and a paged installed model list with compatibility checks.
 - Hugging Face search and verified downloads in the Windows companion, offline image generation through stable-diffusion.cpp, and Ollama, an authenticated local API and TryFlama chat presets.
