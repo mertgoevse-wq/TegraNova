@@ -18,6 +18,7 @@
 #include "tn/diag.hpp"
 #include "tn/engine.hpp"
 #include "tn/fs.hpp"
+#include "tn/json.hpp"
 #include "tn/log.hpp"
 #include "tn/platform.hpp"
 #include "tn/ui.hpp"
@@ -137,6 +138,53 @@ void scan_models(const Paths& paths) {
         if (fs::extension(name) == "gguf") g_model_paths.push_back(fs::join(fs::join(paths.models, "llm"), name));
     }
     if (g_selected_model >= static_cast<int>(g_model_paths.size())) g_selected_model = 0;
+    // Prefer the model that was last loaded, not index 0.
+    if (g_settings && !g_settings->last_model.empty()) {
+        const std::string last = fs::basename(g_settings->last_model);
+        for (size_t i = 0; i < g_model_paths.size(); ++i) {
+            if (fs::basename(g_model_paths[i]) == last) {
+                g_selected_model = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+}
+
+// Persist a measured run in the same schema the host `bench` command writes so
+// the Benchmark Center has something to show after a console run.
+void record_benchmark(const Paths& paths, const Engine& engine, const GenerationStats& stats, double load_s) {
+    Json latest = Json::object();
+    const std::string file = fs::join(paths.benchmarks, "latest.json");
+    if (auto existing = fs::read_file(file); existing.ok()) {
+        auto parsed = Json::parse(*existing);
+        if (parsed.ok() && (*parsed)["runs"].is_array()) latest = *parsed;
+    }
+    latest["schema"] = "tegranova.benchmark/1";
+    Json runs = latest["runs"].is_array() ? latest["runs"] : Json::array();
+    Json run = Json::object();
+    run["model"] = engine.info().name;
+    run["path"] = engine.info().path;
+    run["arch"] = engine.info().arch;
+    run["quantization"] = engine.info().quantization;
+    run["quant"] = engine.info().quantization;
+    run["threads"] = static_cast<int64_t>(g_settings->threads);
+    run["ctx"] = static_cast<int64_t>(engine.n_ctx());
+    run["load_time_s"] = load_s;
+    run["prompt_tokens"] = static_cast<int64_t>(stats.prompt_tokens);
+    run["generated_tokens"] = static_cast<int64_t>(stats.generated_tokens);
+    run["pp_tps"] = stats.prompt_tokens_per_s();
+    run["tg_tps"] = stats.gen_tokens_per_s();
+    run["peak_memory_bytes"] = static_cast<uint64_t>(stats.peak_memory_bytes);
+    run["backend"] = "CPU";
+    run["host"] = "Nintendo Switch (reported by the app)";
+    run["note"] = "device benchmark";
+    run["timestamp"] = Clock::iso8601_now();
+    run["version"] = kVersionString;
+    runs.push_back(run);
+    latest["runs"] = runs;
+    fs::ensure_dirs(paths.benchmarks);
+    const Status st = latest.write_file(file, 2);
+    if (!st.ok()) TN_WARN("bench", "could not write %s: %s", file.c_str(), st.message.c_str());
 }
 
 // Restore the last conversation so a reboot does not lose the transcript.
@@ -192,35 +240,43 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     // even persisted to session.json.
     std::vector<ChatMessage> messages;
     messages.push_back({"system", "You are a concise assistant running offline on a Nintendo Switch."});
-    int budget = static_cast<int>(g_engine->n_ctx()) - params.max_tokens - 16;
     std::vector<ChatMessage> tail;
     bool dropped = false;
+    // Measure the *formatted* prompt, not just message text: the chat template
+    // adds role wrappers and its own system block, which an estimate misses.
+    auto fits = [&](const std::vector<ChatMessage>& candidate) {
+        std::vector<ChatMessage> all;
+        all.reserve(candidate.size() + 1);
+        all.push_back(messages.front());
+        all.insert(all.end(), candidate.begin(), candidate.end());
+        const std::string formatted = g_engine->chat_template().format(all);
+        const int want = static_cast<int>(g_engine->tokenizer().encode(formatted, true).size());
+        return want <= static_cast<int>(g_engine->n_ctx()) - params.max_tokens - 4;
+    };
     for (size_t i = g_chat.size(); i-- > 0;) {
         const auto& m = g_chat[i];
         if (m.role != "user" && m.role != "assistant") continue;
-        const int cost = static_cast<int>(g_engine->tokenizer().encode(m.text, false).size()) + 4;
-        if (cost > budget) {
-            dropped = true;  // too large to fit even alone: skip older content
-            continue;
-        }
-        budget -= cost;
         tail.insert(tail.begin(), ChatMessage{m.role, m.text});
-        if (budget <= 0) {
+        while (!tail.empty() && !fits(tail)) {
+            tail.erase(tail.begin());
             dropped = true;
-            break;
+        }
+        if (tail.empty()) break;
+    }
+    // A single message can still be too large: halve its text until it fits.
+    if (!tail.empty() && !fits(tail)) {
+        while (tail.back().content.size() > 64 && !fits(tail)) {
+            tail.back().content.resize(tail.back().content.size() / 2);
+            dropped = true;
         }
     }
     messages.insert(messages.end(), tail.begin(), tail.end());
-    if (dropped) {
-        g_state.notice = "Context window: older turns were dropped from this request";
-        g_state.notice_tone = "warn";
-    }
     const std::string prompt = g_engine->chat_template().format(messages);
     g_chat.push_back(UiChatMessage{"assistant", "", ""});
     g_generating = true;
     g_state.chat = g_chat;
-    g_state.notice = "generating... B cancels";
-    g_state.notice_tone = "info";
+    g_state.notice = dropped ? "Generating (older turns dropped)... B cancels" : "generating... B cancels";
+    g_state.notice_tone = dropped ? "warn" : "info";
     draw_frame(canvas);
     uint64_t last_draw = 0;
     auto stats = g_engine->generate_text(
@@ -239,7 +295,13 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
             }
             return true;
         },
-        true);
+        true,
+        [] {
+            // Poll the pad while the engine is busy; the engine checks this
+            // during prompt processing as well, so B works before token one.
+            padUpdate(&g_pad);
+            return (padGetButtonsDown(&g_pad) & HidNpadButton_B) != 0;
+        });
     if (stats.ok()) {
         char meta[96];
         std::snprintf(meta, sizeof(meta), "%.1f tok/s - %u tokens", stats->gen_tokens_per_s(), stats->generated_tokens);
@@ -412,8 +474,11 @@ int main(int argc, char** argv) {
             Engine* engine = g_engine.get();
             std::unique_ptr<Engine> temporary;
             Status load_status = Status::success();
+            double load_s = 0.0;
             if (!engine) {
+                const double t0 = Clock::monotonic_s();
                 auto loaded = load_selected(hw, paths, settings);
+                load_s = Clock::monotonic_s() - t0;
                 if (loaded.ok()) {
                     temporary = std::move(*loaded);
                     engine = temporary.get();
@@ -426,10 +491,16 @@ int main(int argc, char** argv) {
                 params.max_tokens = 32;
                 params.temperature = 0.0f;
                 auto stats = engine->generate_text("The quick brown fox jumps over the lazy dog. ", params, nullptr, true);
-                g_state.notice = stats.ok() ? "Benchmark: " + std::to_string(stats->prompt_tokens_per_s()) +
-                                                  " prompt / " + std::to_string(stats->gen_tokens_per_s()) + " gen tok/s"
-                                            : stats.status.message;
-                g_state.notice_tone = stats.ok() ? "success" : "danger";
+                if (stats.ok()) {
+                    record_benchmark(paths, *engine, *stats, load_s);
+                    g_state.notice = "Benchmark: " + std::to_string(stats->prompt_tokens_per_s()) +
+                                     " prompt / " + std::to_string(stats->gen_tokens_per_s()) +
+                                     " gen tok/s (saved)";
+                    g_state.notice_tone = "success";
+                } else {
+                    g_state.notice = stats.status.message;
+                    g_state.notice_tone = "danger";
+                }
             } else {
                 g_state.notice = load_status.message;
                 g_state.notice_tone = "danger";

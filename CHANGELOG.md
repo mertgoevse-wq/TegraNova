@@ -46,6 +46,19 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
   and `dist/SHA256SUMS`.
 
 ### Fixed during the release cycle
+- Prompt processing is cancellable: the engine checks the cancel callback per prompt token, and the
+  device passes a pad-polling cancel function, so B works before the first generated token. A
+  prefill cancellation returns a cancelled result instead of an error bubble.
+- The console benchmark now writes `benchmarks/latest.json` in the host schema (model, quant,
+  threads, ctx, pp/tg tok/s, peak memory, timestamp, note `device benchmark`), so the Benchmark
+  Center shows real console runs. Model selection starts at `settings.last_model`, not index 0.
+- Context trimming measures the formatted chat prompt (template overhead included), halves an
+  oversized newest message until it fits, and shows "older turns dropped" instead of silently
+  overflowing the context window.
+- Release ZIP stages the GPL text, THIRD_PARTY_NOTICES and the OFL/stb licence files.
+- ROADMAP no longer claims an SD throughput probe or CPU/GPU microbenchmarks that do not exist;
+  README marks cancellation/unload as IMPLEMENTED (not automated-tested); M0 and install docs
+  state the real evidence.
 - Device chat no longer re-scans the SD card per token: the transcript is redrawn from the cached
   `UiState` at most every 200 ms, `notice` survives `refresh_state()`, history is trimmed to the
   context window (with a visible warning), and the benchmark reuses a resident engine.

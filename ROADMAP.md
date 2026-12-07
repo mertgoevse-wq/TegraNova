@@ -14,14 +14,17 @@ Delivered:
 - Collects: SoC/board string, HOS version (`hosversionGet` + `HOSVER_*`), core mask
   (`InfoType_CoreMask`; logical cores documented as 4), NEON/FP16 capability, applet vs
   application mode (`appletGetAppletType`), operation mode (handheld/docked), heap size
-  (`svcGetInfo` HeapSize/TotalMemoryAvailable), free SD space, SD read throughput probe,
-  available services (nifm/socket/clkrst), and a documented-vs-measured split for GPU data.
+  (`svcGetInfo` HeapSize/TotalMemoryAvailable), free SD space, and which of the probed services
+  (nifm/socket/clkrst) are available. GPU values are documented-only and labelled as such.
 - Every field is tagged `measured`, `documented`, `derived` or `unavailable`.
-- CPU/GPU microbenchmark: CPU integer/FP32/NEON dot loops are implemented; a GPU microbenchmark
-  is **not** (no compute backend).
 
-Missing / next: on-console run, recorded report in `docs/`, temperature if `clkrst`/`ts` allows,
-sequential read/write throughput numbers from a real SD card.
+Explicitly **not implemented yet** (do not claim them): an SD read/write throughput probe, CPU
+integer/FP32/NEON microbenchmarks, a GPU microbenchmark, and temperature/clock readings on
+services that deny access. `TegraNovaDiag.nro` reports what it actually read and marks the rest
+`unavailable`.
+
+Missing / next: on-console run, recorded report in `docs/hardware/`, and the throughput and
+microbenchmark code above (each must then be validated on hardware).
 
 ## M1 — Application foundation — **DONE (host) / CROSS_COMPILED**
 

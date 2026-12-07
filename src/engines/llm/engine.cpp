@@ -508,6 +508,11 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos) 
     const uint64_t kv_head_stride = hd;
 
     for (size_t ti = 0; ti < tokens.size(); ++ti) {
+        // Checked per token so that prompt processing is cancellable too; without
+        // this, B did nothing until prefill finished.
+        if (cancel_.load(std::memory_order_relaxed)) {
+            return fail(Code::Cancelled, "generation cancelled during prompt processing");
+        }
         const uint32_t pos = start_pos + static_cast<uint32_t>(ti);
         auto st = embed_row(tokens[ti], x_.data());
         if (!st.ok()) return VoidResult::failure(st.status);
@@ -675,6 +680,11 @@ Result<GenerationStats> Engine::generate_ids(const std::vector<int32_t>& prompt,
 
     const double t0 = Clock::monotonic_s();
     auto st = eval(prompt, 0);
+    if (!st.ok() && st.status.code == Code::Cancelled) {
+        stats.cancelled = true;
+        clear_cancel();
+        return Result<GenerationStats>::success(stats);
+    }
     if (!st.ok()) return Result<GenerationStats>::failure(st.status);
     const double t1 = Clock::monotonic_s();
     stats.prompt_tokens = static_cast<uint32_t>(prompt.size());

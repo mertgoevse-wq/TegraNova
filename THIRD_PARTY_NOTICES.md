@@ -135,14 +135,17 @@ These are recorded so the licence position is decided before code lands.
 
 ## 8. Attribution in binaries
 
-The shipped NRO must carry, in its NACP metadata and in
-`sdmc:/switch/TegraNova/config/licenses.txt`, at minimum:
+The release ZIP (`scripts/package_switch.sh`) ships `LICENSE` (GPL-3.0 full text),
+this file, `licenses/Inter-OFL-1.1.txt` and `licenses/stb-LICENSE.txt` next to the
+NROs. The NRO's NACP metadata carries the application name, author and version.
+At minimum the distribution credits:
 
 - TegraNova AI Studio — GPL-3.0-or-later.
 - libnx — ISC.
 - deko3d — Zlib (once linked).
-- GGUF format and quantisation layouts derived from ggml (MIT); see
-  `THIRD_PARTY_NOTICES.md`.
+- stb_truetype/stb_image_write — Public domain / MIT (dual).
+- Inter typeface subset — SIL Open Font License 1.1.
+- GGUF format and quantisation layouts derived from ggml (MIT); see this file.
 - Any model licence displayed by the model manager.
 
 ## 9. Compliance checklist for releases

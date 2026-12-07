@@ -22,7 +22,8 @@ browser engine, no leaked SDKs.
 | llama / qwen2 / qwen3 forward pass (RoPE, GQA, SwiGLU, KV cache) | `HOST_TESTED` | Real greedy output parity with llama.cpp on SmolLM2-135M |
 | Tokenizer (GPT-2 BPE + SentencePiece-style pre-tokenizer) | `HOST_TESTED` | Token IDs match `llama-tokenize` for the test prompts |
 | Chat templates (llama2/3, qwen2, qwen3, chatml, gemma) | `HOST_TESTED` | Selected from GGUF metadata, overridable in settings |
-| Streaming generation, cancellation, model unload | `HOST_TESTED` | SSE `/api/chat` and CLI `chat`; B cancels on device |
+| Streaming generation | `HOST_TESTED` | SSE `/api/chat`, NDJSON and CLI `chat` verified with live output |
+| Cancellation and model unload | `IMPLEMENTED` | B sets the engine cancel flag, now also during prefill; unload frees the arena. No automated test and no console run yet |
 | Native UI: 15 screens, 4 themes, EN/DE, gamepad + touch | `HOST_TESTED` | Rendered through the software rasterizer; screenshots in `docs/screens/` |
 | Diagnostics (M0): measured vs documented vs unavailable | `CROSS_COMPILED` | `TegraNovaDiag.nro` writes `diagnostics/report.json` on SD |
 | Hugging Face + Civitai search/download (host) | `HOST_TESTED` | Real live HF search on the Windows host (WinHTTP); on Switch TLS is not enabled yet |
@@ -208,7 +209,7 @@ measured.
 `dist/switch/TegraNovaDiag.nro`, checksums in `dist/SHA256SUMS`:
 
 ```
-a2ab5622ae9dd875223b4c1414f384b5bb60286767f6f21e4e0b4ba75b793243  switch/TegraNova.nro
+b668e0fb2408a07497a44aebcc10d07eb02af9cf2a3c69e1f85815b479d95ad3  switch/TegraNova.nro
 c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9  switch/TegraNovaDiag.nro
 # ZIP checksum: see dist/SHA256SUMS (the ZIP contains this README, so its own
 # hash cannot be listed here without changing the archive it describes).

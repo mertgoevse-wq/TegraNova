@@ -3,8 +3,9 @@
 **Version:** 0.1.0 · **Ziel:** Nintendo Switch V1 (Erista, HAC-001), Atmosphère CFW, Horizon OS.
 
 > **Wichtig — ehrlicher Status:** Beide Programme (`TegraNova.nro`,
-> `TegraNovaDiag.nro`) lassen sich mit devkitA64/libnx **reproduzierbar
-> cross-kompilieren**. Sie wurden **noch nicht auf einer echten Konsole
+> `TegraNovaDiag.nro`) lassen sich mit devkitA64/libnx **nachvollziehbar
+> cross-kompilieren** (nicht byte-identisch: Debug-Pfade stecken im NRO, siehe
+> `PROJECT_STATE.md`). Sie wurden **noch nicht auf einer echten Konsole
 > getestet** (kein Gerät verfügbar). Aussagen zur Laufzeit, zum Speicherbedarf
 > und zur Inferenzgeschwindigkeit auf Hardware sind daher Erwartungen, keine
 > Messungen. Die einzigen gemessenen Werte stammen vom Entwicklungs-PC

@@ -36,7 +36,7 @@ on-device behaviour (blocked).
 
 | Target | Command | Result |
 |---|---|---|
-| `TegraNova.nro` | `make clean && make -j4` in `switch/app` | **built**, 933,921 bytes → sha256 `a2ab5622…93243`, zero warnings |
+| `TegraNova.nro` | `make clean && make -j4` in `switch/app` | **built**, 946,209 bytes → sha256 `b668e0fb…95ad3`, zero warnings |
 | `TegraNovaDiag.nro` | `make clean && make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `c1cf3340…f8acc9`, zero warnings |
 
 Warnings on AArch64: GCC `-Wdangling-pointer`/`-Wmaybe-uninitialized` notes from `Json` copies.
@@ -56,7 +56,7 @@ prove the app boots, renders, allocates or infers on a console.
 | Benchmark | `tegranova bench -t 4` | Q8_0 40.2 pp / 29.7 tg tok/s; Q4_K_M 16.3 pp / 20.4 tg tok/s (host) |
 | Live HF search | `tegranova ui --online` with WinHTTP | real results (HuggingFaceTB/SmolLM2-135M etc.) with download counts |
 | UI rendering | `tegranova ui --all --lang en|de` | 15 screens + DE set; layout reviewed at 1280×720 and 1600×900 |
-| Packaging | `bash scripts/package_switch.sh` | ZIP with both NROs + 27 SD dirs + German docs; `sha256sum -c dist/SHA256SUMS` OK |
+| Packaging | `bash scripts/package_switch.sh` | ZIP with both NROs, 27 SD dirs, German docs plus `LICENSE`, `THIRD_PARTY_NOTICES.md` and `licenses/{Inter-OFL-1.1,stb-LICENSE}.txt`; `sha256sum -c dist/SHA256SUMS` OK |
 | API smoke (host) | `tn_tests` in-process `handle()` | routing/auth/shape as above; no socket-level test |
 
 ## 5. Explicitly NOT tested

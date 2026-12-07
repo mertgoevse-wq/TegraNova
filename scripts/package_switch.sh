@@ -49,6 +49,13 @@ done
 for f in docs/INSTALL_DE.md docs/TROUBLESHOOTING_DE.md docs/MODEL_DOWNLOAD_DE.md; do
     [ -f "$f" ] && cp "$f" "$STAGE/docs/$(basename "$f")" || true
 done
+# Licence texts travel with the binaries: GPL requires the licence to accompany
+# the distribution, and the OFL/stb notices cover the embedded font and headers.
+mkdir -p "$STAGE/licenses"
+[ -f LICENSE ] && cp LICENSE "$STAGE/LICENSE"
+[ -f THIRD_PARTY_NOTICES.md ] && cp THIRD_PARTY_NOTICES.md "$STAGE/THIRD_PARTY_NOTICES.md"
+[ -f data/fonts/OFL.txt ] && cp data/fonts/OFL.txt "$STAGE/licenses/Inter-OFL-1.1.txt"
+[ -f third_party/stb/LICENSE.stb ] && cp third_party/stb/LICENSE.stb "$STAGE/licenses/stb-LICENSE.txt"
 
 have_zip=0
 command -v zip >/dev/null 2>&1 && have_zip=1
