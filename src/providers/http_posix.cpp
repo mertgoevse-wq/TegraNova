@@ -26,6 +26,7 @@
 
 #include "tn/http.hpp"
 #include "tn/log.hpp"
+#include "cacert_data.hpp"
 
 #if defined(__SWITCH__)
 #include <switch.h>
@@ -150,12 +151,17 @@ private:
             cleanup();
             return Result<HttpResponse>::failure(Code::Auth, "mbedtls RNG seed failed");
         }
-        // The devkitPro build embeds a CA bundle via romfs; when it is absent the
-        // connection is refused rather than silently downgraded.
-        if (mbedtls_x509_crt_parse_file(&cacert, "romfs:/cacert.pem") != 0) {
+        // The CA bundle is compiled into the binary (scripts/embed_cacert.py). A parse
+        // error aborts the connection instead of downgrading it. A positive return
+        // means some roots were skipped; the remaining roots still verify the peer.
+        const int ca_rc = mbedtls_x509_crt_parse(&cacert, kCaBundlePem, static_cast<size_t>(kCaBundlePemSize));
+        if (ca_rc < 0) {
             cleanup();
-            return Result<HttpResponse>::failure(
-                Code::Unsupported, "no CA bundle at romfs:/cacert.pem; refusing an unverified TLS connection");
+            return Result<HttpResponse>::failure(Code::Unsupported,
+                                                 "embedded CA bundle could not be parsed; refusing an unverified TLS connection");
+        }
+        if (ca_rc > 0) {
+            Log::instance().logf(LogLevel::Debug, "tls", "%d CA certificates in the bundle were skipped", ca_rc);
         }
         mbedtls_net_context net;
         mbedtls_net_init(&net);

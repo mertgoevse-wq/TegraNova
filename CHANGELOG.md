@@ -8,6 +8,8 @@ from tested behaviour.
 
 ### Added
 
+- Switch build links mbedTLS 2.28.10 (`TEGRANOVA_WITH_MBEDTLS=1`) and embeds the Mozilla CA bundle (`third_party/cacert.pem`, generated into `src/providers/cacert_data.cpp` by `scripts/embed_cacert.py`). Certificate and hostname verification are required; an unparsable bundle refuses the connection. Evidence: `CROSS_COMPILED` (`switch/app` NRO builds in WSL with devkitA64; the TLS object code is dropped by `--gc-sections` because the console UI does not call the HTTP transport yet, so the ELF contains no mbedTLS code). Not exercised over the network on Switch hardware.
+
 - Post-download smoke test (`tegranova smoke -m FILE [--register]`): greedy completion of a fixed prompt, compared token-for-token against a reference stored per GGUF SHA-256 under `<data>/smoke/`. Evidence: `HOST_TESTED` (unit tests against the generated tiny model). Not run on Switch hardware.
 - Local chat archives with migration, interrupted-write recovery and Switch controls for creating, reopening and scrolling conversations.
 - Device-side GGUF LoRA selection, local text prompt templates, and a paged installed model list with compatibility checks.

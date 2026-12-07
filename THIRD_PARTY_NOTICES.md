@@ -27,6 +27,8 @@ devkitPro toolchain and libnx. The diagnostic NRO also links the public deko3d l
 | **stb_truetype.h** (nothings/stb) | `third_party/stb/stb_truetype.h` | upstream `f4a71b1` era, v1.26 API | **Public domain / MIT (dual)** | TTF glyph rasterisation for the UI font |
 | **stb_image_write.h** (nothings/stb) | `third_party/stb/stb_image_write.h` | same era, v1.16 API | **Public domain / MIT (dual)** | PNG export of UI screenshots on the host |
 | **Inter typeface subset** | `data/fonts/Inter-Regular-subset.ttf`, embedded via `scripts/embed_font.py` into `src/ui/font_data.cpp` | Inter 4.x, Latin subset generated for this project | **SIL Open Font License 1.1** | UI text in the NRO and screenshots |
+| **mbedTLS 2.28.10** | devkitPro portlib `switch-mbedtls`; linked with `TEGRANOVA_WITH_MBEDTLS=1` | **Apache-2.0** (the portlib is also offered under GPL-2.0-or-later; TegraNova uses the Apache-2.0 option) | TLS 1.2 client with certificate and hostname verification for the console build |
+| **Mozilla CA certificate store** (curl.se extract, 2026-12-03, 113 roots) | `third_party/cacert.pem`, embedded via `scripts/embed_cacert.py` into `src/providers/cacert_data.cpp` | **MPL-2.0** (per-file copyleft; the bundle file is unchanged) | Trust anchors for HTTPS on the console |
 
 These files are tracked in git and compiled into the NRO. Their licence texts are
 in `third_party/stb/LICENSE.stb` and `data/fonts/OFL.txt`; the Inter subset keeps
@@ -129,7 +131,6 @@ These are recorded so the licence position is decided before code lands.
 | Component | Licence | Planned use | Status |
 |---|---|---|---|
 | `stb_image.h` (nothings/stb) | Public domain / MIT (dual) | Decoding hub preview images | Not vendored |
-| mbedTLS | Apache-2.0 | TLS for the console build | Not integrated yet |
 | Mesa / NVK (`danfromtico/mesa-switch`, `jhuz0/nvk-switch`) | MIT (Mesa); wrapper repos: NOASSERTION / GPL-2.0 | Experimental Vulkan route | Not adopted; licence review required before adoption |
 | `uam` shader compiler | Mesa/nouveau-derived (NOASSERTION upstream); used as a **build-time tool**, output is data | Compile GLSL compute shaders to `.dksh` for deko3d | devkitPro `uam-1.1.0-1` for the diagnostic NRO |
 
