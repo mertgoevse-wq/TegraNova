@@ -275,48 +275,51 @@ TEST_CASE(lora_reads_bf16_adapter_tensors) {
     fs::remove_file(path);
 }
 
-TEST_CASE(lora_engine_loads_adapter_and_changes_logits) {
-    // A tracked, generated tiny llama model makes this test reproducible in a
-    // clean checkout; no downloaded testdata is required.
-    const std::string model = "tn_lora_tiny_model.gguf";
-    CHECK(tn_test::write_tiny_llama_model(model));
-    {
+TEST_CASE(lora_engine_loads_adapter_for_llama_and_qwen2) {
+    // A tracked, generated tiny model makes this test reproducible in a clean
+    // checkout; the same integration path runs for both supported families.
+    for (const char* arch : {"llama", "qwen2"}) {
+        const std::string model = std::string("tn_lora_tiny_") + arch + ".gguf";
+        CHECK(tn_test::write_tiny_llama_model(model, arch));
+        {
+            Engine::Options base_opts;
+            base_opts.n_ctx = 32;
+            base_opts.n_threads = 2;
+            auto base = Engine::load(model, base_opts);
+            TEST_REQUIRE_OK(base);
+            const std::vector<int32_t> ids = {1, 2, 3, 4};
+            auto logits0 = (**base).logits_for(ids);
+            TEST_REQUIRE_OK(logits0);
 
-    Engine::Options base_opts;
-    base_opts.n_ctx = 32;
-    base_opts.n_threads = 2;
-    auto base = Engine::load(model, base_opts);
-    TEST_REQUIRE_OK(base);
-    const std::vector<int32_t> ids = {1, 2, 3, 4};
-    auto logits0 = (**base).logits_for(ids);
-    TEST_REQUIRE_OK(logits0);
+            const std::string path = std::string("tn_lora_engine_") + arch + ".gguf";
+            AdapterFixture fx;
+            fx.arch = arch;
+            fx.alpha = 2.0f;
+            std::vector<float> a(8 * 2), b(8 * 2);
+            for (size_t i = 0; i < a.size(); ++i) a[i] = 10.0f * std::sin(0.4f * static_cast<float>(i));
+            for (size_t i = 0; i < b.size(); ++i) b[i] = 10.0f * std::cos(0.4f * static_cast<float>(i));
+            fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {8, 2}, a});
+            fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 8}, b});
+            CHECK(write_adapter(path, fx));
 
-    const std::string path = "tn_lora_engine.gguf";
-    AdapterFixture fx;
-    fx.alpha = 2.0f;
-    std::vector<float> a(8 * 2), b(8 * 2);
-    for (size_t i = 0; i < a.size(); ++i) a[i] = 10.0f * std::sin(0.4f * static_cast<float>(i));
-    for (size_t i = 0; i < b.size(); ++i) b[i] = 10.0f * std::cos(0.4f * static_cast<float>(i));
-    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {8, 2}, a});
-    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 8}, b});
-    CHECK(write_adapter(path, fx));
-
-    Engine::Options lora_opts = base_opts;
-    lora_opts.lora_path = path;
-    auto adapted = Engine::load(model, lora_opts);
-    TEST_REQUIRE_OK(adapted);
-    CHECK_EQ((**adapted).info().lora_tensors, static_cast<uint32_t>(1));
-    CHECK((**adapted).info().lora_bytes > 0);
-    auto logits1 = (**adapted).logits_for(ids);
-    TEST_REQUIRE_OK(logits1);
-    double max_diff = 0.0;
-    for (size_t i = 0; i < logits0->size() && i < logits1->size(); ++i) {
-        max_diff = std::max(max_diff, std::fabs(static_cast<double>((*logits0)[i]) - (*logits1)[i]));
+            Engine::Options lora_opts = base_opts;
+            lora_opts.lora_path = path;
+            auto adapted = Engine::load(model, lora_opts);
+            TEST_REQUIRE_OK(adapted);
+            CHECK_EQ((**adapted).info().lora_tensors, static_cast<uint32_t>(1));
+            CHECK((**adapted).info().lora_bytes > 0);
+            auto logits1 = (**adapted).logits_for(ids);
+            TEST_REQUIRE_OK(logits1);
+            double max_diff = 0.0;
+            for (size_t i = 0; i < logits0->size() && i < logits1->size(); ++i) {
+                max_diff = std::max(max_diff,
+                                    std::fabs(static_cast<double>((*logits0)[i]) - (*logits1)[i]));
+            }
+            CHECK(max_diff > 1e-4);
+            fs::remove_file(path);
+        }
+        fs::remove_file(model);
     }
-    CHECK(max_diff > 1e-4);
-    fs::remove_file(path);
-    }
-    fs::remove_file(model);
 }
 
 TEST_CASE(lora_rejects_architecture_mismatch) {

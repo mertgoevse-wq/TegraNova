@@ -40,7 +40,7 @@ struct TmTensor {
     std::vector<float> data;
 };
 
-inline bool write_tiny_llama_model(const std::string& path) {
+inline bool write_tiny_llama_model(const std::string& path, const std::string& arch = "llama") {
     constexpr uint32_t kVocab = 32;
     constexpr uint32_t kEmbd = 8;
     constexpr uint32_t kHead = 2;
@@ -75,20 +75,26 @@ inline bool write_tiny_llama_model(const std::string& path) {
 
     std::string meta;
     uint64_t kv_count = 0;
+    const std::string p = arch + ".";
     auto key = [&](const char* k) {
         ++kv_count;
         tm_str(meta, k);
     };
-    key("general.architecture"); tm_u32(meta, 8); tm_str(meta, "llama");
-    key("llama.block_count"); tm_u32(meta, 4); tm_u32(meta, 1);
-    key("llama.embedding_length"); tm_u32(meta, 4); tm_u32(meta, kEmbd);
-    key("llama.attention.head_count"); tm_u32(meta, 4); tm_u32(meta, kHead);
-    key("llama.attention.head_count_kv"); tm_u32(meta, 4); tm_u32(meta, kHead);
-    key("llama.feed_forward_length"); tm_u32(meta, 4); tm_u32(meta, kFF);
-    key("llama.context_length"); tm_u32(meta, 4); tm_u32(meta, kCtx);
-    key("llama.vocab_size"); tm_u32(meta, 4); tm_u32(meta, kVocab);
-    key("llama.rope.dimension_count"); tm_u32(meta, 4); tm_u32(meta, kHeadDim);
-    key("llama.attention.layer_norm_rms_epsilon"); tm_u32(meta, 6); tm_f32(meta, 1e-5f);
+    key("general.architecture"); tm_u32(meta, 8); tm_str(meta, arch);
+    auto akey = [&](const char* suffix, uint32_t type) {
+        ++kv_count;
+        tm_str(meta, p + suffix);
+        tm_u32(meta, type);
+    };
+    akey("block_count", 4); tm_u32(meta, 1);
+    akey("embedding_length", 4); tm_u32(meta, kEmbd);
+    akey("attention.head_count", 4); tm_u32(meta, kHead);
+    akey("attention.head_count_kv", 4); tm_u32(meta, kHead);
+    akey("feed_forward_length", 4); tm_u32(meta, kFF);
+    akey("context_length", 4); tm_u32(meta, kCtx);
+    akey("vocab_size", 4); tm_u32(meta, kVocab);
+    akey("rope.dimension_count", 4); tm_u32(meta, kHeadDim);
+    akey("attention.layer_norm_rms_epsilon", 6); tm_f32(meta, 1e-5f);
     key("tokenizer.ggml.model"); tm_u32(meta, 8); tm_str(meta, "gpt2");
     std::vector<std::string> tokens;
     for (uint32_t i = 0; i < kVocab; ++i) tokens.push_back("tok" + std::to_string(i));
@@ -97,7 +103,6 @@ inline bool write_tiny_llama_model(const std::string& path) {
     key("tokenizer.ggml.bos_token_id"); tm_u32(meta, 4); tm_u32(meta, 1);
     key("tokenizer.ggml.eos_token_id"); tm_u32(meta, 4); tm_u32(meta, 2);
     key("tokenizer.ggml.add_bos_token"); tm_u32(meta, 7); meta.push_back('\0');
-    (void)key;
 
     std::string out;
     tm_u32(out, 0x46554747u);

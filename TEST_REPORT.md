@@ -16,7 +16,7 @@ Nothing was executed on Nintendo Switch hardware.
 ## 2. Automated host tests
 
 Command: `./build/host/Release/tn_tests.exe`
-Result: **69 tests, 699 checks, 0 failures** (run twice, deterministic).
+Result: **69 tests, 708 checks, 0 failures** (run twice, deterministic).
 
 | Suite | Tests | What is covered |
 |---|---|---|
@@ -27,7 +27,7 @@ Result: **69 tests, 699 checks, 0 failures** (run twice, deterministic).
 | `test_api.cpp` | 8 | `/api/version`, `/api/tags`, `/v1/models` shape, 404/wrong method, honest 503/501, 400 on bad JSON, bearer auth accept/reject, LAN opt-in forces auth, loopback detection, token uniqueness, param parsing, single-key `/api/pull` body |
 | `test_download.cpp` | 8 | Free-space preflight, enqueue refusal when disk too small (no HTTP), resume with `Range: bytes=9-` + atomic finish, SHA-256 mismatch removes `.part`, size mismatch keeps `.part`, cancel removes `.part`, already-complete detection, queue roundtrip + malformed task rejection |
 | `test_hub.cpp` | 5 | HF search URL + query encoding + auth header, list parsing with `Link` cursor, malformed JSON and 401/403/500/transport errors, model info siblings/LFS/gating, percent-encoded resolve paths, Civitai search/NSFW filter/versions/files/images |
-| `test_lora.cpp` | 11 | Synthetic GGUF adapter parser, per-pair `alpha/rank` and missing-alpha scale, both A/B orientations, F16/BF16 tensors, mixed ranks, incompatible-base rejection, architecture/type rejection, and a generated tiny llama model whose F32 LoRA overrides change logits |
+| `test_lora.cpp` | 11 | Synthetic GGUF adapter parser, per-pair `alpha/rank` and missing-alpha scale, both A/B orientations, F16/BF16 tensors, mixed ranks, incompatible-base rejection, architecture/type rejection, and generated tiny llama/qwen2 models whose F32 LoRA overrides change logits |
 | `test_compat.cpp` | 4 | Diffusion GGUF never activatable, small llama expected+activatable, insufficient memory blocks activation, unsupported tensor type blocks activation |
 | `test_ui.cpp` | 6 | 15-screen table with unique slugs, EN/DE titles, simple (5) vs expert (14) sidebar, `handle_input` navigation/wrap/modes, `build_ui_state` from a synthetic Horizon profile, settings roundtrip, notice expiry |
 | Inline in `test_core.cpp` | — | `json_*`, `sha256_*`, `fs_*` groups counted above |
@@ -40,7 +40,7 @@ on-device behaviour (blocked).
 
 | Target | Command | Result |
 |---|---|---|
-| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 966,689 bytes → sha256 `355c7b0d…471e7`, zero warnings |
+| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 966,689 bytes → sha256 `f5789ce0…8006e`, zero warnings |
 | `TegraNovaDiag.nro` | `make clean && make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `c1cf3340…f8acc9`, zero warnings |
 
 Warnings on AArch64: GCC `-Wdangling-pointer`/`-Wmaybe-uninitialized` notes from `Json` copies.
@@ -54,6 +54,7 @@ prove the app boots, renders, allocates or infers on a console.
 | Check | Method | Outcome |
 |---|---|---|
 | Real CPU inference | `tegranova run -m …Q8_0.gguf --prompt "The capital of France is" -n 40 --temp 0` | `The capital of France is Paris.` (14 prompt tokens, 7 generated, EOS); matches llama.cpp greedy output for the same model |
+| LoRA CLI smoke | `tegranova run -m …SmolLM2…Q8_0.gguf --lora /tmp/tn-lora-smoke.gguf -p "The capital of France is" -n 8 --stats` | `The capital of France is Paris.` (14 prompt, 7 generated, 28.98 tok/s); synthetic adapter loaded, no crash |
 | HTTP API over a socket | `tegranova serve -m … --port 11559`, then `curl /api/version` and `/api/generate` | `{"version":"0.1.0"}`; real completion `", and I'm"` for 4 tokens at 48.5 tok/s |
 | Tokenizer parity | `tegranova tokenize` vs `llama-tokenize` on the same GGUF | identical IDs for tested prompts |
 | Streaming chat | `tegranova chat` and `--screen chat` capture | tokens streamed; 37.5 tok/s sample on 1600×900 render |
@@ -61,7 +62,7 @@ prove the app boots, renders, allocates or infers on a console.
 | Live HF search | `tegranova ui --online` with WinHTTP | real results (HuggingFaceTB/SmolLM2-135M etc.) with download counts |
 | UI rendering | `tegranova ui --all --lang en|de` | 15 screens + DE set; layout reviewed at 1280×720 and 1600×900 |
 | Packaging | `bash scripts/package_switch.sh` | ZIP with both NROs, 27 SD dirs, German docs plus `LICENSE`, `THIRD_PARTY_NOTICES.md` and `licenses/{Inter-OFL-1.1,stb-LICENSE}.txt`; `sha256sum -c dist/SHA256SUMS` OK |
-| API smoke (host) | `tn_tests` in-process `handle()` | routing/auth/shape as above; no socket-level test |
+| API smoke (host) | `tn_tests` in-process `handle()` and `test_api_socket.cpp` | routing/auth/shape as above; `test_api_socket.cpp` starts a real loopback listener |
 
 ## 5. Explicitly NOT tested
 

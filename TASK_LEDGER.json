@@ -152,7 +152,7 @@
     },
     {
       "id": "M2-LORA",
-      "title": "CPU LoRA adapter parser and application (llama/qwen)",
+      "title": "CPU LoRA adapter parser and application (llama/qwen2)",
       "milestone": "M8",
       "status": "HOST_TESTED",
       "evidence": [
@@ -163,16 +163,16 @@
         "tools/cli/main.cpp"
       ],
       "verified_by": [
-        "parser/alpha-rank/orientation math tests",
-        "generated tiny llama model: adapted logits differ, lora_bytes reported",
-        "CLI --lora path"
+        "parser/per-pair alpha-rank/orientation/mixed-rank/F16/BF16 math tests",
+        "generated tiny llama and qwen2 models: adapted logits differ, lora_bytes reported",
+        "CLI --lora smoke with SmolLM2: 7 generated tokens"
       ],
       "blocked_by": [
         "LoRA UI has no activation path",
         "no console run",
         "no GPU adapter path"
       ],
-      "acceptance": "Deterministic logit change with a synthetic adapter (satisfied on host)",
+      "acceptance": "Deterministic logit change with a synthetic adapter for llama and qwen2 (satisfied on host)",
       "dependencies": [
         "M2-ENGINE"
       ]
@@ -413,7 +413,7 @@
         "tests/test_ui.cpp"
       ],
       "verified_by": [
-        "69 tests, 699 checks, 0 failures (socket API, quant kernels, chat trim)"
+        "69 tests, 708 checks, 0 failures (socket API, quant kernels, chat trim)"
       ],
       "blocked_by": [
         "no hardware tests",

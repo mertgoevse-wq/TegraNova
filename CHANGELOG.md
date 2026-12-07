@@ -73,7 +73,7 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
   GPU_OPERATOR_MATRIX, TASK_LEDGER, PROJECT_STATE, NEXT_ACTION, HANDOFF, TEST_REPORT, BENCHMARKS,
   SECURITY, THIRD_PARTY_NOTICES, CHANGELOG, upstream research, German install/troubleshooting/model
   guides.
-- **Tests**: 69 host tests / 699 checks covering JSON, SHA-256, fs, quant kernels, hub URL/parse/errors, chat
+- **Tests**: 69 host tests / 708 checks covering JSON, SHA-256, fs, quant kernels, hub URL/parse/errors, chat
   history trimming, download
   resume/hash/atomic/cancel, API routing/auth/shapes through the in-process handler **and a real
   socket**, UI state/input/settings.

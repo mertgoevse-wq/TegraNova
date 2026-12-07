@@ -53,9 +53,17 @@ Json Adapter::to_json() const {
     j["path"] = path;
     j["arch"] = arch;
     j["alpha"] = alpha;
-    j["rank"] = pairs.empty() ? 0 : static_cast<int64_t>(pairs.front().rank);
     j["tensors"] = static_cast<int64_t>(pairs.size());
     j["override_bytes"] = override_bytes;
+    Json pj = Json::array();
+    for (const auto& pair : pairs) {
+        Json entry = Json::object();
+        entry["base"] = pair.base;
+        entry["rank"] = static_cast<int64_t>(pair.rank);
+        entry["scale"] = scale_for(pair);
+        pj.push_back(entry);
+    }
+    j["pairs"] = pj;
     Json w = Json::array();
     for (const auto& s : warnings) w.push_back(Json(s));
     j["warnings"] = w;
