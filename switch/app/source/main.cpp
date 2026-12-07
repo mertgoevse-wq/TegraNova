@@ -114,10 +114,16 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
                                            g_model_paths[static_cast<size_t>(g_selected_model % g_model_paths.size())]));
     const std::string notice_before = g_state.notice;
     const std::string tone_before = g_state.notice_tone;
+    const std::string notice_seen_before = g_state.notice_seen;
+    const uint64_t notice_since_before = g_state.notice_since_ns;
     g_state = build_ui_state(in);
     if (!notice_before.empty()) {
         g_state.notice = notice_before;
         g_state.notice_tone = tone_before;
+        // Keep the TTL running across the rebuild; otherwise every input would
+        // restart the seven-second countdown.
+        g_state.notice_seen = notice_seen_before;
+        g_state.notice_since_ns = notice_since_before;
     }
     if (!selected.empty() && !g_engine) g_state.model_name = fs::basename(selected);
     // build_ui_state() cannot know about the device session or the list cursor,

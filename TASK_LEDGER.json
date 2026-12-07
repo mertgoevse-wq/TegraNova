@@ -75,7 +75,7 @@
         "tests/test_ui.cpp"
       ],
       "verified_by": [
-        "tn_tests ui_* (5 tests)",
+        "tn_tests ui_* (6 tests)",
         "manual screenshot review"
       ],
       "blocked_by": [],
@@ -90,11 +90,12 @@
       "evidence": [
         "src/core/gguf.cpp",
         "include/tn/gguf.hpp",
+        "tests/test_core.cpp",
         "testdata/models"
       ],
       "verified_by": [
         "real model load",
-        "malformed-input rejection (test_core)"
+        "malformed container rejection (test_core)"
       ],
       "blocked_by": [],
       "acceptance": "Rejects malformed headers without OOB reads",
@@ -200,11 +201,12 @@
         "src/memory/memory.cpp",
         "include/tn/memory.hpp",
         "src/modelhub/compat.cpp",
-        "src/runtime/thread_pool.cpp"
+        "src/runtime/thread_pool.cpp",
+        "tests/test_compat.cpp"
       ],
       "verified_by": [
-        "preflight arithmetic and hard refusal paths",
-        "API 503 and UI compatibility states"
+        "memory refusal path exercised by test_compat (evaluate)",
+        "preflight() itself has no direct unit test yet"
       ],
       "blocked_by": [
         "console heap measurement",
@@ -243,10 +245,12 @@
       "status": "HOST_TESTED",
       "evidence": [
         "src/modelhub/compat.cpp",
+        "include/tn/compat.hpp",
+        "tests/test_compat.cpp",
         "MODEL_COMPATIBILITY.md"
       ],
       "verified_by": [
-        "preflight refusal tests",
+        "test_compat: diffusion never activatable, memory refusal, unsupported tensors block activation",
         "UI states"
       ],
       "blocked_by": [
@@ -399,7 +403,7 @@
         "tests/test_ui.cpp"
       ],
       "verified_by": [
-        "50 tests, 547 checks, 0 failures (socket API, quant kernels, chat trim)"
+        "55 tests, 560 checks, 0 failures (socket API, quant kernels, chat trim)"
       ],
       "blocked_by": [
         "no hardware tests",

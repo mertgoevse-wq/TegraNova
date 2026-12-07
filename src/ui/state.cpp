@@ -150,14 +150,11 @@ void load_benchmarks(const Paths& paths, UiState* state) {
     if (!text.ok()) return;
     auto j = Json::parse(*text);
     if (!j.ok()) return;
-    const Json& runs = (*j)["runs"].is_array() ? (*j)["runs"] : Json::array();
-    const Json* list = nullptr;
-    if ((*j)["runs"].is_array()) {
-        list = &(*j)["runs"];
-    }
-    const size_t count = list ? list->size() : ((*j)["model"].is_string() ? 1 : 0);
+    const Json& runs = (*j)["runs"];
+    const Json& single = *j;
+    const size_t count = runs.is_array() ? runs.size() : (single["model"].is_string() ? 1 : 0);
     for (size_t i = 0; i < count && i < 12; ++i) {
-        const Json& r = list ? (*list)[i] : *j;
+        const Json& r = runs.is_array() ? runs[i] : single;
         UiBenchmarkRow row;
         row.model = fs::basename(r["model"].as_string(""));
         row.quant = r["quant"].as_string("");
@@ -170,7 +167,6 @@ void load_benchmarks(const Paths& paths, UiState* state) {
         row.note = r["note"].as_string("");
         state->benchmarks.push_back(std::move(row));
     }
-    (void)runs;
 }
 
 }  // namespace

@@ -5,10 +5,28 @@
 
 #include "test_framework.hpp"
 #include "tn/fs.hpp"
+#include "tn/gguf.hpp"
 #include "tn/json.hpp"
 #include "tn/sha256.hpp"
 
 using namespace tn;
+
+TEST_CASE(gguf_rejects_malformed_container) {
+    const std::string path = "tn_malformed_test.gguf";
+    REQUIRE_OK(fs::write_file(path, std::string("NOPE\0\0\0\0", 8)));
+    auto file = gguf::File::open(path);
+    CHECK(!file.ok());
+    fs::remove_file(path);
+
+    // A valid magic with a truncated header must fail too, not read past EOF.
+    std::string truncated("GGUF", 4);
+    truncated.append(3, '\0');
+    truncated.append(2, '\0');  // version 2, then nothing
+    REQUIRE_OK(fs::write_file(path, truncated));
+    auto short_file = gguf::File::open(path);
+    CHECK(!short_file.ok());
+    fs::remove_file(path);
+}
 
 TEST_CASE(json_parse_scalars) {
     auto r = Json::parse(R"({"a": 1, "b": 2.5, "c": "x\ny", "d": true, "e": null, "f": [1,2,3]})");

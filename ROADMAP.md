@@ -50,8 +50,9 @@ Acceptance still open: a token generated on physical Switch hardware. Procedure 
 
 ## M3 — GPU acceleration — **RESEARCH**
 
-- `deko3d` and `vulkan` backends implement the interface, report `NotImplemented`, and are never
-  selected. `choose_backend()` always returns CPU.
+- **No deko3d or Vulkan backend code exists** (the empty directories were removed). The backend
+  interface and registry exist, report `NotImplemented` for GPU, and `choose_backend()` always
+  returns CPU.
 - GPU_OPERATOR_MATRIX.md lists every operator with feasibility, data layout, expected bottleneck
   and verification method; docs/upstream-research.md records deko3d/NVK/mesa-switch status.
 - No Vulkan ICD ships with Atmosphère; NVK under Horizon is unproven. Do not advertise GPU.

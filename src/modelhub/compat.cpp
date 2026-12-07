@@ -291,9 +291,11 @@ CompatibilityVerdict evaluate(const ModelFacts& facts, const HardwareProfile& hw
             v.details.push_back("context clamped to training length " + std::to_string(facts.n_ctx_train));
         }
     }
+    // Experimental is not activatable: nothing in this tree can run an
+    // experimental workload (diffusion has no engine at all). Only a model the
+    // LLM engine is expected to handle may reach the load button.
     v.can_activate = v.memory.fits && (v.state == CompatibilityState::ExpectedUntested ||
-                                       v.state == CompatibilityState::VerifiedOnSwitch ||
-                                       v.state == CompatibilityState::Experimental);
+                                       v.state == CompatibilityState::VerifiedOnSwitch);
     if (facts.unsupported_tensors.size() > 0) v.can_activate = false;
     return v;
 }

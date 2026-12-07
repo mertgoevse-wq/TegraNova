@@ -18,6 +18,10 @@ from tested behaviour.
   restarts its TTL (`tick_notice`, host-tested).
 - **Benchmarks**: the host CLI and the NRO write `benchmarks/latest.json` through one shared
   writer (`src/runtime/benchmark.cpp`), newest first, eight runs kept.
+- **Compatibility**: a diffusion GGUF is `EXPERIMENTAL` but never activatable (previously the
+  image-less build offered it for loading). `tests/test_compat.cpp` covers diffusion, memory
+  refusal, unsupported tensors and the normal llama path; `test_core` rejects malformed GGUF.
+  MODEL_COMPATIBILITY/ARCHITECTURE/ROADMAP now describe the code that exists.
 - **Architecture docs**: reader/quant/tokenizer/chat paths corrected, the nonexistent scheduler
   and LoRA implementation removed; `scripts/check_claims.py` now also validates Markdown paths.
 
@@ -63,7 +67,7 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
   GPU_OPERATOR_MATRIX, TASK_LEDGER, PROJECT_STATE, NEXT_ACTION, HANDOFF, TEST_REPORT, BENCHMARKS,
   SECURITY, THIRD_PARTY_NOTICES, CHANGELOG, upstream research, German install/troubleshooting/model
   guides.
-- **Tests**: 50 host tests / 547 checks covering JSON, SHA-256, fs, quant kernels, hub URL/parse/errors, chat
+- **Tests**: 55 host tests / 560 checks covering JSON, SHA-256, fs, quant kernels, hub URL/parse/errors, chat
   history trimming, download
   resume/hash/atomic/cancel, API routing/auth/shapes through the in-process handler **and a real
   socket**, UI state/input/settings.

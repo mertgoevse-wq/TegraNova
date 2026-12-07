@@ -77,7 +77,7 @@ TegraNova/
   src/platform/horizon/  libnx platform (heap probe, services, pad, touch, swkbd)
   src/platform/desktop/  host harness
   tools/cli/             `tegranova` desktop CLI
-  tests/                 host unit/integration tests (50 tests, 547 checks)
+  tests/                 host unit/integration tests (55 tests, 560 checks)
   switch/app/            libnx application NRO (framebuffer UI)
   switch/diag/           M0 diagnostic NRO (console + JSON export)
   scripts/               font embedding, Switch packaging
@@ -209,7 +209,7 @@ measured.
 `dist/switch/TegraNovaDiag.nro`, checksums in `dist/SHA256SUMS`:
 
 ```
-3cb2d1bb12ca58aed5e6ee3e31c56b36d1d56d1e73f82ad1a0d8384aec0b6584  switch/TegraNova.nro
+1d5e703326015828e1685c22a2042316a6a6a9d05367bfc3fdd1cf9e65f54f8a  switch/TegraNova.nro
 c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9  switch/TegraNovaDiag.nro
 # ZIP checksum: see dist/SHA256SUMS (the ZIP contains this README, so its own
 # hash cannot be listed here without changing the archive it describes).

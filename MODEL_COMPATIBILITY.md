@@ -58,7 +58,8 @@ total = bytes_per_token × context_length
 **Peak estimate used for the state decision:**
 
 ```
-peak ≈ file_size + kv_bytes(context) + scratch(~5 MB for 135M…1.5B) + UI(24 MB) + 10 % fragmentation
+peak = file_size + kv_bytes(context) + scratch(16 MiB in evaluate) + UI reserve(48 MiB)
+budget = usable_model_memory(hardware) + 96 MiB
 ```
 
 `file_size` is read from disk at scan time. The catalogue below is a hint; the file on disk is the
@@ -145,10 +146,15 @@ generation"; see `ROADMAP.md` M9 for the four honest categories.
 The catalogue is a hint table; the verdict is computed at load time from the file on disk and the
 hardware profile measured by `TegraNovaDiag` / `Platform::detect()`.
 
-> Implementation status: this is the **specified algorithm for `modelhub::evaluate()`**. The
-> compatibility module and its UI wiring are not in this snapshot yet; the tables above are the
-> reference data that module will be tested against. Nothing here should be read as a description
-> of already-shipping UI behaviour.
+> Implementation status: `modelhub::evaluate()` is implemented in `src/modelhub/compat.cpp` and
+> called from the UI (`src/ui/state.cpp`). It enforces format, architecture, unsupported-tensor,
+> missing-tensor and memory blocks as described below. The rope-scaling and per-operator capability
+> steps are **specified but not implemented**; treat them as future work. The tables above are
+> estimates, not measurements.
+>
+> `evaluate()` is covered by `tests/test_compat.cpp`: a diffusion GGUF is never activatable, an
+> unsupported tensor type blocks activation, and a model over the memory budget yields
+> `INSUFFICIENT_MEMORY`.
 
 ```
 compat = evaluate(file, hardware, settings)
@@ -172,11 +178,11 @@ compat = evaluate(file, hardware, settings)
 4. MEMORY PREFLIGHT  (always uses the real file size, not the catalogue)
    weights   = sum(align64(tensor.bytes))
    kv        = 2 * n_layer * n_head_kv * head_dim + 4 * ctx
-   scratch   = f(n_embd, n_ff, vocab, ctx) + 4 MiB
-   peak      = weights + kv + scratch + UI_RESERVE + 10% fragmentation
-   budget    = usable_model_memory(hardware)         # heap actually granted
+   scratch   = 16 MiB (fixed in evaluate; preflight uses the model's estimate or 8 MiB)
+   peak      = weights + kv + scratch + 48 MiB UI reserve
+   budget    = usable_model_memory(hardware) + 96 MiB
    peak > budget                          -> INSUFFICIENT_MEMORY
-   peak > 0.92 * budget                   -> EXPERIMENTAL ("will run with almost no headroom")
+   diffusion arch                         -> EXPERIMENTAL, can_activate = false
 
 5. EVIDENCE
    hardware test record with matching sha256 + device + cfw + backend

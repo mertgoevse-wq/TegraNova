@@ -34,12 +34,12 @@ engine in this tree; those modules are interfaces and research.
                       │  src/providers (hub, DL)    │
                       └────┬────────────────────────┘
                            │
-   Runtime layer     src/runtime (scheduler, profiles)
+   Runtime layer     src/runtime (thread pool, benchmark writer)
                      src/memory (arena, preflight, kv estimate)
                            │
    Engine layer      src/engines/llm (gguf, tokenizer, template, engine)
                            │
-   Backend layer     src/backends/cpu (kernels), deko3d/vulkan (stubs)
+   Backend layer     src/backends/cpu (quant kernels, CPU registry); no GPU backend
                            │
    Core layer        status, log, json, sha256, fs, clock, threadpool
                            │
