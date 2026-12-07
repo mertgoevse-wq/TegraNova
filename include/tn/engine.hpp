@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -55,6 +56,10 @@ struct ModelInfo {
     double bits_per_weight = 0.0;
     std::string quantization;
     std::string chat_format;
+    std::string lora_path;
+    std::string lora_name;
+    uint32_t lora_tensors = 0;
+    uint64_t lora_bytes = 0;
     uint32_t n_ctx_configured = 0;
     std::vector<std::string> warnings;
 
@@ -99,6 +104,9 @@ public:
         uint32_t n_ctx = 0;       // 0 = min(n_ctx_train, 2048)
         bool keep_file_open = false;
         bool verbose = false;
+        // CPU LoRA application; empty path = no adapter.
+        std::string lora_path;
+        float lora_strength = 1.0f;
     };
 
     ~Engine();
@@ -170,6 +178,9 @@ private:
 
     std::vector<uint8_t> blob_;
     std::vector<uint64_t> tensor_offsets_;
+    // F32 replacements for tensors modified by a LoRA adapter.
+    std::map<std::string, std::vector<float>> lora_overrides_;
+    float lora_scale_ = 1.0f;
     std::vector<Layer> layers_;
     TensorRef tok_embd_, out_norm_, out_weight_;
     std::vector<float> rope_inv_freq_;

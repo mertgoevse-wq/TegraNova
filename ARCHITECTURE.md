@@ -97,8 +97,10 @@ Dependency direction is strictly downward. The UI never links engine internals; 
 - KV cache is a preallocated `[n_layer][ctx][n_kv_head][head_dim]` FP32 buffer; `context_full`
   ends generation with `done_reason: length`.
 - Unload frees the arena and resets stats; the model file is only read, never written.
-- LoRA: **no runtime code exists** — no adapter interface, no manifest parser, no tensor
-  application. The UI says so explicitly; TASK_LEDGER and ROADMAP match this.
+- LoRA: CPU adapter support exists in `tn::lora` (`lora.hpp`, `lora.cpp`): GGUF `lora_a`/
+  `lora_b` parsing, architecture/alpha checks, both tensor orientations, and F32 overrides of the
+  adapted base tensors. It is reachable through the CLI (`--lora`) only; the UI has no activation
+  path, and there is no GPU or console LoRA run.
 
 ### 4.5 Quantisation (`src/backends/cpu/quant.cpp`)
 

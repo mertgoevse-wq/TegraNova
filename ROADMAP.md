@@ -43,8 +43,9 @@ microbenchmark code above (each must then be validated on hardware).
 - Real parity check against llama.cpp: greedy `The capital of France is Paris.` (14 prompt
   tokens, 7 generated, EOS), identical in both engines.
 - Measured host throughput in BENCHMARKS.md.
-- LoRA: **no runtime code exists** (no lora.hpp, no adapter parser); the UI reports it as not
-  implemented. Nothing about LoRA is host-tested.
+- LoRA: CPU adapter parser + application for llama/qwen GGUF is implemented and host-tested
+  (`--lora`, F32 tensor overrides, `alpha/rank`). The LoRA UI has no activation path; no GPU or
+  console LoRA run exists.
 
 Acceptance still open: a token generated on physical Switch hardware. Procedure in HANDOFF.md.
 
@@ -88,12 +89,14 @@ No diffusion engine. The Image Studio screen shows the planned pipeline and disa
 (smallest SD1.x or Tiny SD), quantised weights, sequential component loading, VAE tiling,
 attention slicing, 128×128 first. Any claim before a real image exists is forbidden.
 
-## M8 — LoRA and extensions — **RESEARCH / UI SHELL**
+## M8 — LoRA and extensions — **PARTIAL (CPU LoRA)**
 
-- Only the Extensions/LoRA **screens** exist; they state that nothing is executable yet.
-- No manifest parser, no adapter loader, no tensor application, no ControlNet, no textual
-  inversion, no workflow format and no executor. Earlier documents that listed these as
-  implemented were wrong and are corrected here and in TASK_LEDGER.json.
+- **LLM LoRA:** implemented for llama/qwen GGUF adapters: GGUF parser (`lora_a`/`lora_b`),
+  architecture check, `alpha/rank` scaling, both tensor orientations, F32 overrides of adapted
+  tensors and CLI `--lora FILE [--lora-strength F]`. Host tests cover the math, parser and a real
+  SmolLM2 load whose logits change. No UI activation and no console run.
+- **Extensions/workflows:** still only screens. No extension manifest parser, no ControlNet, no
+  textual inversion, no workflow format and no executor.
 - Safety policy for the future: safetensors/GGUF data only, no pickle, no downloaded scripts.
 
 ## M9 — Video — **RESEARCH**
@@ -125,7 +128,8 @@ attention slicing, 128×128 first. Any claim before a real image exists is forbi
 - **0.1.0 (this release):** CPU-first native foundation, M0/M1/M2/M5/M6/M10 host-level, honest
   stubs elsewhere.
 - **0.2.0:** on-console validation of M0/M1/M2, mbedTLS in the Switch build, in-app hub on
-  device, LoRA application for llama/qwen.
+  device, LoRA UI activation and console testing (the CPU parser/application already exists; the
+  NRO does not expose it).
 - **0.3.0:** deko3d compute kernels for matmul/RMSNorm/softmax with numerical parity harness;
   backend selection stays CPU-by-default until parity and speed are proven.
 - **0.4.0:** smallest diffusion path at 128×128, or a documented blocker with reproducible

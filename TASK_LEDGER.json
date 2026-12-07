@@ -113,7 +113,7 @@
         "tests/test_core.cpp"
       ],
       "verified_by": [
-        "test_quant: exhaustive fp16, Q4_0/Q8_0 dequant, fused dot vs fp64",
+        "test_quant: exhaustive fp16, Q4_0/Q4_1/Q5_1/Q8_0 dequant + fused dot",
         "end-to-end greedy parity with llama.cpp (Q8_0)"
       ],
       "blocked_by": [
@@ -152,19 +152,27 @@
     },
     {
       "id": "M2-LORA",
-      "title": "LLM LoRA adapter application",
+      "title": "CPU LoRA adapter parser and application (llama/qwen)",
       "milestone": "M8",
-      "status": "RESEARCHED",
+      "status": "HOST_TESTED",
       "evidence": [
-        "ROADMAP.md"
+        "src/engines/llm/lora.cpp",
+        "include/tn/lora.hpp",
+        "src/engines/llm/engine.cpp",
+        "tests/test_lora.cpp",
+        "tools/cli/main.cpp"
       ],
       "verified_by": [
-        "no runtime code exists; the UI reports LoRA as not implemented"
+        "parser/alpha-rank/orientation math tests",
+        "real SmolLM2 load: adapted logits differ, lora_bytes reported",
+        "CLI --lora path"
       ],
       "blocked_by": [
-        "tensor application not implemented"
+        "LoRA UI has no activation path",
+        "no console run",
+        "no GPU adapter path"
       ],
-      "acceptance": "Deterministic logit change with a synthetic adapter",
+      "acceptance": "Deterministic logit change with a synthetic adapter (satisfied on host)",
       "dependencies": [
         "M2-ENGINE"
       ]
@@ -305,7 +313,7 @@
     },
     {
       "id": "M8-EXTENSIONS",
-      "title": "LoRA and extension ecosystem (research only)",
+      "title": "Extension and workflow ecosystem (research only)",
       "milestone": "M8",
       "status": "RESEARCHED",
       "evidence": [
@@ -313,11 +321,13 @@
         "src/ui/screens.cpp"
       ],
       "verified_by": [
-        "no manifest parser, no workflow executor"
+        "no extension manifest parser",
+        "no workflow executor"
       ],
       "blocked_by": [
-        "no executor",
-        "no LoRA runtime"
+        "no extension manifest parser",
+        "no workflow executor",
+        "no ControlNet/textual inversion"
       ],
       "acceptance": "Workflow executes supported nodes natively",
       "dependencies": [
@@ -403,7 +413,7 @@
         "tests/test_ui.cpp"
       ],
       "verified_by": [
-        "55 tests, 560 checks, 0 failures (socket API, quant kernels, chat trim)"
+        "63 tests, 665 checks, 0 failures (socket API, quant kernels, chat trim)"
       ],
       "blocked_by": [
         "no hardware tests",

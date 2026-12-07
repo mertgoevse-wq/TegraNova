@@ -12,9 +12,9 @@ cross-compiled, never run on a console; no GPU, diffusion or video engine.**
 
 | Artifact | Size | SHA-256 |
 |---|---|---|
-| `dist/switch/TegraNova.nro` | 946,209 B | `1d5e703326015828e1685c22a2042316a6a6a9d05367bfc3fdd1cf9e65f54f8a` |
+| `dist/switch/TegraNova.nro` | 966,689 B | `4ad5293e08d305f8183229bbb8fa3915dc8dfa93ba2fec8f9566c0dbb0e65f52` |
 | `dist/switch/TegraNovaDiag.nro` | 413,729 B | `c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9` |
-| `dist/TegraNova-Switch-v0.1.0.zip` | 684,393 B | `729a86576981b5ed08ea1b4d20f47f09dadf6df67de4f559c7a35fd58760278c` |
+| `dist/TegraNova-Switch-v0.1.0.zip` | 696,677 B | `dce79b68f4938a052c4dcdf4bfc5e03ece8bfbc5b5d1ff46dc1bd5f0633c33b1` |
 | `build/host/Release/tegranova.exe` | host CLI | n/a (development build) |
 | `build/host/Release/tn_tests.exe` | host tests | n/a |
 
@@ -23,7 +23,7 @@ Hashes change whenever sources change; regenerate with `bash scripts/package_swi
 ## Verified in this cycle
 
 - Host build: MSVC 2022, CMake VS17 generator, zero errors.
-- Tests: **55 tests, 560 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
+- Tests: **63 tests, 665 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
   resume/hash/atomic, API routing/auth **over a real socket**, chat trimming, UI state/input and
   JSON/SHA/fs core.
 - Cross-compile: both NROs link against libnx with devkitA64 GCC 16.1.0 (WSL Ubuntu, devkitPro).
@@ -36,7 +36,7 @@ Hashes change whenever sources change; regenerate with `bash scripts/package_swi
 
 - Any execution on Nintendo Switch hardware (no console available).
 - GPU of any kind; the backends return `NotImplemented` and are never selected.
-- Diffusion, video, LoRA application, extension workflows.
+- Diffusion, video, ControlNet/textual inversion and extension workflows.
 - On-device HTTPS/TLS (mbedTLS not compiled in) and on-device API server start.
 - FAT32/exFAT behaviour with real SD cards, thermals, battery, docked 1080p output.
 
@@ -50,9 +50,9 @@ Hashes change whenever sources change; regenerate with `bash scripts/package_swi
    screen must show the offline message. Next step: link `switch-mbedtls` and embed a CA bundle.
 4. **Tokenizer coverage.** GPT-2 BPE + SentencePiece-style normalisation covers llama/qwen;
    gemma/phi tokenizers are unimplemented and those models are rejected, not mis-parsed.
-5. **LoRA and extensions.** **No runtime code exists** — no manifest parser, no adapter loader,
-   no workflow executor. The UI only states that. Any older text claiming manifest parsing was
-   wrong; TASK_LEDGER and ROADMAP are corrected.
+5. **LoRA and extensions.** LLM LoRA works on the CPU through the CLI (`--lora`), but the UI has
+   no activation path and nothing was run on a console. Extension manifests and workflows remain
+   unimplemented; the UI only states that.
 6. **API pull.** `/api/pull` needs a hub client + download manager injected; otherwise 501.
 7. **Performance on A57.** Host numbers do not transfer. Expect substantially lower tok/s on
    console; measure before quoting anything.

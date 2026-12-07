@@ -36,6 +36,17 @@ struct Q8Block {
     uint16_t d;
     int8_t qs[32];
 };
+struct Q4_1Block {
+    uint16_t d;
+    uint16_t m;
+    uint8_t qs[16];
+};
+struct Q5_1Block {
+    uint16_t d;
+    uint16_t m;
+    uint8_t qh[4];
+    uint8_t qs[16];
+};
 
 }  // namespace
 
@@ -119,6 +130,75 @@ TEST_CASE(quant_q8_0_dequant_matches_values) {
         CHECK_EQ(out[static_cast<size_t>(j)], 0.25f * static_cast<float>(j - 16));
         CHECK_EQ(out[static_cast<size_t>(32 + j)], 2.0f * static_cast<float>(16 - j));
     }
+}
+
+TEST_CASE(quant_q4_1_dequant_matches_min_plus_scale) {
+    Q4_1Block block{};
+    block.d = fp32_to_fp16(0.25f);
+    block.m = fp32_to_fp16(-1.5f);
+    for (int j = 0; j < 16; ++j) block.qs[j] = static_cast<uint8_t>((j & 0x0F) | (((15 - j) & 0x0F) << 4));
+    std::vector<float> out(32);
+    quant::dequantize_row(gguf::TensorType::Q4_1, &block, out.data(), out.size());
+    for (int j = 0; j < 16; ++j) {
+        CHECK_EQ(out[static_cast<size_t>(j)], 0.25f * static_cast<float>(j) - 1.5f);
+        CHECK_EQ(out[static_cast<size_t>(j + 16)], 0.25f * static_cast<float>(15 - j) - 1.5f);
+    }
+}
+
+TEST_CASE(quant_q5_1_dequant_extracts_high_bits) {
+    Q5_1Block block{};
+    block.d = fp32_to_fp16(0.5f);
+    block.m = fp32_to_fp16(1.0f);
+    // qh bits 0..3 set for low elements 0..3, bits 16..19 for high elements 0..3.
+    block.qh[0] = 0x0F;
+    block.qh[2] = 0x0F;
+    for (int j = 0; j < 16; ++j) block.qs[j] = static_cast<uint8_t>((j & 0x0F) | (((j + 1) & 0x0F) << 4));
+    std::vector<float> out(32);
+    quant::dequantize_row(gguf::TensorType::Q5_1, &block, out.data(), out.size());
+    for (int j = 0; j < 16; ++j) {
+        const int low_q = (j & 0x0F) | ((j < 4 ? 1 : 0) << 4);
+        const int high_q = ((j + 1) & 0x0F) | ((j < 4 ? 1 : 0) << 4);
+        CHECK_EQ(out[static_cast<size_t>(j)], 0.5f * static_cast<float>(low_q) + 1.0f);
+        CHECK_EQ(out[static_cast<size_t>(j + 16)], 0.5f * static_cast<float>(high_q) + 1.0f);
+    }
+}
+
+TEST_CASE(quant_q4_1_q5_1_fused_dot_matches_raw_reference) {
+    Q4_1Block q4{};
+    Q5_1Block q5{};
+    q4.d = fp32_to_fp16(0.125f);
+    q4.m = fp32_to_fp16(-0.5f);
+    q5.d = fp32_to_fp16(0.25f);
+    q5.m = fp32_to_fp16(0.75f);
+    for (int j = 0; j < 16; ++j) {
+        q4.qs[j] = static_cast<uint8_t>((j % 16) | (((15 - j) % 16) << 4));
+        q5.qs[j] = static_cast<uint8_t>(((j * 3) % 16) | (((j * 5) % 16) << 4));
+    }
+    q5.qh[0] = 0xA5;
+    q5.qh[1] = 0x3C;
+    q5.qh[2] = 0x5A;
+    q5.qh[3] = 0xC3;
+    std::vector<float> x(32);
+    for (int i = 0; i < 32; ++i) x[static_cast<size_t>(i)] = std::cos(0.21f * static_cast<float>(i));
+
+    double ref_q4 = 0.0;
+    for (int j = 0; j < 16; ++j) {
+        ref_q4 += static_cast<double>(0.125f * static_cast<float>(j) - 0.5f) * x[static_cast<size_t>(j)];
+        ref_q4 += static_cast<double>(0.125f * static_cast<float>(15 - j) - 0.5f) * x[static_cast<size_t>(j + 16)];
+    }
+    double ref_q5 = 0.0;
+    uint32_t qh = 0;
+    std::memcpy(&qh, q5.qh, 4);
+    for (int j = 0; j < 16; ++j) {
+        const int lo = (q5.qs[j] & 0x0F) | (((qh >> j) & 1) << 4);
+        const int hi = (q5.qs[j] >> 4) | (((qh >> (j + 16)) & 1) << 4);
+        ref_q5 += static_cast<double>(0.25f * static_cast<float>(lo) + 0.75f) * x[static_cast<size_t>(j)];
+        ref_q5 += static_cast<double>(0.25f * static_cast<float>(hi) + 0.75f) * x[static_cast<size_t>(j + 16)];
+    }
+    const float got4 = quant::row_dot_scalar(gguf::TensorType::Q4_1, &q4, x.data(), 32);
+    const float got5 = quant::row_dot_scalar(gguf::TensorType::Q5_1, &q5, x.data(), 32);
+    CHECK(std::fabs(static_cast<double>(got4) - ref_q4) <= 1e-4 * (1.0 + std::fabs(ref_q4)));
+    CHECK(std::fabs(static_cast<double>(got5) - ref_q5) <= 1e-4 * (1.0 + std::fabs(ref_q5)));
 }
 
 TEST_CASE(quant_fused_dot_matches_dequantised_fp64_dot) {

@@ -38,6 +38,8 @@ struct Args {
     std::vector<std::string> positional;
     std::string model;
     std::string prompt;
+    std::string lora;
+    double lora_strength = 1.0;
     std::string out;
     std::string root;
     int max_tokens = 128;
@@ -91,6 +93,8 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--top-p") a.top_p = std::atof(a.next(i, argc, argv, ok).c_str());
         else if (s == "--top-k") a.top_k = std::atoi(a.next(i, argc, argv, ok).c_str());
         else if (s == "--repeat-penalty") a.repeat_penalty = std::atof(a.next(i, argc, argv, ok).c_str());
+        else if (s == "--lora") a.lora = a.next(i, argc, argv, ok);
+        else if (s == "--lora-strength") a.lora_strength = std::atof(a.next(i, argc, argv, ok).c_str());
         else if (s == "--seed") a.seed = std::strtoull(a.next(i, argc, argv, ok).c_str(), nullptr, 10);
         else if (s == "-o" || s == "--out") a.out = a.next(i, argc, argv, ok);
         else if (s == "--root") a.root = a.next(i, argc, argv, ok);
@@ -138,7 +142,8 @@ void usage() {
         "  selftest                    run internal kernel checks\n\n"
         "Common options:\n"
         "  -n/--max-tokens N, -c/--ctx N, -t/--threads N, --temp T, --top-p P,\n"
-        "  --top-k K, --repeat-penalty R, --seed S, --no-chat, --stats\n\n"
+        "  --top-k K, --repeat-penalty R, --seed S, --no-chat, --stats,\n"
+        "  --lora FILE [--lora-strength F]  apply a CPU LoRA adapter\n\n"
         "Environment: TN_DATA_DIR, TN_CONFIG_DIR, TN_LOG_LEVEL\n",
         kVersionString);
 }
@@ -180,6 +185,8 @@ int cmd_inspect(const Args& a) {
         return 2;
     }
     Engine::Options opts;
+    opts.lora_path = a.lora;
+    opts.lora_strength = static_cast<float>(a.lora_strength);
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
     auto engine = Engine::load(a.model, opts);
@@ -202,6 +209,8 @@ int cmd_run(const Args& a) {
         return 2;
     }
     Engine::Options opts;
+    opts.lora_path = a.lora;
+    opts.lora_strength = static_cast<float>(a.lora_strength);
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
     auto platform = create_platform();
@@ -254,6 +263,8 @@ int cmd_bench(const Args& a) {
     auto platform = create_platform();
     HardwareProfile hw = platform->detect();
     Engine::Options opts;
+    opts.lora_path = a.lora;
+    opts.lora_strength = static_cast<float>(a.lora_strength);
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
     const double t0 = Clock::monotonic_s();
@@ -314,6 +325,8 @@ int cmd_chat(const Args& a) {
         return 2;
     }
     Engine::Options opts;
+    opts.lora_path = a.lora;
+    opts.lora_strength = static_cast<float>(a.lora_strength);
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
     auto engine_result = Engine::load(a.model, opts);
@@ -360,6 +373,8 @@ int cmd_tokenize(const Args& a) {
         return 2;
     }
     Engine::Options opts;
+    opts.lora_path = a.lora;
+    opts.lora_strength = static_cast<float>(a.lora_strength);
     opts.n_threads = 1;
     auto engine = Engine::load(a.model, opts);
     if (!engine.ok()) {
@@ -490,6 +505,8 @@ int cmd_ui(const Args& a) {
     std::unique_ptr<Engine> engine;
     if (!a.model.empty()) {
         Engine::Options opts;
+    opts.lora_path = a.lora;
+    opts.lora_strength = static_cast<float>(a.lora_strength);
         opts.n_ctx = a.ctx ? a.ctx : settings.context;
         opts.n_threads = a.threads;
         auto loaded = Engine::load(a.model, opts, &hw);
@@ -617,6 +634,8 @@ int cmd_serve(const Args& a) {
     std::unique_ptr<Engine> engine;
     if (!a.model.empty()) {
         Engine::Options opts;
+    opts.lora_path = a.lora;
+    opts.lora_strength = static_cast<float>(a.lora_strength);
         opts.n_ctx = a.ctx ? a.ctx : settings.context;
         opts.n_threads = a.threads;
         auto loaded = Engine::load(a.model, opts, &hw);

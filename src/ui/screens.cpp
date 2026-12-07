@@ -460,8 +460,8 @@ void UiRenderer::draw_lora(Canvas& c) {
     button(c, Rect{list.right() - S(112.0f), list.y + S(10.0f), S(96.0f), S(28.0f)}, T("Import", "Importieren"), false);
     badge(c, Rect{list.x + S(100.0f), list.y + S(14.0f), S(96.0f), S(20.0f)}, T("none installed", "keine installiert"), 3);
     empty_state(c, Rect{list.x, list.y + S(40.0f), list.w, list.h - S(40.0f)}, T("No LoRA adapters", "Keine LoRA-Adapter"),
-                T("Drop .safetensors or GGUF LoRA files into loras/llm or loras/image. Matching is checked against the base model.",
-                  "Lege .safetensors- oder GGUF-LoRA-Dateien in loras/llm oder loras/image ab. Die Zuordnung wird gegen das Basismodell geprüft."));
+                T("CPU LoRA for llama/qwen GGUF exists in the CLI (--lora). UI activation and image LoRA are not implemented.",
+                  "CPU-LoRA fuer llama/qwen-GGUF gibt es in der CLI (--lora). UI-Aktivierung und Bild-LoRA sind nicht implementiert."));
 
     const Rect side{list.right() + gap, area.y, area.w - left_w - gap, area.h};
     card(c, side);

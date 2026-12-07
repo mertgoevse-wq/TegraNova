@@ -13,7 +13,7 @@ executed on a Switch. No GPU benchmark number exists. Where a status says `NOT_I
 | Status | Meaning |
 |---|---|
 | `IMPLEMENTED` | Code exists and compiles into the backend; exercised on the host. |
-| `HOST_VERIFIED` | Implemented **and** validated by a committed test in `tests/` or by the end-to-end llama.cpp parity run. Currently only the F16/BF16 conversions and Q4_0/Q8_0 dequantisation + dot meet this bar (`tests/test_quant.cpp`); everything else is `IMPLEMENTED` at most. |
+| `HOST_VERIFIED` | Implemented **and** validated by a committed test in `tests/` or by the end-to-end llama.cpp parity run. Currently F16/BF16/Q4_0/Q4_1/Q5_1/Q8_0 meet this bar (`tests/test_quant.cpp`); everything else is `IMPLEMENTED` at most. |
 | `EXPERIMENTAL` | Code exists but is incomplete, unvalidated, or known to be numerically imprecise. Must not be advertised as working. |
 | `NOT_IMPLEMENTED` | No code. Planned or simply absent. |
 | `BLOCKED` | Blocked by an external constraint (missing driver, missing toolchain, platform restriction) that TegraNova cannot fix by writing code. |
@@ -51,8 +51,9 @@ tests described in the verification protocol.
 | Dequantise F16 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Exhaustive: all 63 488 non-NaN half values convert to fp32 and back to the identical bit pattern; Inf/NaN/subnormal/±0 spot checks (`test_quant.cpp`) | CPU conversion is exact by construction; Cortex-A57 has **conversion only** (ARMv8-A), no FP16 arithmetic. |
 | Dequantise BF16 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Known-value checks (1.0, -2.0, 0.0, +Inf) in `test_quant.cpp`; the implementation is a bit shift, so the domain is covered by construction | |
 | Dequantise Q4_0 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Two synthetic blocks with known scales: every element checked against the ggml nibble order (0–15 low, 16–31 high, -8 offset) and fused dot vs. fp64 (`test_quant.cpp`) | Layout bug found and fixed during development; the half-ordering is now a unit test. |
-| Dequantise Q4_1 | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same as Q4_0 plus the `m` (minimum) term check | |
-| Dequantise Q5_0 / Q5_1 | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same, plus high-bit extraction from `qh` bit *j* and bit *j+16* | Real-model validation: SmolLM2-135M Q4_K_M uses Q5_0 for 166 tensors and generated coherent text after the fix. |
+| Dequantise Q4_1 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Two synthetic blocks: every element checked against `d*q + m`, low/high nibble order and fused dot vs an independent raw-block reference (`test_quant.cpp`) | |
+| Dequantise Q5_0 | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | High-bit extraction from `qh` bit *j* / *j+16*; real-model validation: SmolLM2-135M Q4_K_M uses Q5_0 for 166 tensors and generated coherent text | No dedicated unit test yet. |
+| Dequantise Q5_1 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Synthetic block with known `qh` bits: dequant and fused dot checked against a raw-bit reference (`test_quant.cpp`) | |
 | Dequantise Q8_0 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Synthetic-block dequant and fused-dot checks vs. fp64 (`test_quant.cpp`), **plus** end-to-end parity: identical greedy tokens to llama.cpp on SmolLM2-135M-Instruct-Q8_0 | Token IDs for the probe prompt are also identical to `llama-tokenize`. |
 | Dequantise Q4_K | `IMPLEMENTED` (host-tested), parity pending | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Fused dot vs. fp64 dequantise-then-dot on synthetic blocks; real model generates coherent text | Exact token-level parity against llama.cpp on the *same* Q4_K_M file has not been run yet; until it is, this row is not `HOST_VERIFIED`. |
 | Dequantise Q6_K | `IMPLEMENTED` (host-tested), parity pending | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same as Q4_K | Used by SmolLM2 Q4_K_M for `ffn_down`. |

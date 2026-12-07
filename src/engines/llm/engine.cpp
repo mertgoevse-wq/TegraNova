@@ -11,6 +11,7 @@
 
 #include "tn/json.hpp"
 #include "tn/log.hpp"
+#include "tn/lora.hpp"
 #include "tn/quant.hpp"
 
 namespace tn {
@@ -68,6 +69,10 @@ Json ModelInfo::to_json() const {
     j["rope_scaling"] = rope_scaling;
     j["rms_eps"] = rms_eps;
     j["quantization"] = quantization;
+    j["lora_path"] = lora_path;
+    j["lora_name"] = lora_name;
+    j["lora_tensors"] = static_cast<int64_t>(lora_tensors);
+    j["lora_bytes"] = lora_bytes;
     j["weight_bytes"] = weight_bytes;
     j["tensor_bytes"] = tensor_bytes;
     j["kv_bytes"] = kv_bytes;
@@ -213,13 +218,55 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
                                : 0.0;
     info.quantization = quant_summary(engine->file_);
 
+    // --- optional CPU LoRA adapter ---------------------------------------
+    std::unique_ptr<lora::Adapter> adapter;
+    uint64_t lora_bytes = 0;
+    if (!options.lora_path.empty()) {
+        auto loaded = lora::load_for_arch(options.lora_path, info.arch);
+        if (!loaded.ok()) return Result<std::unique_ptr<Engine>>::failure(loaded.status);
+        adapter = std::make_unique<lora::Adapter>(std::move(*loaded));
+        std::vector<lora::Pair> matched;
+        for (auto& pair : adapter->pairs) {
+            const gguf::TensorInfo* base = engine->file_.find_tensor(pair.base);
+            if (!base || base->shape.size() != 2) {
+                adapter->warnings.push_back("adapter tensor has no 2D base: " + pair.base);
+                continue;
+            }
+            const uint64_t cols = base->shape[0];
+            const uint64_t rows = base->shape[1];
+            Status shaped = lora::bind_shape(pair, rows, cols);
+            if (!shaped.ok()) {
+                return Result<std::unique_ptr<Engine>>::failure(Code::Unsupported,
+                                                                shaped.message + " (base " + pair.base + ")");
+            }
+            lora_bytes += rows * cols * sizeof(float);
+            matched.push_back(std::move(pair));
+        }
+        if (matched.empty()) {
+            return Result<std::unique_ptr<Engine>>::failure(Code::Unsupported,
+                                                            "LoRA adapter matches no base tensor");
+        }
+        adapter->pairs = std::move(matched);
+        adapter->override_bytes = lora_bytes;
+        for (const auto& w : adapter->warnings) info.warnings.push_back(w);
+        info.lora_path = adapter->path;
+        info.lora_name = adapter->name.empty() ? fs::basename(adapter->path) : adapter->name;
+        info.lora_bytes = lora_bytes;
+        char lora_note[128];
+        std::snprintf(lora_note, sizeof(lora_note), "LoRA: %zu tensors, %.1f MiB F32",
+                      adapter->pairs.size(), static_cast<double>(lora_bytes) / (1024.0 * 1024.0));
+        info.warnings.push_back(lora_note);
+    }
+
+    const uint64_t total_weights = total + lora_bytes;
+    info.weight_bytes = total_weights;
     if (hw) {
         const uint64_t budget = usable_model_memory(*hw);
-        if (budget > 0 && total > budget) {
+        if (budget > 0 && total_weights > budget) {
             char buf[256];
             std::snprintf(buf, sizeof(buf),
                           "model needs %.1f MiB but only %.1f MiB are usable on this hardware profile",
-                          static_cast<double>(total) / (1024.0 * 1024.0),
+                          static_cast<double>(total_weights) / (1024.0 * 1024.0),
                           static_cast<double>(budget) / (1024.0 * 1024.0));
             return Result<std::unique_ptr<Engine>>::failure(Code::OutOfMemory, buf);
         }
@@ -248,8 +295,8 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     if (!options.verbose) { /* loading logs at debug level only */ }
     TN_INFO("engine", "loading %s (%s, %s): %.1f MiB weights, %.1f MiB KV, ctx %u",
             path.c_str(), info.name.c_str(), info.quantization.c_str(),
-            static_cast<double>(total) / (1024.0 * 1024.0), static_cast<double>(info.kv_bytes) / (1024.0 * 1024.0),
-            ctx);
+            static_cast<double>(total_weights) / (1024.0 * 1024.0),
+            static_cast<double>(info.kv_bytes) / (1024.0 * 1024.0), ctx);
 
     // Allocate the weight blob.
     const uint64_t total_with_pad = total + 4096;
@@ -272,6 +319,45 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
         }
         engine->tensor_offsets_[i] = offset;
         offset += align_up(t.bytes(), kAlignment);
+    }
+
+    // Apply LoRA deltas after the base weights are in memory. Each adapted
+    // tensor becomes an F32 override; the quantised original stays untouched.
+    if (adapter) {
+        engine->lora_scale_ = adapter->scale() * options.lora_strength;
+        for (const auto& pair : adapter->pairs) {
+            const gguf::TensorInfo* base = engine->file_.find_tensor(pair.base);
+            if (!base) continue;
+            size_t index = 0;
+            bool found = false;
+            for (size_t i = 0; i < tensors.size(); ++i) {
+                if (tensors[i].name == pair.base) { index = i; found = true; break; }
+            }
+            if (!found) continue;
+            const uint64_t cols = base->shape[0];
+            const uint64_t rows = base->shape[1];
+            const uint64_t row_bytes = quant::row_bytes(base->type, cols);
+            if (row_bytes == 0) {
+                return Result<std::unique_ptr<Engine>>::failure(Code::Unsupported,
+                                                                "LoRA base row width unsupported: " + pair.base);
+            }
+            std::vector<float> weights(static_cast<size_t>(rows * cols), 0.0f);
+            const uint8_t* src = engine->blob_.data() + engine->tensor_offsets_[index];
+            for (uint64_t r = 0; r < rows; ++r) {
+                quant::dequantize_row(base->type, src + r * row_bytes,
+                                      weights.data() + static_cast<size_t>(r * cols),
+                                      static_cast<uint64_t>(cols));
+            }
+            std::vector<float> adapted = lora::apply(pair, weights.data(), rows, cols, engine->lora_scale_);
+            float max_delta = 0.0f;
+            for (size_t k = 0; k < adapted.size(); ++k) {
+                max_delta = std::max(max_delta, std::fabs(adapted[k] - weights[k]));
+            }
+            std::fprintf(stderr, "[lora-engine] rank=%u scale=%f max_delta=%f\n", pair.rank,
+                         static_cast<double>(engine->lora_scale_), static_cast<double>(max_delta));
+            engine->lora_overrides_[pair.base] = std::move(adapted);
+        }
+        info.lora_tensors = static_cast<uint32_t>(engine->lora_overrides_.size());
     }
 
     // Scratch buffers.
@@ -333,6 +419,18 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
 
 Engine::TensorRef Engine::bind(const std::string& name, uint64_t rows, uint64_t cols, bool required) {
     TensorRef ref;
+    auto override_it = lora_overrides_.find(name);
+    if (override_it != lora_overrides_.end()) {
+        if (name == "blk.0.attn_q.weight") {
+            std::fprintf(stderr, "[lora-bind] override %s type=F32 first=%f\n", name.c_str(),
+                         static_cast<double>(override_it->second[0]));
+        }
+        ref.type = gguf::TensorType::F32;
+        ref.rows = rows;
+        ref.cols = cols;
+        ref.data = reinterpret_cast<const uint8_t*>(override_it->second.data());
+        return ref;
+    }
     for (size_t i = 0; i < file_.tensors().size(); ++i) {
         const auto& t = file_.tensors()[i];
         if (t.name != name) continue;
@@ -507,6 +605,12 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
         static_cast<uint64_t>(info_.n_ctx_configured) * info_.n_head_kv * hd;
     const uint64_t kv_head_stride = hd;
 
+    if (!layers_.empty() && layers_[0].attn_q.present()) {
+        std::fprintf(stderr, "[eval] lora=%u qtype=%d q0=%f ptr=%p\n", info_.lora_tensors,
+                     static_cast<int>(layers_[0].attn_q.type),
+                     static_cast<double>(reinterpret_cast<const float*>(layers_[0].attn_q.data)[0]),
+                     static_cast<const void*>(layers_[0].attn_q.data));
+    }
     for (size_t ti = 0; ti < tokens.size(); ++ti) {
         // Checked per token so that prompt processing is cancellable too; without
         // this, B did nothing until prefill finished.

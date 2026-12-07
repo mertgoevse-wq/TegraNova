@@ -26,8 +26,13 @@ from tested behaviour.
   and LoRA implementation removed; `scripts/check_claims.py` now also validates Markdown paths.
 
 ### Added
+- **CPU LoRA (llama/qwen GGUF):** `tn::lora` parses `adapter.type=lora`, `adapter.lora.alpha`
+  and `*.lora_a`/`*.lora_b` pairs, normalises both GGML orientations and applies
+  `scale * B*A` as an F32 tensor override. CLI `--lora FILE [--lora-strength F]`; the NRO does
+  not expose it yet. Host test loads a real SmolLM2 with a synthetic adapter and checks that
+  logits change; no GPU or console claim.
 - `tests/test_quant.cpp`: exhaustive fp16 round-trip (63,488 finite values), bf16 known values,
-  Q4_0/Q8_0 layout and fused-dot checks against an fp64 reference.
+  Q4_0/Q4_1/Q5_1/Q8_0 layout and fused-dot checks against independent references.
 
 ### Removed
 - Empty `src/backends/deko3d/` and `src/backends/vulkan/` directories and stale `dist/pkg/`.
@@ -67,7 +72,7 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
   GPU_OPERATOR_MATRIX, TASK_LEDGER, PROJECT_STATE, NEXT_ACTION, HANDOFF, TEST_REPORT, BENCHMARKS,
   SECURITY, THIRD_PARTY_NOTICES, CHANGELOG, upstream research, German install/troubleshooting/model
   guides.
-- **Tests**: 55 host tests / 560 checks covering JSON, SHA-256, fs, quant kernels, hub URL/parse/errors, chat
+- **Tests**: 63 host tests / 665 checks covering JSON, SHA-256, fs, quant kernels, hub URL/parse/errors, chat
   history trimming, download
   resume/hash/atomic/cancel, API routing/auth/shapes through the in-process handler **and a real
   socket**, UI state/input/settings.
