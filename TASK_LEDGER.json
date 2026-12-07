@@ -26,9 +26,17 @@
       "title": "Diagnostic NRO with evidence-tagged report and JSON export",
       "milestone": "M0",
       "status": "CROSS_COMPILED",
-      "evidence": ["src/diag/diag.cpp", "switch/diag/source/main.cpp", "dist/switch/TegraNovaDiag.nro"],
-      "verified_by": ["make -j4 in switch/diag"],
-      "blocked_by": ["console hardware"],
+      "evidence": [
+        "src/diag/diag.cpp",
+        "switch/diag/source/main.cpp",
+        "dist/switch/TegraNovaDiag.nro"
+      ],
+      "verified_by": [
+        "make -j4 in switch/diag"
+      ],
+      "blocked_by": [
+        "console hardware"
+      ],
       "acceptance": "Report on real console, JSON copied to docs/hardware/",
       "dependencies": []
     },
@@ -37,19 +45,39 @@
       "title": "Native libnx application shell, framebuffer UI, persistence, packaging",
       "milestone": "M1",
       "status": "CROSS_COMPILED",
-      "evidence": ["switch/app/source/main.cpp", "src/ui/*", "dist/switch/TegraNova.nro", "icon.jpg"],
-      "verified_by": ["host UI renders", "NRO link"],
-      "blocked_by": ["console hardware"],
+      "evidence": [
+        "switch/app/source/main.cpp",
+        "src/ui/*",
+        "dist/switch/TegraNova.nro",
+        "icon.jpg"
+      ],
+      "verified_by": [
+        "host UI renders",
+        "NRO link"
+      ],
+      "blocked_by": [
+        "console hardware"
+      ],
       "acceptance": "Boots on console, settings survive restart",
-      "dependencies": ["M1-UI"]
+      "dependencies": [
+        "M1-UI"
+      ]
     },
     {
       "id": "M1-UI",
       "title": "15-screen native UI, 4 themes, EN/DE, controller + touch",
       "milestone": "M6",
       "status": "HOST_TESTED",
-      "evidence": ["src/ui/screens.cpp", "src/ui/state.cpp", "docs/screens/*.png", "tests/test_ui.cpp"],
-      "verified_by": ["tn_tests ui_* (5 tests)", "manual screenshot review"],
+      "evidence": [
+        "src/ui/screens.cpp",
+        "src/ui/state.cpp",
+        "docs/screens/*.png",
+        "tests/test_ui.cpp"
+      ],
+      "verified_by": [
+        "tn_tests ui_* (5 tests)",
+        "manual screenshot review"
+      ],
       "blocked_by": [],
       "acceptance": "Renders identically on console at 720p/1080p",
       "dependencies": []
@@ -59,8 +87,15 @@
       "title": "GGUF v2/v3 reader with validation",
       "milestone": "M2",
       "status": "HOST_TESTED",
-      "evidence": ["src/engines/llm/gguf.cpp", "testdata/models/*.gguf"],
-      "verified_by": ["real model load", "malformed-input tests"],
+      "evidence": [
+        "src/core/gguf.cpp",
+        "include/tn/gguf.hpp",
+        "testdata/models"
+      ],
+      "verified_by": [
+        "real model load",
+        "malformed-input rejection (test_core)"
+      ],
       "blocked_by": [],
       "acceptance": "Rejects malformed headers without OOB reads",
       "dependencies": []
@@ -70,64 +105,134 @@
       "title": "Quant kernels F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q6_K",
       "milestone": "M2",
       "status": "HOST_TESTED",
-      "evidence": ["src/backends/cpu/kernels.cpp", "include/tn/kernels.hpp"],
-      "verified_by": ["reference-value tests", "greedy parity with llama.cpp"],
-      "blocked_by": ["console for NEON performance"],
+      "evidence": [
+        "src/backends/cpu/quant.cpp",
+        "include/tn/quant.hpp",
+        "tests/test_quant.cpp",
+        "tests/test_core.cpp"
+      ],
+      "verified_by": [
+        "test_quant: exhaustive fp16, Q4_0/Q8_0 dequant, fused dot vs fp64",
+        "end-to-end greedy parity with llama.cpp (Q8_0)"
+      ],
+      "blocked_by": [
+        "console for NEON performance"
+      ],
       "acceptance": "NEON paths produce identical results on hardware",
-      "dependencies": ["M2-GGUF"]
+      "dependencies": [
+        "M2-GGUF"
+      ]
     },
     {
       "id": "M2-ENGINE",
       "title": "llama/qwen transformer forward pass, KV cache, sampling, streaming, cancel",
       "milestone": "M2",
       "status": "HOST_TESTED",
-      "evidence": ["src/engines/llm/engine.cpp", "tools/cli/main.cpp run/chat", "docs/screens/chat.png"],
-      "verified_by": ["greedy output parity", "bench 40.2/29.7 tok/s Q8_0 host"],
-      "blocked_by": ["console hardware"],
+      "evidence": [
+        "src/engines/llm/engine.cpp",
+        "include/tn/engine.hpp",
+        "src/engines/llm/tokenizer.cpp",
+        "src/engines/llm/chat.cpp",
+        "tools/cli/main.cpp",
+        "docs/screens/chat.png"
+      ],
+      "verified_by": [
+        "greedy output parity",
+        "bench 40.2/29.7 tok/s Q8_0 host"
+      ],
+      "blocked_by": [
+        "console hardware"
+      ],
       "acceptance": "Real token generation on console, measured tok/s, cancellation",
-      "dependencies": ["M2-GGUF", "M2-QUANT"]
+      "dependencies": [
+        "M2-GGUF",
+        "M2-QUANT"
+      ]
     },
     {
       "id": "M2-LORA",
       "title": "LLM LoRA adapter application",
       "milestone": "M8",
-      "status": "IMPLEMENTED",
-      "evidence": ["include/tn/lora.hpp", "src/modelhub/compat.cpp"],
-      "verified_by": ["manifest parsing and compatibility checks only"],
-      "blocked_by": ["tensor application not implemented"],
+      "status": "RESEARCHED",
+      "evidence": [
+        "ROADMAP.md"
+      ],
+      "verified_by": [
+        "no runtime code exists; the UI reports LoRA as not implemented"
+      ],
+      "blocked_by": [
+        "tensor application not implemented"
+      ],
       "acceptance": "Deterministic logit change with a synthetic adapter",
-      "dependencies": ["M2-ENGINE"]
+      "dependencies": [
+        "M2-ENGINE"
+      ]
     },
     {
       "id": "M3-GPU",
       "title": "GPU compute backends (deko3d / Vulkan-NVK)",
       "milestone": "M3",
       "status": "RESEARCHED",
-      "evidence": ["src/backends/deko3d/*.cpp", "src/backends/vulkan/*.cpp", "GPU_OPERATOR_MATRIX.md", "docs/upstream-research.md"],
-      "verified_by": ["interface returns NotImplemented; never selected"],
-      "blocked_by": ["no Horizon Vulkan ICD", "no hardware"],
+      "evidence": [
+        "src/backends/cpu/backend_registry.cpp",
+        "include/tn/backend.hpp",
+        "GPU_OPERATOR_MATRIX.md",
+        "docs/upstream-research.md"
+      ],
+      "verified_by": [
+        "interface returns NotImplemented; never selected"
+      ],
+      "blocked_by": [
+        "no Horizon Vulkan ICD",
+        "no hardware"
+      ],
       "acceptance": "Numerical parity + measured speedup on console",
-      "dependencies": ["M0-DIAG"]
+      "dependencies": [
+        "M0-DIAG"
+      ]
     },
     {
       "id": "M4-MEMORY",
       "title": "Memory budget, preflight, arena, profiles",
       "milestone": "M4",
       "status": "HOST_TESTED",
-      "evidence": ["src/memory/memory.cpp", "src/runtime/scheduler.cpp", "src/modelhub/compat.cpp"],
-      "verified_by": ["preflight arithmetic", "API/UI refusal paths"],
-      "blocked_by": ["console heap measurement", "no tensor streaming"],
+      "evidence": [
+        "src/memory/memory.cpp",
+        "include/tn/memory.hpp",
+        "src/modelhub/compat.cpp",
+        "src/runtime/thread_pool.cpp"
+      ],
+      "verified_by": [
+        "preflight arithmetic and hard refusal paths",
+        "API 503 and UI compatibility states"
+      ],
+      "blocked_by": [
+        "console heap measurement",
+        "no tensor streaming"
+      ],
       "acceptance": "Measured heap matches preflight within 10% on console",
-      "dependencies": ["M0-DIAG"]
+      "dependencies": [
+        "M0-DIAG"
+      ]
     },
     {
       "id": "M5-HUB",
       "title": "Hugging Face + Civitai clients, download manager, offline cache",
       "milestone": "M5",
       "status": "HOST_TESTED",
-      "evidence": ["src/providers/hub.cpp", "src/providers/download.cpp", "tests/test_hub.cpp", "tests/test_download.cpp"],
-      "verified_by": ["16 tests", "live HF search on host"],
-      "blocked_by": ["TLS not enabled in Switch build"],
+      "evidence": [
+        "src/providers/hub.cpp",
+        "src/providers/download.cpp",
+        "tests/test_hub.cpp",
+        "tests/test_download.cpp"
+      ],
+      "verified_by": [
+        "16 tests",
+        "live HF search on host"
+      ],
+      "blocked_by": [
+        "TLS not enabled in Switch build"
+      ],
       "acceptance": "Live search + verified download on console",
       "dependencies": []
     },
@@ -136,86 +241,170 @@
       "title": "Hardware-aware compatibility engine with hard blocks",
       "milestone": "M5",
       "status": "HOST_TESTED",
-      "evidence": ["src/modelhub/compat.cpp", "MODEL_COMPATIBILITY.md"],
-      "verified_by": ["preflight refusal tests", "UI states"],
-      "blocked_by": ["VERIFIED_ON_SWITCH requires hardware records"],
+      "evidence": [
+        "src/modelhub/compat.cpp",
+        "MODEL_COMPATIBILITY.md"
+      ],
+      "verified_by": [
+        "preflight refusal tests",
+        "UI states"
+      ],
+      "blocked_by": [
+        "VERIFIED_ON_SWITCH requires hardware records"
+      ],
       "acceptance": "States match measured console results",
-      "dependencies": ["M4-MEMORY", "M2-GGUF"]
+      "dependencies": [
+        "M4-MEMORY",
+        "M2-GGUF"
+      ]
     },
     {
       "id": "M6-DESKTOP-UI",
       "title": "Host UI renderer and screenshot pipeline",
       "milestone": "M6",
       "status": "HOST_TESTED",
-      "evidence": ["tools/cli/main.cpp ui", "scripts/embed_font.py", "docs/screens/"],
-      "verified_by": ["EN + DE full sets rendered"],
+      "evidence": [
+        "tools/cli/main.cpp ui",
+        "scripts/embed_font.py",
+        "docs/screens/"
+      ],
+      "verified_by": [
+        "EN + DE full sets rendered"
+      ],
       "blocked_by": [],
       "acceptance": "Pixel-identical widget tree to console",
-      "dependencies": ["M1-UI"]
+      "dependencies": [
+        "M1-UI"
+      ]
     },
     {
       "id": "M7-DIFFUSION",
       "title": "Native diffusion/image generation",
       "milestone": "M7",
       "status": "RESEARCHED",
-      "evidence": ["src/ui/screens.cpp Image screen", "src/api/server.cpp 501"],
-      "verified_by": ["explicit 501 and disabled UI"],
-      "blocked_by": ["engine not implemented"],
+      "evidence": [
+        "src/ui/screens.cpp",
+        "src/api/server.cpp",
+        "ROADMAP.md"
+      ],
+      "verified_by": [
+        "explicit API 501 and disabled UI; no engine exists"
+      ],
+      "blocked_by": [
+        "engine not implemented"
+      ],
       "acceptance": "One real image on hardware with metadata",
-      "dependencies": ["M4-MEMORY", "M3-GPU"]
+      "dependencies": [
+        "M4-MEMORY",
+        "M3-GPU"
+      ]
     },
     {
       "id": "M8-EXTENSIONS",
-      "title": "Safe extension manifest and declarative workflow format",
+      "title": "LoRA and extension ecosystem (research only)",
       "milestone": "M8",
-      "status": "IMPLEMENTED",
-      "evidence": ["src/modelhub/extensions.cpp", "include/tn/extensions.hpp"],
-      "verified_by": ["manifest validation only"],
-      "blocked_by": ["no executor", "no LoRA runtime"],
+      "status": "RESEARCHED",
+      "evidence": [
+        "ROADMAP.md",
+        "src/ui/screens.cpp"
+      ],
+      "verified_by": [
+        "no manifest parser, no workflow executor"
+      ],
+      "blocked_by": [
+        "no executor",
+        "no LoRA runtime"
+      ],
       "acceptance": "Workflow executes supported nodes natively",
-      "dependencies": ["M2-LORA"]
+      "dependencies": [
+        "M2-LORA"
+      ]
     },
     {
       "id": "M9-VIDEO",
       "title": "Video pipeline (frames, transitions, temporal diffusion research)",
       "milestone": "M9",
       "status": "RESEARCHED",
-      "evidence": ["src/ui/screens.cpp Video screen", "include/tn/extensions.hpp"],
+      "evidence": [
+        "src/ui/screens.cpp",
+        "ROADMAP.md"
+      ],
       "verified_by": [],
-      "blocked_by": ["no diffusion engine", "memory"],
+      "blocked_by": [
+        "no diffusion engine",
+        "memory"
+      ],
       "acceptance": "Genuine temporal diffusion short clip, or documented blocker",
-      "dependencies": ["M7-DIFFUSION"]
+      "dependencies": [
+        "M7-DIFFUSION"
+      ]
     },
     {
       "id": "M10-API",
       "title": "Ollama/OpenAI-compatible local API with auth and streaming",
       "milestone": "M10",
       "status": "HOST_TESTED",
-      "evidence": ["src/api/server.cpp", "tests/test_api.cpp", "tools/cli/main.cpp serve"],
-      "verified_by": ["8 in-process API tests", "2 real socket tests", "host curl smoke with live generation"],
-      "blocked_by": ["not started inside NRO"],
+      "evidence": [
+        "src/api/server.cpp",
+        "tests/test_api.cpp",
+        "tools/cli/main.cpp serve"
+      ],
+      "verified_by": [
+        "8 in-process API tests",
+        "2 real socket tests",
+        "host curl smoke with live generation"
+      ],
+      "blocked_by": [
+        "not started inside NRO"
+      ],
       "acceptance": "Socket-level integration test + console listener with token",
-      "dependencies": ["M2-ENGINE"]
+      "dependencies": [
+        "M2-ENGINE"
+      ]
     },
     {
       "id": "REL-PKG",
       "title": "SD ZIP, SHA256SUMS, German guides, reproducibility",
       "milestone": "release",
       "status": "IMPLEMENTED",
-      "evidence": ["scripts/package_switch.sh", "dist/SHA256SUMS", "docs/INSTALL_DE.md", "docs/TROUBLESHOOTING_DE.md", "docs/MODEL_DOWNLOAD_DE.md"],
-      "verified_by": ["zip -T / testzip", "sha256sum -c"],
-      "blocked_by": ["README must exist before packaging to be included"],
+      "evidence": [
+        "scripts/package_switch.sh",
+        "dist/SHA256SUMS",
+        "docs/INSTALL_DE.md",
+        "docs/TROUBLESHOOTING_DE.md",
+        "docs/MODEL_DOWNLOAD_DE.md"
+      ],
+      "verified_by": [
+        "zip -T / testzip",
+        "sha256sum -c"
+      ],
+      "blocked_by": [
+        "README must exist before packaging to be included"
+      ],
       "acceptance": "Fresh machine reproduces the ZIP contents; byte-identical hashes need a reproducible-build pass (debug paths currently embed the build directory)",
-      "dependencies": ["M1-APP"]
+      "dependencies": [
+        "M1-APP"
+      ]
     },
     {
       "id": "QA-TESTS",
       "title": "Host automated test suite",
       "milestone": "QA",
       "status": "HOST_TESTED",
-      "evidence": ["tests/test_core.cpp", "tests/test_hub.cpp", "tests/test_download.cpp", "tests/test_api.cpp", "tests/test_ui.cpp"],
-      "verified_by": ["42 tests, 391 checks, 0 failures (includes a real socket API test and chat trimming)"],
-      "blocked_by": ["no hardware tests", "no socket-level SSE test"],
+      "evidence": [
+        "tests/test_core.cpp",
+        "tests/test_hub.cpp",
+        "tests/test_download.cpp",
+        "tests/test_api.cpp",
+        "tests/test_ui.cpp"
+      ],
+      "verified_by": [
+        "48 tests, 536 checks, 0 failures (socket API, quant kernels, chat trim)"
+      ],
+      "blocked_by": [
+        "no hardware tests",
+        "no socket-level SSE test"
+      ],
       "acceptance": "Hardware acceptance suite added alongside console run",
       "dependencies": []
     },
@@ -224,11 +413,61 @@
       "title": "16 mandatory project documents",
       "milestone": "QA",
       "status": "IMPLEMENTED",
-      "evidence": ["README.md", "AGENTS.md", "ROADMAP.md", "ARCHITECTURE.md", "HARDWARE_RESEARCH.md", "MODEL_COMPATIBILITY.md", "GPU_OPERATOR_MATRIX.md", "TASK_LEDGER.json", "PROJECT_STATE.md", "NEXT_ACTION.md", "HANDOFF.md", "TEST_REPORT.md", "BENCHMARKS.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"],
-      "verified_by": ["file presence", "cross-references and hashes checked"],
+      "evidence": [
+        "README.md",
+        "AGENTS.md",
+        "ROADMAP.md",
+        "ARCHITECTURE.md",
+        "HARDWARE_RESEARCH.md",
+        "MODEL_COMPATIBILITY.md",
+        "GPU_OPERATOR_MATRIX.md",
+        "TASK_LEDGER.json",
+        "PROJECT_STATE.md",
+        "NEXT_ACTION.md",
+        "HANDOFF.md",
+        "TEST_REPORT.md",
+        "BENCHMARKS.md",
+        "SECURITY.md",
+        "THIRD_PARTY_NOTICES.md",
+        "CHANGELOG.md"
+      ],
+      "verified_by": [
+        "file presence",
+        "cross-references and hashes checked"
+      ],
       "blocked_by": [],
       "acceptance": "Updated every work cycle",
       "dependencies": []
+    },
+    {
+      "id": "M11-HYBRID",
+      "title": "Hybrid runtime, authenticated LAN API and release verification",
+      "milestone": "M11",
+      "status": "IMPLEMENTED",
+      "evidence": [
+        "src/memory/memory.cpp",
+        "src/api/server.cpp",
+        "src/api/server.cpp",
+        "tools/cli/main.cpp",
+        "scripts/package_switch.sh",
+        "dist/SHA256SUMS"
+      ],
+      "verified_by": [
+        "memory budget/preflight and profiles host-tested",
+        "API loopback + LAN token tested over real sockets",
+        "ZIP checksums verified"
+      ],
+      "blocked_by": [
+        "no GPU backend to offload to",
+        "no console run",
+        "API not started by the NRO"
+      ],
+      "acceptance": "GPU/CPU hybrid scheduling and on-console API; currently CPU-only scheduling and host API",
+      "dependencies": [
+        "M4-MEMORY",
+        "M10-API",
+        "REL-PKG"
+      ]
     }
   ]
 }

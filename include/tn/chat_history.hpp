@@ -13,6 +13,11 @@
 
 namespace tn {
 
+// One system prompt for every surface (console chat and the host UI harness);
+// two different prompts used to drift apart.
+constexpr const char* kChatSystemPrompt =
+    "You are a concise assistant running offline on a Nintendo Switch.";
+
 // history: user/assistant turns, oldest first.
 // count_tokens: returns the token count of the fully formatted prompt for a
 //   candidate tail (including system block and template wrappers).
@@ -24,6 +29,12 @@ std::vector<ChatMessage> trim_chat_history(const std::vector<ChatMessage>& histo
     if (dropped) *dropped = false;
     std::vector<ChatMessage> tail;
     if (history.empty()) return tail;
+    if (budget <= 0) {
+        // No prompt can fit; the caller must report a context that is too small
+        // instead of sending a request that is guaranteed to fail.
+        if (dropped) *dropped = true;
+        return tail;
+    }
 
     auto fits = [&](const std::vector<ChatMessage>& candidate) { return count_tokens(candidate) <= budget; };
 

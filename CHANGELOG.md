@@ -4,6 +4,24 @@ All notable changes to TegraNova AI Studio. Format loosely follows Keep a Change
 semantic. Evidence levels are stated per entry because this project distinguishes compiled code
 from tested behaviour.
 
+## [Unreleased] — 2026-12-07
+
+### Fixed
+- **Evidence honesty**: TASK_LEDGER no longer claims LoRA, extension or video runtime code that
+  does not exist, and cites only files in the tree (`scripts/check_claims.py` enforces this).
+  GPU_OPERATOR_MATRIX downgrades every kernel without a committed test to `IMPLEMENTED`.
+  ROADMAP/PROJECT_STATE/README corrected (no background generation thread, no LoRA parser).
+- **Chat**: one shared system prompt for console and host UI; a context too small to fit the
+  request now shows a clear notice instead of sending an impossible request; trimming returns an
+  empty prompt for a non-positive budget.
+
+### Added
+- `tests/test_quant.cpp`: exhaustive fp16 round-trip (63,488 finite values), bf16 known values,
+  Q4_0/Q8_0 layout and fused-dot checks against an fp64 reference.
+
+### Removed
+- Empty `src/backends/deko3d/` and `src/backends/vulkan/` directories and stale `dist/pkg/`.
+
 ## [0.1.0] — 2026-12-07
 
 First CPU-first, offline-capable foundation. **Cross-compiled for Switch, never run on hardware;
@@ -39,7 +57,7 @@ host-tested on Windows x86-64.** No GPU, diffusion or video engine.
   GPU_OPERATOR_MATRIX, TASK_LEDGER, PROJECT_STATE, NEXT_ACTION, HANDOFF, TEST_REPORT, BENCHMARKS,
   SECURITY, THIRD_PARTY_NOTICES, CHANGELOG, upstream research, German install/troubleshooting/model
   guides.
-- **Tests**: 42 host tests / 391 checks covering JSON, SHA-256, fs, hub URL/parse/errors, chat
+- **Tests**: 48 host tests / 536 checks covering JSON, SHA-256, fs, quant kernels, hub URL/parse/errors, chat
   history trimming, download
   resume/hash/atomic/cancel, API routing/auth/shapes through the in-process handler **and a real
   socket**, UI state/input/settings.

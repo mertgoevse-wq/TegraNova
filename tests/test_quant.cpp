@@ -1,0 +1,119 @@
+// CPU quantisation kernels: numeric checks with independent references.
+//
+// These tests exist so the operator matrix can say HOST_VERIFIED only where a
+// committed test really validates the kernel.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#include "test_framework.hpp"
+#include "tn/quant.hpp"
+
+using namespace tn;
+
+namespace {
+
+struct Q4Block {
+    uint16_t d;
+    uint8_t qs[16];
+};
+struct Q8Block {
+    uint16_t d;
+    int8_t qs[32];
+};
+
+}  // namespace
+
+TEST_CASE(quant_fp16_all_finite_values_roundtrip_exactly) {
+    // Every fp16 value is exactly representable in fp32, so converting through
+    // float and back must reproduce the bit pattern for all non-NaN inputs.
+    int mismatches = 0;
+    int checked = 0;
+    for (uint32_t h = 0; h <= 0xFFFF; ++h) {
+        const uint16_t bits = static_cast<uint16_t>(h);
+        const uint16_t exp = static_cast<uint16_t>((bits >> 10) & 0x1F);
+        if (exp == 0x1F) continue;  // Inf/NaN handled below
+        const float f = fp16_to_fp32(bits);
+        const uint16_t back = fp32_to_fp16(f);
+        ++checked;
+        if (back != bits) ++mismatches;
+    }
+    CHECK_EQ(checked, 63488);
+    CHECK_EQ(mismatches, 0);
+    CHECK(std::isinf(fp16_to_fp32(0x7C00)) && fp16_to_fp32(0x7C00) > 0.0f);
+    CHECK(std::isinf(fp16_to_fp32(0xFC00)) && fp16_to_fp32(0xFC00) < 0.0f);
+    CHECK(std::isnan(fp16_to_fp32(0x7E00)));
+    CHECK_EQ(fp16_to_fp32(0x3C00), 1.0f);
+    CHECK_EQ(fp16_to_fp32(0x0001), 5.960464477539063e-08f);  // smallest subnormal
+}
+
+TEST_CASE(quant_bf16_known_values) {
+    CHECK_EQ(bf16_to_fp32(0x3F80), 1.0f);
+    CHECK_EQ(bf16_to_fp32(0xC000), -2.0f);
+    CHECK_EQ(bf16_to_fp32(0x0000), 0.0f);
+    CHECK_EQ(bf16_to_fp32(0x7F80), std::numeric_limits<float>::infinity());
+}
+
+TEST_CASE(quant_q4_0_dequant_matches_layout) {
+    // Two blocks with a known scale; low nibbles hold elements 0..15 and high
+    // nibbles 16..31, offset by -8 (ggml layout).
+    Q4Block blocks[2]{};
+    blocks[0].d = fp32_to_fp16(0.5f);
+    blocks[1].d = fp32_to_fp16(1.0f);
+    for (int j = 0; j < 16; ++j) {
+        blocks[0].qs[j] = static_cast<uint8_t>((j & 0x0F) | (((j + 1) & 0x0F) << 4));
+        blocks[1].qs[j] = static_cast<uint8_t>((15 - j) | ((15 - j) << 4));
+    }
+    std::vector<float> out(64);
+    quant::dequantize_row(gguf::TensorType::Q4_0, blocks, out.data(), out.size());
+    for (int j = 0; j < 16; ++j) {
+        CHECK_EQ(out[static_cast<size_t>(j)], 0.5f * static_cast<float>(j - 8));
+        // The high nibble wraps at 16 because a nibble cannot hold 16, so the
+        // value for j=15 is 0, not 16.
+        CHECK_EQ(out[static_cast<size_t>(j + 16)],
+                 0.5f * static_cast<float>(((j + 1) & 0x0F) - 8));
+        CHECK_EQ(out[static_cast<size_t>(32 + j)], 1.0f * static_cast<float>(15 - j - 8));
+        CHECK_EQ(out[static_cast<size_t>(48 + j)], 1.0f * static_cast<float>(15 - j - 8));
+    }
+}
+
+TEST_CASE(quant_q8_0_dequant_matches_values) {
+    Q8Block blocks[2]{};
+    blocks[0].d = fp32_to_fp16(0.25f);
+    blocks[1].d = fp32_to_fp16(2.0f);
+    for (int j = 0; j < 32; ++j) {
+        blocks[0].qs[j] = static_cast<int8_t>(j - 16);
+        blocks[1].qs[j] = static_cast<int8_t>(16 - j);
+    }
+    std::vector<float> out(64);
+    quant::dequantize_row(gguf::TensorType::Q8_0, blocks, out.data(), out.size());
+    for (int j = 0; j < 32; ++j) {
+        CHECK_EQ(out[static_cast<size_t>(j)], 0.25f * static_cast<float>(j - 16));
+        CHECK_EQ(out[static_cast<size_t>(32 + j)], 2.0f * static_cast<float>(16 - j));
+    }
+}
+
+TEST_CASE(quant_fused_dot_matches_dequantised_fp64_dot) {
+    Q4Block q4[1]{};
+    Q8Block q8[1]{};
+    q4[0].d = fp32_to_fp16(0.125f);
+    q8[0].d = fp32_to_fp16(0.5f);
+    for (int j = 0; j < 16; ++j) q4[0].qs[j] = static_cast<uint8_t>((j % 16) | (((15 - j) % 16) << 4));
+    for (int j = 0; j < 32; ++j) q8[0].qs[j] = static_cast<int8_t>((j * 7) % 61 - 30);
+
+    std::vector<float> x(32);
+    for (int i = 0; i < 32; ++i) x[static_cast<size_t>(i)] = std::sin(0.3f * static_cast<float>(i)) * 2.0f;
+
+    for (const auto type : {gguf::TensorType::Q4_0, gguf::TensorType::Q8_0}) {
+        const void* block = type == gguf::TensorType::Q4_0 ? static_cast<const void*>(q4)
+                                                           : static_cast<const void*>(q8);
+        std::vector<float> w(32);
+        quant::dequantize_row(type, block, w.data(), w.size());
+        double ref = 0.0;
+        for (int i = 0; i < 32; ++i) ref += static_cast<double>(w[static_cast<size_t>(i)]) * x[static_cast<size_t>(i)];
+        const float fused = quant::row_dot_scalar(type, block, x.data(), 32);
+        CHECK(std::fabs(static_cast<double>(fused) - ref) <= 1e-4 * (1.0 + std::fabs(ref)));
+    }
+}

@@ -13,7 +13,7 @@ executed on a Switch. No GPU benchmark number exists. Where a status says `NOT_I
 | Status | Meaning |
 |---|---|
 | `IMPLEMENTED` | Code exists and compiles into the backend; exercised on the host. |
-| `HOST_VERIFIED` | Implemented **and** numerically validated on the development host against an independent reference (a dedicated unit test, or the end-to-end llama.cpp parity run where no unit test exists yet). |
+| `HOST_VERIFIED` | Implemented **and** validated by a committed test in `tests/` or by the end-to-end llama.cpp parity run. Currently only the F16/BF16 conversions and Q4_0/Q8_0 dequantisation + dot meet this bar (`tests/test_quant.cpp`); everything else is `IMPLEMENTED` at most. |
 | `EXPERIMENTAL` | Code exists but is incomplete, unvalidated, or known to be numerically imprecise. Must not be advertised as working. |
 | `NOT_IMPLEMENTED` | No code. Planned or simply absent. |
 | `BLOCKED` | Blocked by an external constraint (missing driver, missing toolchain, platform restriction) that TegraNova cannot fix by writing code. |
@@ -22,6 +22,11 @@ executed on a Switch. No GPU benchmark number exists. Where a status says `NOT_I
 Evidence levels used across the project: `RESEARCHED` < `IMPLEMENTED` < `HOST_TESTED` <
 `CROSS_COMPILED` < `HARDWARE_TESTED` < `VERIFIED`. A status of `HOST_VERIFIED` above implies
 `HOST_TESTED`. Nothing in this file is above `HOST_TESTED`.
+
+**Read the "Numerical validation method" column as the method that would prove the row, not as
+proof that such a test exists.** Rows marked `IMPLEMENTED` are exercised indirectly by real model
+inference (coherent output, end-to-end token parity for Q8_0) but have no dedicated unit test yet.
+Only `tests/test_quant.cpp`, `tests/test_core.cpp` and the llama.cpp parity run are evidence today.
 
 ## Matrix
 
@@ -39,35 +44,35 @@ tests described in the verification protocol.
 
 | Operator | CPU backend | Vulkan/NVK | deko3d | Numerical validation method | Notes |
 |---|---|---|---|---|---|
-| Buffer copy / fill | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Byte-exact comparison of a canvas with a `memcpy`/`memset` reference over 1 B…16 MiB, sentinel patterns, unaligned offsets | CPU uses `std::memcpy`/`std::fill` in the forward pass and in the KV-cache append. GPU copy/fill is the first kernel any backend needs, and it is the cheapest way to validate queue submission, fence timing and buffer binding before touching numerics. |
-| Elementwise add (residual) | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | `y = a + b` compared with a double-precision loop; lengths 1…1 Mi, including non-multiple-of-4 tails | Used twice per layer (attention output and FFN output residuals). A GPU version must handle tails without reading past the buffer. |
-| Elementwise multiply (SwiGLU gate) | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | `silu(g) * u` vs. double reference; NaN/Inf propagation checks | Fused in CPU code as `ff_[i] = silu(gate_[i]) * up_[i]`. |
-| Dequantise F32 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Identity copy vs. `memcpy`, size sweep | Trivial; exists as the reference path for quantised types. |
-| Dequantise F16 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | All 65 536 half values converted and compared with an integer table reference (subnormals, ±Inf, NaN, ±0) | CPU `fp16_to_fp32` is bit-exact and handles subnormals. Cortex-A57 has **conversion only** (ARMv8-A), no FP16 arithmetic. |
-| Dequantise BF16 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Bit-shift reference on all 65 536 values | |
-| Dequantise Q4_0 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Block-wise dot vs. `dequantise→fp64 dot`; nibble half-ordering asserted explicitly (elements 0–15 low nibbles, 16–31 high) | Layout bug found and fixed during development; the half-ordering is now a unit test. |
-| Dequantise Q4_1 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same as Q4_0 plus the `m` (minimum) term check | |
-| Dequantise Q5_0 / Q5_1 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same, plus high-bit extraction from `qh` bit *j* and bit *j+16* | Real-model validation: SmolLM2-135M Q4_K_M uses Q5_0 for 166 tensors and generated coherent text after the fix. |
-| Dequantise Q8_0 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Fused dot vs. fp64 dequantise-then-dot; **plus** an end-to-end parity test: identical greedy tokens to llama.cpp on SmolLM2-135M-Instruct-Q8_0 | The strongest evidence in the tree today. Token IDs for the probe prompt are also identical to `llama-tokenize`. |
+| Buffer copy / fill | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Byte-exact comparison of a canvas with a `memcpy`/`memset` reference over 1 B…16 MiB, sentinel patterns, unaligned offsets | CPU uses `std::memcpy`/`std::fill` in the forward pass and in the KV-cache append. GPU copy/fill is the first kernel any backend needs, and it is the cheapest way to validate queue submission, fence timing and buffer binding before touching numerics. |
+| Elementwise add (residual) | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | `y = a + b` compared with a double-precision loop; lengths 1…1 Mi, including non-multiple-of-4 tails | Used twice per layer (attention output and FFN output residuals). A GPU version must handle tails without reading past the buffer. |
+| Elementwise multiply (SwiGLU gate) | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | `silu(g) * u` vs. double reference; NaN/Inf propagation checks | Fused in CPU code as `ff_[i] = silu(gate_[i]) * up_[i]`. |
+| Dequantise F32 | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Identity copy vs. `memcpy`, size sweep | Trivial; exists as the reference path for quantised types. |
+| Dequantise F16 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Exhaustive: all 63 488 non-NaN half values convert to fp32 and back to the identical bit pattern; Inf/NaN/subnormal/±0 spot checks (`test_quant.cpp`) | CPU conversion is exact by construction; Cortex-A57 has **conversion only** (ARMv8-A), no FP16 arithmetic. |
+| Dequantise BF16 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Known-value checks (1.0, -2.0, 0.0, +Inf) in `test_quant.cpp`; the implementation is a bit shift, so the domain is covered by construction | |
+| Dequantise Q4_0 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Two synthetic blocks with known scales: every element checked against the ggml nibble order (0–15 low, 16–31 high, -8 offset) and fused dot vs. fp64 (`test_quant.cpp`) | Layout bug found and fixed during development; the half-ordering is now a unit test. |
+| Dequantise Q4_1 | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same as Q4_0 plus the `m` (minimum) term check | |
+| Dequantise Q5_0 / Q5_1 | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same, plus high-bit extraction from `qh` bit *j* and bit *j+16* | Real-model validation: SmolLM2-135M Q4_K_M uses Q5_0 for 166 tensors and generated coherent text after the fix. |
+| Dequantise Q8_0 | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Synthetic-block dequant and fused-dot checks vs. fp64 (`test_quant.cpp`), **plus** end-to-end parity: identical greedy tokens to llama.cpp on SmolLM2-135M-Instruct-Q8_0 | Token IDs for the probe prompt are also identical to `llama-tokenize`. |
 | Dequantise Q4_K | `IMPLEMENTED` (host-tested), parity pending | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Fused dot vs. fp64 dequantise-then-dot on synthetic blocks; real model generates coherent text | Exact token-level parity against llama.cpp on the *same* Q4_K_M file has not been run yet; until it is, this row is not `HOST_VERIFIED`. |
 | Dequantise Q6_K | `IMPLEMENTED` (host-tested), parity pending | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same as Q4_K | Used by SmolLM2 Q4_K_M for `ffn_down`. |
 | Dequantise Q2_K / Q3_K / Q5_K / Q8_K | `UNSUPPORTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | — | Rejected at load with a clear message; re-quantise to Q8_0/Q4_K_M/Q6_K. |
 | Dequantise IQ* (i-quants) | `UNSUPPORTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | — | Grid/lookup-table codecs are a large, separate porting effort; not attempted. |
-| Matvec (GEMV, batch 1) | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Every row vs. fp64 reference dot; shape sweep 32…49 152 outputs; determinism across thread counts | The dominant cost of generation. CPU fuses dequant with the dot so each weight byte is streamed once. Multi-threaded by contiguous row ranges; output is bit-identical for 1, 2, 4, 12 threads on the host. |
+| Matvec (GEMV, batch 1) | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Every row vs. fp64 reference dot; shape sweep 32…49 152 outputs; determinism across thread counts | The dominant cost of generation. CPU fuses dequant with the dot so each weight byte is streamed once. Multi-threaded by contiguous row ranges; output is bit-identical for 1, 2, 4, 12 threads on the host. |
 | Matmul (GEMM, batch > 1) | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Would be validated as `k` rank-1 updates against the GEMV result | Prefill currently runs token-by-token GEMV, so prefill throughput ≈ generation throughput. A batched GEMM is the single biggest CPU optimisation left. |
-| RMSNorm | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | vs. fp64 reference including epsilon and weight multiply; all-equal, all-zero, huge-value inputs | `LayerNorm` (mean-subtracted) is **not** implemented; Gemma-style variants are therefore out of scope. |
+| RMSNorm | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | vs. fp64 reference including epsilon and weight multiply; all-equal, all-zero, huge-value inputs | `LayerNorm` (mean-subtracted) is **not** implemented; Gemma-style variants are therefore out of scope. |
 | LayerNorm | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | — | Required by none of the supported architectures today. |
-| Softmax (in place, streaming) | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Sum-to-1 within 1e-6, monotonicity, large-magnitude stability (max-subtraction) | Reused for attention and sampling. |
-| SiLU | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | vs. `x/(1+exp(-x))` in double over −40…40 | |
+| Softmax (in place, streaming) | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Sum-to-1 within 1e-6, monotonicity, large-magnitude stability (max-subtraction) | Reused for attention and sampling. |
+| SiLU | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | vs. `x/(1+exp(-x))` in double over −40…40 | |
 | GELU | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | — | Not needed by llama/Qwen families; required for Gemma/Phi. |
-| RoPE (standard) | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Rotation orthogonality, position-0 identity, parity with llama.cpp output tokens | Implemented with a precomputed inverse-frequency table. |
+| RoPE (standard) | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Rotation orthogonality, position-0 identity, parity with llama.cpp output tokens | Implemented with a precomputed inverse-frequency table. |
 | RoPE (llama3 frequency correction) | `IMPLEMENTED` (host-tested), parity pending | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same method, plus a metadata-driven test with `rope.scaling.type=llama3` | Needed for Llama-3.2-1B. |
 | RoPE (yarn/other) | `UNSUPPORTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | — | Loader warns and falls back to unscaled frequencies rather than silently producing wrong output. |
-| Embedding lookup | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Row dequantise vs. fp64, first/last row, out-of-range rejection | Quantised embeddings are dequantised per row. |
-| Attention, decode (1 token, KV cache) | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | vs. fp64 reference over 1…2 048 cached positions including GQA head mapping | fp32 KV cache, layout `[layer][position][kv_head][head_dim]`. |
+| Embedding lookup | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Row dequantise vs. fp64, first/last row, out-of-range rejection | Quantised embeddings are dequantised per row. |
+| Attention, decode (1 token, KV cache) | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | vs. fp64 reference over 1…2 048 cached positions including GQA head mapping | fp32 KV cache, layout `[layer][position][kv_head][head_dim]`. |
 | Attention, prefill (many tokens) | `IMPLEMENTED` (token-serial) | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Same reference, applied per token | No causal-masked batched kernel yet; correctness is fine, prefill speed is not. |
-| KV-cache append | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Byte-exact vs. reference layout; wrap/overflow rejected | |
-| Sampling: greedy / argmax | `HOST_VERIFIED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Tie-breaking, repeat-penalty interaction, parity with llama.cpp at `temperature=0` | Token-identical to llama-server for the probe prompt. |
+| KV-cache append | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Byte-exact vs. reference layout; wrap/overflow rejected | |
+| Sampling: greedy / argmax | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Tie-breaking, repeat-penalty interaction, parity with llama.cpp at `temperature=0` | Token-identical to llama-server for the probe prompt. |
 | Sampling: top-k / top-p / min-p / temperature | `IMPLEMENTED` (statistical tests) | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Fixed-seed distribution checks, determinism per seed, probability-mass bounds | Distribution tests are statistical, so this row is `IMPLEMENTED`, not `HOST_VERIFIED`. |
 | Repetition penalty | `IMPLEMENTED` | `NOT_IMPLEMENTED` | `NOT_IMPLEMENTED` | Direction semantics (divide positives, multiply negatives) | |
 

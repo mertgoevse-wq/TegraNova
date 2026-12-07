@@ -85,7 +85,7 @@ Both NROs must build with **zero errors** before you claim a milestone.
 
 - Add a test for every non-trivial parser, protocol or state machine you touch. Keep tests
   deterministic: no network, no wall-clock dependence, temp dirs cleaned up.
-- The suite currently has 42 tests / 391 checks. A change that reduces coverage needs a reason in
+- The suite currently has 48 tests / 536 checks. A change that reduces coverage needs a reason in
   the commit message.
 - Manual receipts (host inference, UI screenshots, packaging) belong in TEST_REPORT.md, not in
   chat only.

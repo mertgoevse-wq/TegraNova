@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "tn/backend.hpp"
+#include "tn/chat_history.hpp"
 #include "tn/compat.hpp"
 #include "tn/diag.hpp"
 #include "tn/download.hpp"
@@ -358,7 +359,7 @@ UiState build_ui_state(const UiStateInput& in) {
         params.temperature = 0.7f;
         params.top_p = 0.95f;
         std::vector<ChatMessage> messages;
-        messages.push_back({"system", "You are a concise assistant."});
+        messages.push_back({"system", kChatSystemPrompt});
         messages.push_back({"user", in.chat_prompt});
         const std::string prompt = in.engine->chat_template().format(messages);
         std::string reply;

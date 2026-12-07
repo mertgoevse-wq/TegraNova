@@ -240,7 +240,13 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     // this a long conversation eventually fails forever and the broken state is
     // even persisted to session.json.
     std::vector<ChatMessage> messages;
-    messages.push_back({"system", "You are a concise assistant running offline on a Nintendo Switch."});
+    messages.push_back({"system", kChatSystemPrompt});
+    // A tiny context must not produce a request that cannot fit: shrink the
+    // generation reserve first, then refuse with a clear message.
+    if (params.max_tokens > static_cast<int32_t>(g_engine->n_ctx()) / 3) {
+        params.max_tokens = static_cast<int32_t>(g_engine->n_ctx()) / 3;
+    }
+    int budget = static_cast<int>(g_engine->n_ctx()) - params.max_tokens - 4;
     std::vector<ChatMessage> history;
     for (const auto& m : g_chat)
         if (m.role == "user" || m.role == "assistant") history.push_back(ChatMessage{m.role, m.text});
@@ -256,8 +262,14 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
                                     .size());
     };
     bool dropped = false;
-    const int budget = static_cast<int>(g_engine->n_ctx()) - params.max_tokens - 4;
     const std::vector<ChatMessage> tail = trim_chat_history(history, count_tokens, budget, &dropped);
+    if (tail.empty()) {
+        g_state.notice = "Context window too small for this conversation - increase it in Settings";
+        g_state.notice_tone = "danger";
+        refresh_state(*g_hw, *g_paths, *g_settings);
+        draw_frame(canvas);
+        return;
+    }
     messages.insert(messages.end(), tail.begin(), tail.end());
     const std::string prompt = g_engine->chat_template().format(messages);
     g_chat.push_back(UiChatMessage{"assistant", "", ""});

@@ -1,0 +1,33 @@
+"""Verify that every repository path cited in TASK_LEDGER.json exists.
+
+Run from the repository root: py -3 scripts/check_claims.py
+Exits non-zero when the ledger points at a file that is not in the tree, which is
+how fabricated evidence entries were caught before.
+"""
+import json
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(".")
+ledger = json.loads((root / "TASK_LEDGER.json").read_text(encoding="utf-8"))
+missing = []
+for task in ledger["tasks"]:
+    for evidence in task.get("evidence", []):
+        for token in re.findall(r"[A-Za-z0-9_./*\-]+", evidence):
+            if "/" not in token:
+                continue
+            if "*" in token:
+                if not list(root.glob(token)):
+                    missing.append((task["id"], evidence, token))
+                continue
+            if "." not in token.split("/")[-1]:
+                continue  # prose such as run/chat, not a path
+            if not (root / token).exists():
+                missing.append((task["id"], evidence, token))
+
+if missing:
+    for task_id, evidence, path in missing:
+        print(f"MISSING {task_id}: {path} (cited as {evidence})")
+    sys.exit(1)
+print(f"ledger evidence paths OK ({len(ledger['tasks'])} tasks)")

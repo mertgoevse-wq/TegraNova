@@ -57,6 +57,18 @@ TEST_CASE(chat_trim_truncates_an_oversized_newest_message) {
     CHECK(dropped);
 }
 
+TEST_CASE(chat_trim_nonpositive_budget_refuses) {
+    const std::vector<ChatMessage> history = {msg("user", "hello")};
+    bool dropped = false;
+    const auto tail = trim_chat_history(history, pseudo_tokens, 0, &dropped);
+    CHECK(tail.empty());
+    CHECK(dropped);
+    bool dropped_negative = false;
+    const auto negative = trim_chat_history(history, pseudo_tokens, -5, &dropped_negative);
+    CHECK(negative.empty());
+    CHECK(dropped_negative);
+}
+
 TEST_CASE(chat_trim_empty_history_is_empty) {
     bool dropped = true;
     const auto tail = trim_chat_history(std::vector<ChatMessage>{}, pseudo_tokens, 100, &dropped);

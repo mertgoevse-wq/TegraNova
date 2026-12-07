@@ -30,8 +30,9 @@ microbenchmark code above (each must then be validated on hardware).
 
 - libnx lifecycle, NRO packaging with icon (256×256 JPG) and NACP (title/author/version).
 - Native graphical shell on the libnx framebuffer, pad + touch + swkbd, 15 screens.
-- SD storage management, atomic settings/log/chat persistence, background generation thread,
-  cancellation, graceful exit on +.
+- SD storage management, atomic settings/log/chat persistence, generation on the main thread
+  with token-callback redraws (no background thread yet), cancellation during prefill and
+  generation, graceful exit on +.
 - Host harness (`tegranova ui`) renders the identical widget tree to PNG.
 - nxlink deployment documented; boot config untouched.
 
@@ -42,7 +43,8 @@ microbenchmark code above (each must then be validated on hardware).
 - Real parity check against llama.cpp: greedy `The capital of France is Paris.` (14 prompt
   tokens, 7 generated, EOS), identical in both engines.
 - Measured host throughput in BENCHMARKS.md.
-- LoRA: manifest + compatibility checks only; tensor application is **not implemented**.
+- LoRA: **no runtime code exists** (no lora.hpp, no adapter parser); the UI reports it as not
+  implemented. Nothing about LoRA is host-tested.
 
 Acceptance still open: a token generated on physical Switch hardware. Procedure in HANDOFF.md.
 
@@ -85,17 +87,29 @@ No diffusion engine. The Image Studio screen shows the planned pipeline and disa
 (smallest SD1.x or Tiny SD), quantised weights, sequential component loading, VAE tiling,
 attention slicing, 128×128 first. Any claim before a real image exists is forbidden.
 
-## M8 — LoRA and extensions — **PARTIAL**
+## M8 — LoRA and extensions — **RESEARCH / UI SHELL**
 
-- Manifest format, family matching, memory checks, safe-format policy (safetensors/GGUF only,
-  no pickle), classification of extension compatibility.
-- LoRA runtime application, ControlNet, textual inversion: **not implemented**.
-- Declarative workflow format: specified, no executor.
+- Only the Extensions/LoRA **screens** exist; they state that nothing is executable yet.
+- No manifest parser, no adapter loader, no tensor application, no ControlNet, no textual
+  inversion, no workflow format and no executor. Earlier documents that listed these as
+  implemented were wrong and are corrected here and in TASK_LEDGER.json.
+- Safety policy for the future: safetensors/GGUF data only, no pickle, no downloaded scripts.
 
 ## M9 — Video — **RESEARCH**
 
 - UI shell and SD frame layout (`outputs/frames/`). Stage A procedural frame writing is planned;
   no temporal diffusion, no AnimateDiff, no encoder. Do not call transitions "AI video".
+
+## M11 — Hybrid runtime, authenticated API, release verification — **PARTIAL**
+
+- CPU-only memory planning and profiles exist (`src/memory/memory.cpp`): weights + KV + scratch
+  + UI budget, hard refusal, Battery saver/Balanced/Performance/Custom.
+- **No hybrid CPU/GPU scheduling exists** because there is no GPU backend to schedule on. The
+  backend registry returns CPU only; call this CPU-only, not hybrid.
+- The authenticated API is the host `serve` path (loopback unauthenticated, LAN token forced).
+  The NRO does not start it; no background execution on Horizon.
+- Release verification: ZIP, `dist/SHA256SUMS`, German guides and reproducible-content check; NRO
+  hashes are not bit-identical across build directories (debug paths).
 
 ## M10 — Local API — **DONE on host / implemented in shared code**
 

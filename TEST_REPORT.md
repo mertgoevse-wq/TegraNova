@@ -16,13 +16,14 @@ Nothing was executed on Nintendo Switch hardware.
 ## 2. Automated host tests
 
 Command: `./build/host/Release/tn_tests.exe`
-Result: **42 tests, 391 checks, 0 failures** (run twice, deterministic).
+Result: **48 tests, 536 checks, 0 failures** (run twice, deterministic).
 
 | Suite | Tests | What is covered |
 |---|---|---|
 | `test_core.cpp` | 9 | JSON parse/serialize/unicode/depth-limit rejection, SHA-256 known vectors + streaming, fs atomic write/space/path join/list sorted |
 | `test_api_socket.cpp` | 2 | Real listener on an ephemeral port: HTTP 200 for `/api/version` and `/api/tags`, 404 for an unknown route, 401 without a token and 200 with it; server stops cleanly |
-| `test_chat_history.cpp` | 5 | Context-window trimming: keeps everything when it fits, drops oldest first, truncates an oversized newest message instead of erasing it, empty history, chronological order |
+| `test_quant.cpp` | 5 | Exhaustive fp16 round-trip (63,488 non-NaN values), bf16 known values, Q4_0/Q8_0 dequant layouts, fused dot vs fp64 reference |
+| `test_chat_history.cpp` | 6 | Context-window trimming: keeps everything when it fits, drops oldest first, truncates an oversized newest message instead of erasing it, empty history, chronological order, refuses a non-positive budget |
 | `test_api.cpp` | 8 | `/api/version`, `/api/tags`, `/v1/models` shape, 404/wrong method, honest 503/501, 400 on bad JSON, bearer auth accept/reject, LAN opt-in forces auth, loopback detection, token uniqueness, param parsing, single-key `/api/pull` body |
 | `test_download.cpp` | 8 | Free-space preflight, enqueue refusal when disk too small (no HTTP), resume with `Range: bytes=9-` + atomic finish, SHA-256 mismatch removes `.part`, size mismatch keeps `.part`, cancel removes `.part`, already-complete detection, queue roundtrip + malformed task rejection |
 | `test_hub.cpp` | 5 | HF search URL + query encoding + auth header, list parsing with `Link` cursor, malformed JSON and 401/403/500/transport errors, model info siblings/LFS/gating, percent-encoded resolve paths, Civitai search/NSFW filter/versions/files/images |
@@ -37,7 +38,7 @@ on-device behaviour (blocked).
 
 | Target | Command | Result |
 |---|---|---|
-| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 942,113 bytes → sha256 `2fce267e…71aba`, zero warnings |
+| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 942,113 bytes → sha256 `6860760c…a9046`, zero warnings |
 | `TegraNovaDiag.nro` | `make clean && make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `c1cf3340…f8acc9`, zero warnings |
 
 Warnings on AArch64: GCC `-Wdangling-pointer`/`-Wmaybe-uninitialized` notes from `Json` copies.
