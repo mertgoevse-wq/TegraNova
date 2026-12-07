@@ -135,6 +135,7 @@ TEST_CASE(ui_build_state_from_synthetic_horizon_profile) {
     UiStateInput in;
     in.hw = &hw;
     in.settings = &settings;
+    in.api_running = true;  // the live server, not the saved flag
     in.screen = Screen::Hardware;
     in.lang = Lang::En;  // settings language wins
     const UiState state = build_ui_state(in);
@@ -164,6 +165,24 @@ TEST_CASE(ui_build_state_from_synthetic_horizon_profile) {
     CHECK(fallback.device_name.find("Switch") != std::string::npos);
     CHECK_EQ(fallback.backend_name, std::string("CPU"));
     CHECK_EQ(fallback.composer, std::string("Load a model to start"));
+}
+
+TEST_CASE(ui_api_status_comes_from_running_server) {
+    // A saved api_enabled flag must not claim a server that is not listening.
+    Settings settings;
+    settings.api_enabled = true;
+    settings.api_port = 8080;
+    settings.api_lan = true;
+    UiStateInput in;
+    in.settings = &settings;
+    in.api_running = false;
+    const UiState off = build_ui_state(in);
+    CHECK(!off.api_running);
+    CHECK_EQ(off.api_port, 8080);
+    CHECK(off.api_lan);
+    CHECK(off.api_token_required);
+    in.api_running = true;
+    CHECK(build_ui_state(in).api_running);
 }
 
 TEST_CASE(ui_settings_language_and_theme_roundtrip) {

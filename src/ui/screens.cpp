@@ -690,9 +690,9 @@ void UiRenderer::draw_settings(Canvas& c) {
     const Rect net{area.x + col_w + gap, area.y, col_w, S(214.0f)};
     panel(net, T("LOCAL API", "LOKALE API"));
     row(net, 0, T("Server", "Server"), state_.api_running ? "on" : "off", 1);
-    row(net, 1, "Port", "11434", 2);
-    row(net, 2, T("LAN access", "LAN-Zugriff"), "off", 1);
-    row(net, 3, T("Bearer token", "Bearer-Token"), "required", 0);
+    row(net, 1, "Port", std::to_string(state_.api_port), 2);
+    row(net, 2, T("LAN access", "LAN-Zugriff"), state_.api_lan ? "on" : "off", 1);
+    row(net, 3, T("Bearer token", "Bearer-Token"), state_.api_token_required ? "required" : "off", 0);
 
     const Rect data{area.x + col_w + gap, net.bottom() + gap, col_w, S(214.0f)};
     panel(data, T("STORAGE", "SPEICHER"));
@@ -709,8 +709,8 @@ void UiRenderer::draw_settings(Canvas& c) {
         c.text(font_, T("Settings are written atomically to config/settings.json. API tokens are stored in config/credentials.json.",
                         "Einstellungen werden atomar in config/settings.json gespeichert. API-Tokens liegen in config/credentials.json."),
                footer.x + S(16.0f), footer.y + S(12.0f), S(10.0f), theme_.muted);
-        c.text(font_, T("SD cards are removable: credentials are obfuscated, not encrypted at rest.",
-                        "SD-Karten sind entfernbar: Zugangsdaten sind obfuskiert, nicht verschlüsselt."),
+        c.text(font_, T("SD cards are removable: credentials are stored in plain text in credentials.json.",
+                        "SD-Karten sind entfernbar: Zugangsdaten liegen im Klartext in credentials.json."),
                footer.x + S(16.0f), footer.y + S(28.0f), S(9.5f), theme_.faint);
     }
 }

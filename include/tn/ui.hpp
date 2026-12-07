@@ -167,7 +167,10 @@ struct UiState {
 
     // Capability flags (honest: only ever true when implemented and tested)
     bool online = false;
-    bool api_running = false;
+    bool api_running = false;      // the server is listening right now
+    int api_port = 11434;
+    bool api_lan = false;
+    bool api_token_required = true;
     bool image_engine = false;
     bool video_engine = false;
     bool hub_configured = false;
@@ -261,6 +264,7 @@ struct UiStateInput {
     const Settings* settings = nullptr;
     const std::vector<UiModelRow>* installed_models = nullptr;
     Engine* engine = nullptr;
+    bool api_running = false;  // from the live ApiServer, not from settings
     Screen screen = Screen::Dashboard;
     Lang lang = Lang::En;
     bool docked = false;

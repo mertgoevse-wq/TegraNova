@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "tn/api.hpp"
 #include "tn/benchmark.hpp"
 #include "tn/chat.hpp"
 #include "tn/chat_history.hpp"
@@ -65,6 +66,8 @@ std::vector<UiHubRow> g_hf_rows;
 std::vector<UiHubRow> g_civitai_rows;
 std::string g_hub_query;
 bool g_hub_online = false;
+// Local API. Poll-driven: it is served from the UI loop, so the console spawns no thread.
+std::unique_ptr<ApiServer> g_api;
 
 void blit(Canvas& canvas, u32 stride) {
     auto* dst = static_cast<uint8_t*>(framebufferBegin(&g_fb, &stride));
@@ -125,6 +128,7 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     in.paths = &paths;
     in.settings = &settings;
     in.engine = g_engine.get();
+    in.api_running = g_api != nullptr;
     if (g_models_scanned) in.installed_models = &g_state.models;
     in.screen = g_screen;
     in.lang = settings.language == "de" ? Lang::De : Lang::En;
@@ -170,6 +174,79 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
         g_state.notice = "generating... B cancels";
         g_state.notice_tone = "info";
     }
+}
+
+// The token is written before the listener opens, so a client never holds a token
+// that the next start would replace. A corrupt credentials.json is an error: treating
+// it as empty would overwrite the Hub tokens on save.
+Status api_start(const Paths& paths, const Settings& settings) {
+    const std::string path = fs::join(paths.config, "credentials.json");
+    Credentials creds;
+    const Status loaded = creds.load(path);
+    if (!loaded.ok()) return loaded;
+    if (creds.api_token.empty()) {
+        creds.api_token = ApiServer::generate_token();
+        fs::ensure_dirs(paths.config);
+        const Status saved = creds.save(path);
+        if (!saved.ok()) return saved;
+    }
+    ApiConfig config;
+    config.port = settings.api_port;
+    config.lan = settings.api_lan;
+    config.require_token = settings.api_token_required;
+    config.token = creds.api_token;
+    config.data_root = paths.models;
+    config.poll_driven = true;
+    ApiDependencies deps;
+    deps.engine = g_engine.get();
+    auto server = std::make_unique<ApiServer>(config, deps);
+    const Status started = server->start();
+    if (!started.ok()) return started;
+    g_api = std::move(server);
+    return Status::success();
+}
+
+void api_stop() {
+    if (g_api) g_api->stop();
+    g_api.reset();
+}
+
+void api_toggle(const Paths& paths, Settings& settings) {
+    if (g_api) {
+        api_stop();
+        settings.api_enabled = false;
+        g_state.notice = "API server stopped.";
+        g_state.notice_tone = "info";
+    } else {
+        const Status started = api_start(paths, settings);
+        settings.api_enabled = started.ok();
+        g_state.notice = started.ok() ? "API on port " + std::to_string(settings.api_port) +
+                                            ". Token: credentials.json."
+                                      : "API not started: " + started.message;
+        g_state.notice_tone = started.ok() ? "success" : "danger";
+    }
+    save_settings(settings, paths);
+}
+
+void api_toggle_lan(const Paths& paths, Settings& settings) {
+    if (g_api) {
+        g_state.notice = "Stop the API before changing LAN access.";
+        g_state.notice_tone = "warn";
+        return;
+    }
+    settings.api_lan = !settings.api_lan;
+    if (settings.api_lan) settings.api_token_required = true;
+    save_settings(settings, paths);
+    g_state.notice = settings.api_lan ? "LAN access on: all interfaces, token required." : "LAN access off: loopback only.";
+    g_state.notice_tone = settings.api_lan ? "warn" : "info";
+}
+
+// Called every frame. The engine pointer is passed on each call because load and
+// unload paths replace g_engine in several places.
+void api_service() {
+    if (!g_api) return;
+    g_api->set_engine(g_engine.get());
+    g_api->poll(0);
 }
 
 void scan_models(const Paths& paths) {
@@ -568,16 +645,27 @@ int main(int argc, char** argv) {
 
     if (!init_framebuffer()) return console_ui(hw);
 
+    std::string api_boot_error;
+    if (settings.api_enabled) {
+        const Status started = api_start(paths, settings);
+        if (!started.ok()) api_boot_error = started.message;
+    }
+
     Canvas canvas(kWidth, kHeight);
     refresh_state(hw, paths, settings);
     g_state.notice = "A: select/load  B: back  X: keyboard  Y: benchmark  -: simple mode";
     g_state.notice_tone = "info";
+    if (!api_boot_error.empty()) {
+        g_state.notice = "API not started: " + api_boot_error;
+        g_state.notice_tone = "warn";
+    }
     draw_frame(canvas);
 
     bool running = true;
     bool dirty = false;
     while (running && appletMainLoop()) {
         padUpdate(&g_pad);
+        api_service();
         if (tick_notice(g_state, Clock::monotonic_ns())) draw_frame(canvas);
         const u64 down = padGetButtonsDown(&g_pad);
         if (down & HidNpadButton_Plus) running = false;
@@ -637,6 +725,15 @@ int main(int argc, char** argv) {
                     dirty = true;
                 }
             }
+        }
+
+        if (g_screen == Screen::Settings && (down & HidNpadButton_X)) {
+            api_toggle(paths, settings);
+            dirty = true;
+        }
+        if (g_screen == Screen::Settings && (down & HidNpadButton_L)) {
+            api_toggle_lan(paths, settings);
+            dirty = true;
         }
 
         if ((g_screen == Screen::HuggingFace || g_screen == Screen::Civitai) && (down & HidNpadButton_X)) {
@@ -795,6 +892,7 @@ int main(int argc, char** argv) {
         svcSleepThread(16666667ull);  // ~60 Hz input polling
     }
 
+    api_stop();
     if (g_engine) {
         TN_INFO("app", "unloading model");
         g_engine.reset();

@@ -186,8 +186,11 @@ UiState build_ui_state(const UiStateInput& in) {
         s.lang = in.settings->language == "de" ? Lang::De : Lang::En;
         s.context = static_cast<int>(in.settings->context);
         s.threads = static_cast<int>(in.settings->threads);
-        s.api_running = in.settings->api_enabled;
+        s.api_port = in.settings->api_port;
+        s.api_lan = in.settings->api_lan;
+        s.api_token_required = in.settings->api_token_required || in.settings->api_lan;
     }
+    s.api_running = in.api_running;
     if (in.hw) {
         const HardwareProfile& hw = *in.hw;
         TN_INFO("platform", "detected %s (%s), %u/%u cores usable, %.0f MiB available", hw.platform_name.c_str(),

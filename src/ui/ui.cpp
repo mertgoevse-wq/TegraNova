@@ -232,7 +232,8 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
     if (state_.api_running) {
         canvas.fill_round_rect(Rect{footer.x + S(20.0f), footer.y + S(45.0f), w - S(40.0f), S(18.0f)}, S(5.0f),
                                theme_.warn.with_alpha(28));
-        canvas.text(font_, "API :11434", footer.x + S(30.0f), footer.y + S(48.0f), S(10.0f), theme_.warn);
+        const std::string api_label = std::string(state_.api_lan ? "API LAN :" : "API :") + std::to_string(state_.api_port);
+        canvas.text(font_, api_label, footer.x + S(30.0f), footer.y + S(48.0f), S(10.0f), theme_.warn);
     }
 }
 

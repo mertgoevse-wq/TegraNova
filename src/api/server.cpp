@@ -6,7 +6,10 @@
 #include <random>
 
 #ifdef TEGRANOVA_SWITCH
+// libnx headers carry no extern "C" guard; without it randomGet links as a C++ symbol.
+extern "C" {
 #include <switch/kernel/random.h>
+}
 #endif
 
 #include "tn/chat.hpp"
