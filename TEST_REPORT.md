@@ -1,0 +1,79 @@
+# TEST_REPORT.md — 2026-12-07, v0.1.0
+
+Everything below was actually executed on the development machine unless marked otherwise.
+Nothing was executed on Nintendo Switch hardware.
+
+## 1. Environment
+
+| Item | Value |
+|---|---|
+| Host | Dell Latitude 5530, Intel Core i5-1245U (2P+8E), 16 GB RAM, Windows 11 Pro |
+| Host compiler | MSVC 2022 (19.4x), CMake 4.x, Visual Studio 17 2022 generator, x64 |
+| Cross toolchain | devkitA64 GCC 16.1.0, binutils, switch-tools, libnx (switch-dev), WSL2 Ubuntu |
+| devkitPro path | `/opt/devkitpro`; build tree `/root/tnbuild` (space-free copy) |
+| Test model | SmolLM2-135M-Instruct Q8_0 and Q4_K_M GGUF (HuggingFaceTB) |
+
+## 2. Automated host tests
+
+Command: `./build/host/Release/tn_tests.exe`
+Result: **35 tests, 360 checks, 0 failures** (run twice, deterministic).
+
+| Suite | Tests | What is covered |
+|---|---|---|
+| `test_core.cpp` | 9 | JSON parse/serialize/unicode/depth-limit rejection, SHA-256 known vectors + streaming, fs atomic write/space/path join/list sorted |
+| `test_api.cpp` | 8 | `/api/version`, `/api/tags`, `/v1/models` shape, 404/wrong method, honest 503/501, 400 on bad JSON, bearer auth accept/reject, LAN opt-in forces auth, loopback detection, token uniqueness, param parsing, single-key `/api/pull` body |
+| `test_download.cpp` | 8 | Free-space preflight, enqueue refusal when disk too small (no HTTP), resume with `Range: bytes=9-` + atomic finish, SHA-256 mismatch removes `.part`, size mismatch keeps `.part`, cancel removes `.part`, already-complete detection, queue roundtrip + malformed task rejection |
+| `test_hub.cpp` | 5 | HF search URL + query encoding + auth header, list parsing with `Link` cursor, malformed JSON and 401/403/500/transport errors, model info siblings/LFS/gating, percent-encoded resolve paths, Civitai search/NSFW filter/versions/files/images |
+| `test_ui.cpp` | 5 | 15-screen table with unique slugs, EN/DE titles, simple (5) vs expert (14) sidebar, `handle_input` navigation/wrap/modes, `build_ui_state` from a synthetic Horizon profile, settings roundtrip |
+| Inline in `test_core.cpp` | — | `json_*`, `sha256_*`, `fs_*` groups counted above |
+
+Not covered (honest gaps): live network (tests use `MockTransport`), real GGUF inference in the
+suite (done manually, §4), SSE streaming through a real socket, UI pixels (manual review),
+on-device behaviour (blocked).
+
+## 3. Cross-compilation
+
+| Target | Command | Result |
+|---|---|---|
+| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 917,537 bytes → sha256 `876163c6…711a7f` |
+| `TegraNovaDiag.nro` | `make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `df9413aa…34a7d9a` |
+
+Warnings on AArch64: GCC `-Wdangling-pointer`/`-Wmaybe-uninitialized` notes from `Json` copies.
+Reviewed; the real cases (iterating `to_json().members()` in `server.cpp`) were fixed. No errors.
+
+NROs are not a runtime test. They prove the code compiles and links against libnx; they do not
+prove the app boots, renders, allocates or infers on a console.
+
+## 4. Manual verification performed
+
+| Check | Method | Outcome |
+|---|---|---|
+| Real CPU inference | `tegranova run -m …Q8_0.gguf --prompt "The capital of France is" -n 16 --temp 0` | `" Paris. Paris is the largest city in France and"`; matches llama.cpp greedy output for the same model |
+| Tokenizer parity | `tegranova tokenize` vs `llama-tokenize` on the same GGUF | identical IDs for tested prompts |
+| Streaming chat | `tegranova chat` and `--screen chat` capture | tokens streamed; 37.5 tok/s sample on 1600×900 render |
+| Benchmark | `tegranova bench -t 4` | Q8_0 40.2 pp / 29.7 tg tok/s; Q4_K_M 16.3 pp / 20.4 tg tok/s (host) |
+| Live HF search | `tegranova ui --online` with WinHTTP | real results (HuggingFaceTB/SmolLM2-135M etc.) with download counts |
+| UI rendering | `tegranova ui --all --lang en|de` | 15 screens + DE set; layout reviewed at 1280×720 and 1600×900 |
+| Packaging | `bash scripts/package_switch.sh` | ZIP with both NROs + 27 SD dirs + German docs; `sha256sum -c dist/SHA256SUMS` OK |
+| API smoke (host) | `tn_tests` in-process `handle()` | routing/auth/shape as above; no socket-level test |
+
+## 5. Explicitly NOT tested
+
+- Any execution on Nintendo Switch hardware (no console; `BLOCKED`).
+- GPU compute of any kind (no backend).
+- Diffusion/video/LoRA application/extension workflows (not implemented).
+- On-device TLS/HTTPS, on-device API server, real SD card performance, FAT32 4 GiB behaviour,
+  thermals/battery, docked 1080p, sleep/resume.
+- Emulator runs: not used, because an emulator would not prove console behaviour anyway.
+
+## 6. How to re-run everything
+
+```bash
+cmake --build build/host --config Release && ./build/host/Release/tn_tests.exe
+bash scripts/package_switch.sh
+# cross-compile: see HANDOFF.md §2
+```
+
+A future on-console run must replace §5 with measured results and change the evidence level of
+M0/M1/M2 from `CROSS_COMPILED` to `HARDWARE_TESTED` in TASK_LEDGER.json, ROADMAP.md and
+PROJECT_STATE.md.

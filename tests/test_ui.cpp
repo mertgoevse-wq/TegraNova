@@ -1,0 +1,184 @@
+// UI state model: screen table, navigation, simple mode, state assembly.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <set>
+#include <string>
+
+#include "test_framework.hpp"
+#include "tn/config.hpp"
+#include "tn/platform.hpp"
+#include "tn/ui.hpp"
+
+using namespace tn;
+
+TEST_CASE(ui_screen_table_is_complete_and_roundtrips) {
+    CHECK_EQ(static_cast<int>(Screen::Count), 15);
+    std::set<std::string> slugs;
+    for (int i = 0; i < static_cast<int>(Screen::Count); ++i) {
+        const Screen s = static_cast<Screen>(i);
+        const std::string slug = screen_slug(s);
+        CHECK(!slug.empty());
+        CHECK(slugs.insert(slug).second);  // every slug is unique
+        Screen back = Screen::Count;
+        CHECK(screen_from_slug(slug, &back));
+        CHECK_EQ(static_cast<int>(back), i);
+        CHECK(std::string(screen_title(s, Lang::En)).size() > 0);
+        CHECK(std::string(screen_title(s, Lang::De)).size() > 0);
+    }
+    Screen ignored = Screen::Dashboard;
+    CHECK(!screen_from_slug("does-not-exist", &ignored));
+    CHECK_EQ(static_cast<int>(ignored), static_cast<int>(Screen::Dashboard));
+}
+
+TEST_CASE(ui_visible_screens_simple_and_expert) {
+    UiState expert;
+    expert.simple_mode = false;
+    auto full = visible_screens(expert);
+    CHECK_EQ(full.size(), static_cast<size_t>(14));
+    CHECK_EQ(static_cast<int>(full.front()), static_cast<int>(Screen::Dashboard));
+    CHECK_EQ(static_cast<int>(full.back()), static_cast<int>(Screen::Logs));
+    bool has_diagnostics = false;
+    for (Screen s : full) has_diagnostics = has_diagnostics || s == Screen::Diagnostics;
+    CHECK(!has_diagnostics);
+
+    UiState simple;
+    simple.simple_mode = true;
+    auto reduced = visible_screens(simple);
+    CHECK_EQ(reduced.size(), static_cast<size_t>(5));
+    CHECK_EQ(static_cast<int>(reduced[1]), static_cast<int>(Screen::Chat));
+    CHECK_EQ(static_cast<int>(reduced.back()), static_cast<int>(Screen::Settings));
+}
+
+TEST_CASE(ui_handle_input_navigation_and_modes) {
+    auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
+    CHECK(font.ok());
+    if (!font.ok()) return;  // Result<Font> is move-only: REQUIRE_OK would copy it.
+    UiState state;
+    state.screen = Screen::Dashboard;
+    UiRenderer renderer(state, *font);
+
+    InputState down;
+    down.down = true;
+    CHECK(renderer.handle_input(down, 1280.0f, 720.0f));
+    CHECK_EQ(static_cast<int>(state.screen), static_cast<int>(Screen::Chat));
+
+    InputState up;
+    up.up = true;
+    CHECK(renderer.handle_input(up, 1280.0f, 720.0f));
+    CHECK_EQ(static_cast<int>(state.screen), static_cast<int>(Screen::Dashboard));
+
+    // Up from the first entry wraps to the last visible screen.
+    CHECK(renderer.handle_input(up, 1280.0f, 720.0f));
+    CHECK_EQ(static_cast<int>(state.screen), static_cast<int>(Screen::Logs));
+
+    // B returns to the dashboard from any other screen.
+    InputState back;
+    back.b = true;
+    CHECK(renderer.handle_input(back, 1280.0f, 720.0f));
+    CHECK_EQ(static_cast<int>(state.screen), static_cast<int>(Screen::Dashboard));
+
+    // Minus toggles simple mode and keeps an allowed screen.
+    state.screen = Screen::Civitai;
+    InputState minus;
+    minus.minus = true;
+    CHECK(renderer.handle_input(minus, 1280.0f, 720.0f));
+    CHECK(state.simple_mode);
+    CHECK_EQ(static_cast<int>(state.screen), static_cast<int>(Screen::Dashboard));
+
+    // Plus opens the quit dialog; a second press closes it.
+    InputState plus;
+    plus.plus = true;
+    CHECK(renderer.handle_input(plus, 1280.0f, 720.0f));
+    CHECK_EQ(state.dialog, 2);
+    renderer.handle_input(plus, 1280.0f, 720.0f);
+    CHECK_EQ(state.dialog, 0);
+
+    // No input means no redraw.
+    CHECK(!renderer.handle_input(InputState{}, 1280.0f, 720.0f));
+}
+
+TEST_CASE(ui_build_state_from_synthetic_horizon_profile) {
+    HardwareProfile hw;
+    hw.platform = PlatformKind::Horizon;
+    hw.platform_name = "Nintendo Switch";
+    hw.soc = "NVIDIA Tegra X1 (T210)";
+    hw.hardware_revision = "Erista (HAC-001)";
+    hw.revision_measured = true;
+    hw.cfw = "Atmosphère";
+    hw.atmosphere_version = "1.7.1";
+    hw.mode = OperatingMode::Handheld;
+    hw.applet_mode = false;
+    hw.applet_mode_measured = true;
+    hw.cpu.logical_cores = 4;
+    hw.cpu.usable_cores = 3;
+    hw.cpu.model_name = "Cortex-A57";
+    hw.cpu.frequency_hz = 1020000000ull;
+    hw.cpu.neon = true;
+    hw.memory.total_bytes = 4ull * 1024 * 1024 * 1024;
+    hw.memory.available_bytes = 3ull * 1024 * 1024 * 1024;
+    hw.memory.app_heap_bytes = 3ull * 1024 * 1024 * 1024;
+    hw.memory.heap_measured = true;
+    hw.storage.valid = true;
+    hw.storage.fs_type = "exFAT";
+    hw.storage.free_bytes = 100ull * 1024 * 1024 * 1024;
+    hw.display.width = 1280;
+    hw.display.height = 720;
+    hw.gpu.name = "GM20B (Maxwell)";
+
+    Settings settings;
+    settings.language = "de";
+    settings.theme = "paper";
+    settings.simple_mode = false;
+    settings.context = 2048;
+    settings.threads = 3;
+    settings.api_enabled = true;
+
+    UiStateInput in;
+    in.hw = &hw;
+    in.settings = &settings;
+    in.screen = Screen::Hardware;
+    in.lang = Lang::En;  // settings language wins
+    const UiState state = build_ui_state(in);
+
+    CHECK_EQ(static_cast<int>(state.screen), static_cast<int>(Screen::Hardware));
+    CHECK_EQ(static_cast<int>(state.lang), static_cast<int>(Lang::De));
+    CHECK_EQ(state.theme_name, std::string("paper"));
+    CHECK(!state.simple_mode);
+    CHECK(state.hardware_measured);
+    CHECK(state.device_name.find("Erista") != std::string::npos);
+    CHECK(state.device_note.find("Atmosphère") != std::string::npos);
+    CHECK_EQ(state.ram_text, std::string("4.0 GB"));
+    CHECK_EQ(state.ram_free_text, std::string("3.0 GB"));
+    CHECK_EQ(state.cpu_clock_text, std::string("1020 MHz"));
+    CHECK_EQ(state.backend_name, std::string("CPU"));
+    CHECK_EQ(state.context, 2048);
+    CHECK_EQ(state.threads, 3);
+    CHECK(state.api_running);
+    CHECK(!state.model_loaded);
+    CHECK(state.hardware_stats.size() >= 8);
+    CHECK(state.diagnostic_stats.size() >= 4);
+    CHECK_EQ(state.profile, std::string("Balanced"));
+
+    UiStateInput no_hw;
+    const UiState fallback = build_ui_state(no_hw);
+    CHECK(!fallback.hardware_measured);
+    CHECK(fallback.device_name.find("Switch") != std::string::npos);
+    CHECK_EQ(fallback.backend_name, std::string("CPU"));
+    CHECK_EQ(fallback.composer, std::string("Load a model to start"));
+}
+
+TEST_CASE(ui_settings_language_and_theme_roundtrip) {
+    Settings s;
+    s.language = "de";
+    s.theme = "aurora";
+    s.context = 4096;
+    s.threads = 4;
+    s.api_enabled = false;
+    const Json j = s.to_json();
+    const Settings back = Settings::from_json(j);
+    CHECK_EQ(back.language, std::string("de"));
+    CHECK_EQ(back.theme, std::string("aurora"));
+    CHECK_EQ(back.context, static_cast<uint32_t>(4096));
+    CHECK_EQ(back.threads, static_cast<uint32_t>(4));
+    CHECK(!back.api_enabled);
+    CHECK_EQ(static_cast<int>(theme_by_name(back.theme.c_str()).name[0]), static_cast<int>('a'));
+}

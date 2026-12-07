@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "tn/diag.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+#include "tn/fs.hpp"
+#include "tn/memory.hpp"
+#include "tn/version.hpp"
+
+namespace tn {
+namespace {
+
+std::string human_bytes(uint64_t bytes) {
+    char buf[64];
+    if (bytes >= 1024ull * 1024 * 1024) {
+        std::snprintf(buf, sizeof(buf), "%.2f GiB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.1f MiB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    }
+    return buf;
+}
+
+std::string human_hz(uint64_t hz) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.0f MHz", static_cast<double>(hz) / 1e6);
+    return buf;
+}
+
+std::string yes_no(bool v) { return v ? "yes" : "no"; }
+
+}  // namespace
+
+DiagReport collect_diagnostics(const HardwareProfile& hw, const std::string& build_info) {
+    DiagReport r;
+    r.generated_at = Clock::iso8601_now();
+    r.app_version = kVersionString;
+    r.platform = hw.platform_name;
+    r.build = build_info;
+    const bool measured = hw.platform == PlatformKind::Horizon;
+    const std::string measured_src = measured ? "measured" : (hw.platform == PlatformKind::Desktop ? "host" : "assumed");
+
+    auto add = [&](const char* key, const char* label, const std::string& value, const std::string& source) {
+        r.fields.push_back(DiagField{key, label, value, source});
+    };
+
+    add("soc", "SoC", hw.soc.empty() ? "unknown" : hw.soc, measured ? "documented" : "host");
+    add("revision", "Hardware revision", hw.hardware_revision, hw.revision_measured ? "measured" : "documented");
+    add("mode", "Operating mode",
+        hw.mode == OperatingMode::Handheld ? "handheld" : (hw.mode == OperatingMode::Docked ? "docked" : "unknown"),
+        measured_src);
+    add("applet", "Applet vs application mode", hw.applet_mode ? "applet" : "application",
+        hw.applet_mode_measured ? "measured" : "assumed");
+    add("cpu", "CPU", hw.cpu.model_name, measured_src);
+    add("cpu_cores", "Logical cores", std::to_string(hw.cpu.logical_cores), measured_src);
+    add("cpu_usable", "Usable homebrew cores", std::to_string(hw.cpu.usable_cores), measured_src);
+    add("cpu_freq", "CPU clock", hw.cpu.frequency_hz ? human_hz(hw.cpu.frequency_hz) : "unknown",
+        hw.cpu.frequency_measured ? "measured" : "unavailable");
+    add("isa", "Instruction set", hw.cpu.isa.empty() ? "unknown" : hw.cpu.isa, measured_src);
+    add("neon", "NEON", yes_no(hw.cpu.neon), measured_src);
+    add("fp16_arith", "FP16 arithmetic (ARMv8.2)", yes_no(hw.cpu.fp16_arithmetic), measured_src);
+    add("fp16_conv", "FP16 conversion", yes_no(hw.cpu.fp16_conversion), measured_src);
+    add("dotprod", "Dot product (SDOT/UDOT)", yes_no(hw.cpu.dotprod), measured_src);
+    add("memory_total", "System memory", human_bytes(hw.memory.total_bytes), measured_src);
+    add("memory_available", "Available memory", human_bytes(hw.memory.available_bytes), measured_src);
+    add("app_heap", "Application heap",
+        hw.memory.app_heap_bytes ? human_bytes(hw.memory.app_heap_bytes) : "not probed",
+        hw.memory.heap_measured ? "measured" : "unavailable");
+    add("model_budget", "Model memory budget", human_bytes(usable_model_memory(hw)), "derived");
+    add("storage_mount", "SD mount", hw.storage.mount, measured_src);
+    add("storage_fs", "SD filesystem", hw.storage.fs_type, measured_src);
+    add("storage_total", "SD capacity", human_bytes(hw.storage.total_bytes), measured_src);
+    add("storage_free", "SD free", human_bytes(hw.storage.free_bytes), measured_src);
+    add("storage_large", "Files > 4 GiB", yes_no(hw.storage.large_file_supported), measured_src);
+    add("display", "Display",
+        std::to_string(hw.display.width) + "x" + std::to_string(hw.display.height) +
+            (hw.display.docked ? " docked" : " handheld"),
+        measured_src);
+    add("touch", "Touchscreen", yes_no(hw.display.touch), measured_src);
+    add("thermal", "Temperature",
+        hw.thermal.available ? std::to_string(static_cast<int>(hw.thermal.cpu_c)) + " C" : "unavailable",
+        hw.thermal.available ? "measured" : "unavailable");
+    add("gpu_api", "GPU API", hw.gpu.api.empty() ? "none" : hw.gpu.api, measured_src);
+    add("gpu_name", "GPU", hw.gpu.name, measured_src);
+    add("gpu_sm", "GPU SM count", std::to_string(hw.gpu.sm_count), measured_src);
+    add("gpu_workgroup", "Max workgroup", std::to_string(hw.gpu.max_workgroup), measured_src);
+    add("gpu_fp16", "GPU FP16 arithmetic", yes_no(hw.gpu.fp16_arithmetic), measured_src);
+
+    r.backends = enumerate_backends(hw);
+    r.services = hw.services;
+    r.denied_services = hw.denied_services;
+
+    r.limitations.push_back("Retail Horizon exposes no public temperature or clock API for homebrew.");
+    r.limitations.push_back("Homebrew runs as an applet by default; the full application heap needs a title override.");
+    r.limitations.push_back("CUDA is not available under Horizon OS even though the SoC has CUDA cores.");
+    r.limitations.push_back("No GPU inference backend is implemented or verified in this build.");
+    if (!measured) r.limitations.push_back("This report was generated on a host harness, not on Nintendo Switch hardware.");
+    if (hw.storage.valid && !hw.storage.large_file_supported)
+        r.limitations.push_back("The SD filesystem cannot store single files larger than 4 GiB.");
+    return r;
+}
+
+Json DiagReport::to_json() const {
+    Json j = Json::object();
+    j["schema"] = "tegranova.diagnostics/1";
+    j["generated_at"] = generated_at;
+    j["app_version"] = app_version;
+    j["platform"] = platform;
+    j["build"] = build;
+    Json fields_json = Json::array();
+    for (const auto& f : fields) {
+        Json o = Json::object();
+        o["key"] = f.key;
+        o["label"] = f.label;
+        o["value"] = f.value;
+        o["source"] = f.source;
+        fields_json.push_back(o);
+    }
+    j["fields"] = fields_json;
+    Json backends_json = Json::array();
+    for (const auto& b : backends) {
+        Json o = Json::object();
+        o["kind"] = backend_kind_name(b.kind);
+        o["name"] = b.name;
+        o["level"] = support_level_name(b.level);
+        o["compute"] = b.compute;
+        o["fp32"] = b.fp32;
+        o["fp16_storage"] = b.fp16_storage;
+        o["fp16_arithmetic"] = b.fp16_arithmetic;
+        o["int8_dot"] = b.int8_dot;
+        o["max_workgroup"] = b.max_workgroup;
+        o["max_storage_buffer"] = b.max_storage_buffer_bytes;
+        o["reason"] = b.reason;
+        o["operators"] = static_cast<int64_t>(b.operators.size());
+        o["notes"] = b.notes;
+        backends_json.push_back(o);
+    }
+    j["backends"] = backends_json;
+    Json services_json = Json::array();
+    for (const auto& s : services) services_json.push_back(Json(s));
+    j["services"] = services_json;
+    Json denied_json = Json::array();
+    for (const auto& s : denied_services) denied_json.push_back(Json(s));
+    j["denied_services"] = denied_json;
+    Json limits_json = Json::array();
+    for (const auto& s : limitations) limits_json.push_back(Json(s));
+    j["limitations"] = limits_json;
+    return j;
+}
+
+std::string DiagReport::to_text() const {
+    std::string out;
+    out += kProductName;
+    out += " ";
+    out += app_version;
+    out += " diagnostics\n";
+    out += "generated: " + generated_at + "\n";
+    out += "platform : " + platform + "\n";
+    out += "build    : " + build + "\n\n";
+    size_t key_w = 0;
+    for (const auto& f : fields) key_w = std::max(key_w, f.key.size());
+    for (const auto& f : fields) {
+        out += f.key;
+        out.append(key_w - f.key.size(), ' ');
+        out += "  ";
+        out += f.value;
+        out += "  [";
+        out += f.source;
+        out += "]\n";
+    }
+    out += "\nbackends:\n";
+    for (const auto& b : backends) {
+        out += "  ";
+        out += backend_kind_name(b.kind);
+        out += ": ";
+        out += support_level_name(b.level);
+        if (!b.reason.empty()) {
+            out += " - ";
+            out += b.reason;
+        }
+        out += "\n";
+    }
+    if (!limitations.empty()) {
+        out += "\nlimitations:\n";
+        for (const auto& l : limitations) {
+            out += "  - " + l + "\n";
+        }
+    }
+    return out;
+}
+
+Status DiagReport::write(const std::string& path) const {
+    Status st = fs::ensure_dirs(fs::dirname(path));
+    if (!st.ok()) return st;
+    return to_json().write_file(path, 2);
+}
+
+}  // namespace tn

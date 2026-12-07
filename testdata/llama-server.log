@@ -1,0 +1,26 @@
+0.00.005.231 I srv  llama_server: initializing ...
+0.00.138.010 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.147.263 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.167.730 I srv    load_model: loading model 'testdata/models/SmolLM2-135M-Instruct-Q8_0.gguf'
+0.00.531.627 W resolve_fused_ops: layer 0 is assigned to device Vulkan0 but Flash Attention over K/V rows is assigned to device CPU (usually due to missing support)
+0.00.531.639 W resolve_fused_ops: Flash Attention over K/V rows not supported, set to disabled
+0.00.548.028 I cmn          init: llama threadpool init, n_threads = 4
+0.02.093.433 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 1024, kv_unified = 'true'
+0.02.102.143 I srv  server_run_i: model loaded
+0.02.104.129 I srv  server_on_li: listening on http://127.0.0.1:18080
+0.26.476.722 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.26.477.153 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.28.377.189 I slot print_timing: id  0 | task 0 | prompt eval time =    1690.51 ms /     5 tokens (  338.10 ms per token,     2.96 tokens per second)
+0.28.377.202 I slot print_timing: id  0 | task 0 |        eval time =     209.61 ms /    10 tokens (   23.29 ms per token,    42.94 tokens per second)
+0.28.377.204 I slot print_timing: id  0 | task 0 |       total time =    1900.13 ms /    15 tokens
+0.28.377.206 I slot print_timing: id  0 | task 0 |    graphs reused =          9
+0.28.377.207 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.28.377.267 I slot      release: id  0 | task 0 | stop processing: n_tokens = 14, truncated = 0
+0.41.597.307 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.357
+0.41.600.763 I slot launch_slot_: id  0 | task 11 | processing task, is_child = 0
+0.41.786.435 I slot print_timing: id  0 | task 11 | prompt eval time =      52.48 ms /     5 tokens (   10.50 ms per token,    95.27 tokens per second)
+0.41.786.449 I slot print_timing: id  0 | task 11 |        eval time =     133.15 ms /    10 tokens (   14.79 ms per token,    67.59 tokens per second)
+0.41.786.451 I slot print_timing: id  0 | task 11 |       total time =     185.64 ms /    15 tokens
+0.41.786.453 I slot print_timing: id  0 | task 11 |    graphs reused =         17
+0.41.786.454 I slot print_timing: id  0 | task 11 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.41.786.485 I slot      release: id  0 | task 11 | stop processing: n_tokens = 14, truncated = 0

@@ -1,0 +1,212 @@
+# TegraNova AI Studio
+
+A native, offline-first AI inference platform for **Nintendo Switch V1 (Erista, HAC-001,
+Tegra X1 T210)** running **Atmosphère** and **Horizon OS**. C++17, no Python, no Electron, no
+browser engine, no leaked SDKs.
+
+> **Honest status first.** This release is **cross-compiled, not hardware-tested**. The two NROs in
+> `dist/switch/` build cleanly with devkitA64 + libnx, and the CPU inference engine has been
+> measured on the x86-64 development host — never on a console. No GPU backend exists yet
+> (`deko3d`/Vulkan return `NotImplemented`), image/video generation are UI shells with explicit
+> "not implemented" states, and the on-device HTTP/TLS path is disabled. Everything below states
+> which evidence level applies. See [SECURITY.md](SECURITY.md) and [TEST_REPORT.md](TEST_REPORT.md).
+
+---
+
+## What actually works
+
+| Capability | Evidence | Notes |
+|---|---|---|
+| GGUF v2/v3 reader, metadata + tensor table | `HOST_TESTED` | Parses real SmolLM2 GGUF files; rejects malformed headers |
+| Quant kernels F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q6_K | `HOST_TESTED` | Cross-checked against ggml reference values; NEON paths selected by `__ARM_NEON` |
+| llama / qwen2 / qwen3 forward pass (RoPE, GQA, SwiGLU, KV cache) | `HOST_TESTED` | Real greedy output parity with llama.cpp on SmolLM2-135M |
+| Tokenizer (GPT-2 BPE + SentencePiece-style pre-tokenizer) | `HOST_TESTED` | Token IDs match `llama-tokenize` for the test prompts |
+| Chat templates (llama2/3, qwen2, qwen3, chatml, gemma) | `HOST_TESTED` | Selected from GGUF metadata, overridable in settings |
+| Streaming generation, cancellation, model unload | `HOST_TESTED` | SSE `/api/chat` and CLI `chat`; B cancels on device |
+| Native UI: 15 screens, 4 themes, EN/DE, gamepad + touch | `HOST_TESTED` | Rendered through the software rasterizer; screenshots in `docs/screens/` |
+| Diagnostics (M0): measured vs documented vs unavailable | `CROSS_COMPILED` | `TegraNovaDiag.nro` writes `diagnostics/report.json` on SD |
+| Hugging Face + Civitai search/download (host) | `HOST_TESTED` | Real live HF search on the Windows host (WinHTTP); on Switch TLS is not enabled yet |
+| Ollama-compatible API (`/api/*`, `/v1/*`) | `HOST_TESTED` | Loopback only by default; LAN requires token; `/api/pull` requires a hub client |
+| GPU acceleration (deko3d / Vulkan / NVK) | `RESEARCHED` | Backend interface + honest `NotImplemented`; see [GPU_OPERATOR_MATRIX.md](GPU_OPERATOR_MATRIX.md) |
+| Diffusion / video generation | `RESEARCHED` | UI + architecture only, no engine; no image was ever generated |
+| On-console inference benchmark | `BLOCKED` | Needs physical hardware; procedure documented in [HANDOFF.md](HANDOFF.md) |
+
+Evidence vocabulary: `RESEARCHED` < `IMPLEMENTED` < `HOST_TESTED` < `CROSS_COMPILED` <
+`HARDWARE_TESTED` < `VERIFIED`; plus `EXPERIMENTAL`, `UNSUPPORTED`, `BLOCKED`.
+
+## Screenshots (rendered from the real UI code, host)
+
+| | |
+|---|---|
+| ![Dashboard](docs/screens/dashboard.png) | ![Chat](docs/screens/chat.png) |
+| **Chat with real SmolLM2 output** (German UI, 1600×900) | ![Models](docs/screens/models.png) |
+| ![Hugging Face](docs/screens/huggingface.png) | ![Hardware](docs/screens/hardware.png) |
+| **Live Hugging Face search** (`--online`) | ![Benchmarks](docs/screens/benchmarks.png) |
+| ![Settings](docs/screens/settings.png) | ![Diagnostics](docs/screens/diagnostics.png) |
+
+German variants live in `docs/screens/de/`. These PNGs are produced by
+`tegranova ui --all`, i.e. by the same widgets the NRO draws with libnx.
+
+---
+
+## Repository layout
+
+```
+TegraNova/
+  include/tn/            public headers (core, engine, ui, hub, api, platform)
+  src/core/              status/Result, log, JSON, SHA-256, fs, clock, thread pool
+  src/engines/llm/       GGUF reader, tokenizer, chat templates, transformer engine
+  src/backends/cpu/      quant kernels (portable + NEON), backend registry
+  src/backends/{deko3d,vulkan}/  honest stubs, feature probes, operator matrix hooks
+  src/runtime/           scheduler, memory budget, profiles
+  src/memory/            arena, preflight, kv-cache estimate
+  src/modelhub/          compatibility engine, catalogue
+  src/providers/         HTTP (WinHTTP/POSIX/Mock), HF + Civitai clients, download manager
+  src/api/               Ollama/OpenAI-compatible HTTP service
+  src/ui/                canvas rasterizer, font, theme, screens, state
+  src/diag/              M0 report (text + JSON)
+  src/platform/horizon/  libnx platform (heap probe, services, pad, touch, swkbd)
+  src/platform/desktop/  host harness
+  tools/cli/             `tegranova` desktop CLI
+  tests/                 host unit/integration tests (35 tests, 360 checks)
+  switch/app/            libnx application NRO (framebuffer UI)
+  switch/diag/           M0 diagnostic NRO (console + JSON export)
+  scripts/               font embedding, Switch packaging
+  docs/                  German guides, screenshots, upstream research
+  dist/                  release ZIP, SHA256SUMS, NROs
+```
+
+## Build (host, Windows)
+
+```bash
+cmake -S . -B build/host -G "Visual Studio 17 2022" -A x64
+cmake --build build/host --config Release
+./build/host/Release/tn_tests.exe
+```
+
+Requirements: CMake ≥ 3.21, MSVC 2022. No third-party runtime dependencies; `ws2_32` and
+`winhttp` are the only system libraries linked (WinHTTP is used for HTTPS on Windows).
+
+## Build (Switch, devkitPro)
+
+Linux/WSL with devkitPro installed at `/opt/devkitpro`:
+
+```bash
+export DEVKITPRO=/opt/devkitpro
+export PORTLIBS_PATH=/opt/devkitpro/portlibs
+export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH"
+# devkitPro make cannot handle spaces in the path: build from a copy without spaces
+cd switch/app && make -j4      # -> TegraNova.nro
+cd ../diag  && make -j4        # -> TegraNovaDiag.nro
+```
+
+Built with devkitA64 GCC 16.1.0 and libnx from `switch-dev`. The Makefiles include
+`$(DEVKITPRO)/libnx/switch_rules` at the top (the `LD := $(CXX)` export is required, otherwise the
+host `ld` is used and fails with "unrecognised emulation mode").
+
+## Run (host)
+
+```bash
+./build/host/Release/tegranova.exe info
+./build/host/Release/tegranova.exe inspect testdata/models/SmolLM2-135M-Instruct-Q8_0.gguf
+./build/host/Release/tegranova.exe run -m testdata/models/SmolLM2-135M-Instruct-Q8_0.gguf \
+    --prompt "The capital of France is" -n 16 --temp 0
+./build/host/Release/tegranova.exe chat -m testdata/models/SmolLM2-135M-Instruct-Q8_0.gguf
+./build/host/Release/tegranova.exe bench -m testdata/models/SmolLM2-135M-Instruct-Q8_0.gguf -t 4
+./build/host/Release/tegranova.exe serve --port 11434        # API off unless started explicitly
+./build/host/Release/tegranova.exe ui --root testdata/sd --all --out docs/screens --lang en
+```
+
+`selftest` runs the deterministic host checks; `diag` prints the capability report.
+
+## Install on the console
+
+1. Copy `switch/TegraNova/` from `dist/TegraNova-Switch-v0.1.0.zip` to the SD card root
+   (`sdmc:/switch/TegraNova/`).
+2. Put a GGUF file into `sdmc:/switch/TegraNova/models/llm/`.
+3. Launch `TegraNova.nro` from hbmenu (Album) or via title override (hold R while starting a
+   game) for full application memory.
+4. `TegraNovaDiag.nro` writes `diagnostics/report.json`; press + to exit.
+
+The full German guide, troubleshooting and model-download help are in
+[INSTALL_DE.md](docs/INSTALL_DE.md), [TROUBLESHOOTING_DE.md](docs/TROUBLESHOOTING_DE.md) and
+[MODEL_DOWNLOAD_DE.md](docs/MODEL_DOWNLOAD_DE.md). Installation never formats the SD card,
+changes the CFW or touches other directories.
+
+## SD card layout
+
+```
+sdmc:/switch/TegraNova/
+  TegraNova.nro  TegraNovaDiag.nro
+  config/  models/{llm,diffusion,video,vision,embeddings}/  loras/{llm,image,video}/
+  vae/  controlnet/  upscalers/  extensions/  workflows/  chats/
+  outputs/{images,videos,frames}/  cache/  downloads/  benchmarks/  logs/  diagnostics/
+```
+
+## Local API
+
+Disabled by default. `tegranova serve --port 11434` (host) enables an Ollama-shaped API on
+loopback: `/api/version`, `/api/tags`, `/api/ps`, `/api/show`, `/api/generate`, `/api/chat`
+(NDJSON streaming `done` chunks), `/api/pull` (requires a configured hub + download manager),
+`/api/delete`, plus `/v1/models` and `/v1/chat/completions` (SSE). `/v1/images/generations`
+answers `501` with an explanation — no diffusion engine exists. LAN binding requires
+`--host 0.0.0.0 --token …` and is logged visibly; there is no background service on Horizon, so
+the API dies with the app.
+
+```bash
+curl -s http://127.0.0.1:11434/api/tags
+curl -s http://127.0.0.1:11434/api/generate -d '{"model":"smollm2","prompt":"Hello","stream":false}'
+```
+
+## Measured numbers (host, not Switch)
+
+Intel Core i5-1245U, 4 threads, ctx 2048, 32 generated tokens — see [BENCHMARKS.md](BENCHMARKS.md):
+
+| Model | pp tok/s | tg tok/s | Peak RSS |
+|---|---|---|---|
+| SmolLM2-135M Q8_0 | 40.2 | 29.7 | 231 MiB |
+| SmolLM2-135M Q4_K_M | 16.3 | 20.4 | 193 MiB |
+
+Switch projections are **estimates only** and are labelled as such; no Switch number has been
+measured.
+
+## Documentation map
+
+| File | Purpose |
+|---|---|
+| [AGENTS.md](AGENTS.md) | Working rules for any coding agent resuming this repo |
+| [ROADMAP.md](ROADMAP.md) | M0–M10 with evidence and blockers |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Module map, data flow, engine internals |
+| [HARDWARE_RESEARCH.md](HARDWARE_RESEARCH.md) | Tegra X1 / Horizon facts with sources |
+| [MODEL_COMPATIBILITY.md](MODEL_COMPATIBILITY.md) | Compatibility states and per-model math |
+| [GPU_OPERATOR_MATRIX.md](GPU_OPERATOR_MATRIX.md) | Operator-by-operator GPU plan and limits |
+| [TASK_LEDGER.json](TASK_LEDGER.json) | Machine-readable task graph |
+| [PROJECT_STATE.md](PROJECT_STATE.md) | Current snapshot, open issues |
+| [NEXT_ACTION.md](NEXT_ACTION.md) | Next executable steps |
+| [HANDOFF.md](HANDOFF.md) | How to resume, including on-console test procedure |
+| [TEST_REPORT.md](TEST_REPORT.md) | What was tested, how, and what was not |
+| [BENCHMARKS.md](BENCHMARKS.md) | Every measurement with environment |
+| [SECURITY.md](SECURITY.md) | Threat model, tokens, untrusted model data |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Licences and derived formats |
+| [CHANGELOG.md](CHANGELOG.md) | Version history |
+| [docs/upstream-research.md](docs/upstream-research.md) | Upstream projects, commits, portability |
+
+## Release artifacts
+
+`dist/TegraNova-Switch-v0.1.0.zip` (SD-ready), `dist/switch/TegraNova.nro`,
+`dist/switch/TegraNovaDiag.nro`, checksums in `dist/SHA256SUMS`:
+
+```
+980b497a4543d93ac47e930f556d3b98793223c6f0ba8e0b4f9b207a32d0b5b0  TegraNova-Switch-v0.1.0.zip
+876163c689d118201d94d52c819ce935d5ef4ccb4aa32ca95eb7c1dccc711a7f  switch/TegraNova.nro
+df9413aa927bd2f6d0c816dab7a986e323dae8779dda9f5133e0b93f634a7d9a  switch/TegraNovaDiag.nro
+```
+
+Rebuild the ZIP with `bash scripts/package_switch.sh` (regenerates `dist/SHA256SUMS`).
+
+## License
+
+GPL-3.0-or-later (`SPDX-License-Identifier: GPL-3.0-or-later` in every source file). Third-party
+components and derived formats are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Nintendo, Tegra, Switch and related marks belong to their owners; this project ships no
+Nintendo code, keys or firmware.

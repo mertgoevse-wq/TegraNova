@@ -1,0 +1,68 @@
+# CHANGELOG.md
+
+All notable changes to TegraNova AI Studio. Format loosely follows Keep a Changelog; versions are
+semantic. Evidence levels are stated per entry because this project distinguishes compiled code
+from tested behaviour.
+
+## [0.1.0] — 2026-12-07
+
+First CPU-first, offline-capable foundation. **Cross-compiled for Switch, never run on hardware;
+host-tested on Windows x86-64.** No GPU, diffusion or video engine.
+
+### Added
+- **Core**: `Result`/`Status` error model, ring-buffer logger with secret redaction, JSON
+  parser/serializer with depth limit, streaming SHA-256, POSIX/Windows filesystem helpers with
+  atomic writes, monotonic clock, fixed thread pool.
+- **GGUF engine**: GGUF v2/v3 reader with validation; quant kernels for F32, F16, BF16, Q4_0,
+  Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q6_K (portable + NEON); GPT-2 BPE / SentencePiece tokenizer;
+  llama2/llama3/qwen2/qwen3/chatml/gemma chat templates; llama/qwen transformer forward pass with
+  RoPE, GQA, SwiGLU, KV cache, sampling (greedy/temperature/top-k/top-p/repetition penalty/seed),
+  streaming callbacks, cancellation and unload.
+- **Runtime/memory**: model-memory budget with 96 MiB reserve, preflight estimate (weights + KV +
+  scratch + UI), arena allocator, performance profiles (Battery saver/Balanced/Performance/Custom),
+  hard refusal on insufficient memory.
+- **Providers**: WinHTTP (host TLS), plain-socket POSIX and mock HTTP transports; Hugging Face and
+  Civitai clients (search, filters, model info, files, versions, gated flags); download manager
+  with resume, pause, cancel, retry/backoff, SHA-256 and size verification, atomic completion,
+  free-space preflight, offline metadata cache and token auth.
+- **API**: transport-agnostic `ApiServer` with `/api/version`, `/api/tags`, `/api/ps`, `/api/show`,
+  `/api/generate`, `/api/chat` (NDJSON), `/api/pull`, `/api/delete`, `/v1/models`,
+  `/v1/chat/completions` (SSE) and an honest 501 `/v1/images/generations`; bearer auth off-loopback,
+  LAN opt-in, token generation.
+- **UI**: software RGBA rasterizer, embedded Inter subset with stb_truetype, 15 screens, 4 themes,
+  EN/DE, Controller-first input with visible focus, touch, Simple/Expert mode, honest disabled
+  cards for unimplemented features; identical widget tree rendered to PNG on the host.
+- **Switch**: `TegraNova.nro` (libnx framebuffer UI, pad/touch/swkbd, threaded generation,
+  cancellation, log/chat persistence, Y benchmark), `TegraNovaDiag.nro` (M0 console report +
+  `diagnostics/report.json`), NACP + icon, devkitPro Makefiles.
+- **Docs**: README, AGENTS, ROADMAP, ARCHITECTURE, HARDWARE_RESEARCH, MODEL_COMPATIBILITY,
+  GPU_OPERATOR_MATRIX, TASK_LEDGER, PROJECT_STATE, NEXT_ACTION, HANDOFF, TEST_REPORT, BENCHMARKS,
+  SECURITY, THIRD_PARTY_NOTICES, CHANGELOG, upstream research, German install/troubleshooting/model
+  guides.
+- **Tests**: 35 host tests / 360 checks covering JSON, SHA-256, fs, hub URL/parse/errors, download
+  resume/hash/atomic/cancel, API routing/auth/shapes, UI state/input/settings.
+- **Packaging**: `scripts/package_switch.sh` produces `TegraNova-Switch-v0.1.0.zip` with the SD tree
+  and `dist/SHA256SUMS`.
+
+### Fixed during the release cycle
+- Use-after-free in `/api/pull` and `/api/delete` when only one of `name`/`model` was present: the
+  fallback `operator[]` could reallocate the JSON member vector while a reference into it was held.
+  Values are now read into locals first, with a regression test using a single-key body.
+- Dangling `json.to_json().members()` iterations in the API response builders; the `Json` is bound
+  to a local before iterating.
+- Hugging Face resolve URLs now percent-encode repository/revision/file path segments (space,
+  `#`, `?` no longer produce invalid URLs); test added.
+- devkitPro Makefiles used the host linker (missing `LD := $(CXX)` export) and did not include
+  `switch_rules` before computing includes; both NROs now link correctly.
+- Switch sources adapted to current libnx: `padGetButtonsDown`/`HidNpadButton_*` instead of the
+  removed `hidScanInput`/`KEY_*`, `InfoType_CoreMask` instead of the removed thread-core-mask info
+  type, `hosversionGet()` + `HOSVER_*` instead of nonexistent accessors.
+- `usable_model_memory()` moved from the desktop platform into `src/memory` so the Horizon build
+  and diagnostics link without desktop code.
+
+### Known limitations
+- No hardware test; all on-console claims are `BLOCKED`.
+- GPU backends are stubs; diffusion, video, LoRA application and extension workflows are absent.
+- Switch build has no TLS; the in-app hub reports this instead of browsing.
+- API server is not started by the NRO; the host CLI provides it.
+- gemma/phi/MoE architectures are rejected, not approximated.

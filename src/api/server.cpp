@@ -1,0 +1,872 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "tn/api.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <random>
+
+#include "tn/chat.hpp"
+#include "tn/fs.hpp"
+#include "tn/log.hpp"
+#include "tn/version.hpp"
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+namespace tn {
+namespace {
+
+constexpr size_t kMaxBody = 8u * 1024 * 1024;
+
+Json error_body(const std::string& message, int status) {
+    Json j = Json::object();
+    j["error"] = message;
+    j["status"] = status;
+    return j;
+}
+
+std::string lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(::tolower(c)); });
+    return s;
+}
+
+bool constant_time_equals(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+std::string now_iso() { return Clock::iso8601_now(); }
+
+#ifdef _WIN32
+using socket_t = SOCKET;
+constexpr socket_t kInvalidSocket = INVALID_SOCKET;
+void close_socket(socket_t s) { closesocket(s); }
+bool socket_would_block() { return WSAGetLastError() == WSAEWOULDBLOCK; }
+#else
+using socket_t = int;
+constexpr socket_t kInvalidSocket = -1;
+void close_socket(socket_t s) { ::close(s); }
+bool socket_would_block() { return errno == EAGAIN || errno == EWOULDBLOCK; }
+#endif
+
+struct WsaGuard {
+    WsaGuard() {
+#ifdef _WIN32
+        WSADATA data;
+        WSAStartup(MAKEWORD(2, 2), &data);
+#endif
+    }
+    ~WsaGuard() {
+#ifdef _WIN32
+        WSACleanup();
+#endif
+    }
+};
+
+}  // namespace
+
+GenerationParams params_from_json(const Json& o, const GenerationParams& d) {
+    GenerationParams p = d;
+    if (o.is_null()) return p;
+    if (o["num_predict"].is_number()) p.max_tokens = static_cast<int32_t>(o["num_predict"].as_int(p.max_tokens));
+    if (o["max_tokens"].is_number()) p.max_tokens = static_cast<int32_t>(o["max_tokens"].as_int(p.max_tokens));
+    if (o["temperature"].is_number()) p.temperature = static_cast<float>(o["temperature"].as_double(p.temperature));
+    if (o["top_p"].is_number()) p.top_p = static_cast<float>(o["top_p"].as_double(p.top_p));
+    if (o["top_k"].is_number()) p.top_k = static_cast<int>(o["top_k"].as_int(p.top_k));
+    if (o["min_p"].is_number()) p.min_p = static_cast<float>(o["min_p"].as_double(p.min_p));
+    if (o["seed"].is_number()) p.seed = o["seed"].as_uint(p.seed);
+    if (o["repeat_penalty"].is_number()) p.repeat_penalty = static_cast<float>(o["repeat_penalty"].as_double(p.repeat_penalty));
+    if (o["repeat_last_n"].is_number()) p.repeat_last_n = static_cast<int32_t>(o["repeat_last_n"].as_int(p.repeat_last_n));
+    if (o["stop"].is_array()) {
+        p.stop_strings.clear();
+        for (size_t i = 0; i < o["stop"].size(); ++i) p.stop_strings.push_back(o["stop"][i].as_string(""));
+    }
+    if (o["num_ctx"].is_number() || o["n_ctx"].is_number()) {
+        // Context is fixed at load time; the server reports this honestly.
+    }
+    return p;
+}
+
+ApiServer::ApiServer(ApiConfig config, ApiDependencies deps) : config_(std::move(config)), deps_(deps) {
+    if (config_.lan) config_.require_token = true;
+    if (config_.token.empty()) config_.token = generate_token();
+}
+
+ApiServer::~ApiServer() { stop(); }
+
+std::string ApiServer::generate_token() {
+    std::random_device rd;
+    std::mt19937_64 rng(rd());
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "%016llx%016llx", static_cast<unsigned long long>(rng()),
+                  static_cast<unsigned long long>(rng()));
+    return std::string(buf);
+}
+
+bool ApiServer::is_loopback_address(const std::string& ip) {
+    return ip == "127.0.0.1" || ip == "::1" || ip.rfind("127.", 0) == 0 || ip == "::ffff:127.0.0.1";
+}
+
+Status ApiServer::start() {
+    if (running_.load()) return Status(Code::Busy, "API server already running");
+    WsaGuard guard;
+    stop_.store(false);
+    socket_t fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == kInvalidSocket) return Status(Code::Network, "socket() failed");
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(config_.port);
+    addr.sin_addr.s_addr = config_.lan ? htonl(INADDR_ANY) : htonl(INADDR_LOOPBACK);
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        close_socket(fd);
+        return Status(Code::Network, "cannot bind port " + std::to_string(config_.port) +
+                                         (config_.lan ? " on all interfaces" : " on loopback"));
+    }
+    if (::listen(fd, 8) != 0) {
+        close_socket(fd);
+        return Status(Code::Network, "listen() failed");
+    }
+    // Discover the actual port when 0 was requested.
+    sockaddr_in bound{};
+    socklen_t len = sizeof(bound);
+    if (getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &len) == 0) {
+        port_ = ntohs(bound.sin_port);
+    } else {
+        port_ = config_.port;
+    }
+    listen_fd_ = static_cast<int>(fd);
+    running_.store(true);
+    accept_thread_ = std::thread([this] { accept_loop(); });
+    TN_INFO("api", "listening on %s:%u (token %s)", config_.lan ? "0.0.0.0" : "127.0.0.1", port_,
+            config_.require_token ? "required" : "not required");
+    return Status::success();
+}
+
+void ApiServer::stop() {
+    if (!running_.exchange(false)) {
+        if (listen_fd_ >= 0) {
+            close_socket(static_cast<socket_t>(listen_fd_));
+            listen_fd_ = -1;
+        }
+        return;
+    }
+    stop_.store(true);
+    if (listen_fd_ >= 0) {
+        close_socket(static_cast<socket_t>(listen_fd_));
+        listen_fd_ = -1;
+    }
+#ifdef _WIN32
+    if (accept_thread_.joinable()) {
+        // Closing the listening socket makes accept() fail immediately on
+        // Windows as well; join is therefore bounded.
+        accept_thread_.join();
+    }
+#else
+    if (accept_thread_.joinable()) accept_thread_.join();
+#endif
+    std::lock_guard<std::mutex> lock(workers_mutex_);
+    for (auto& t : workers_)
+        if (t.joinable()) t.join();
+    workers_.clear();
+}
+
+void ApiServer::accept_loop() {
+    while (!stop_.load()) {
+        sockaddr_in peer{};
+        socklen_t peer_len = sizeof(peer);
+        socket_t client = ::accept(static_cast<socket_t>(listen_fd_), reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        if (client == kInvalidSocket) {
+            if (stop_.load()) break;
+            continue;
+        }
+        char ip[64] = {0};
+        inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
+        const std::string peer_ip = ip;
+        std::lock_guard<std::mutex> lock(workers_mutex_);
+        workers_.emplace_back([this, client, peer_ip] {
+            serve_connection(static_cast<int>(client), peer_ip);
+        });
+    }
+}
+
+void ApiServer::serve_connection(int fd_raw, const std::string& peer_ip) {
+    socket_t fd = static_cast<socket_t>(fd_raw);
+    std::string raw;
+    char buf[8192];
+    size_t header_end = std::string::npos;
+    while ((header_end = raw.find("\r\n\r\n")) == std::string::npos) {
+        const int n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) {
+            close_socket(fd);
+            return;
+        }
+        raw.append(buf, static_cast<size_t>(n));
+        if (raw.size() > 64 * 1024) {
+            close_socket(fd);
+            return;
+        }
+    }
+    const std::string head = raw.substr(0, header_end);
+    std::string body = raw.substr(header_end + 4);
+    // Request line
+    const size_t line_end = head.find("\r\n");
+    const std::string request_line = head.substr(0, line_end);
+    const size_t sp1 = request_line.find(' ');
+    const size_t sp2 = request_line.find(' ', sp1 + 1);
+    std::string method = sp1 == std::string::npos ? "GET" : request_line.substr(0, sp1);
+    std::string target = sp1 == std::string::npos ? "/" : request_line.substr(sp1 + 1, sp2 - sp1 - 1);
+    std::vector<std::pair<std::string, std::string>> headers;
+    size_t pos = line_end == std::string::npos ? head.size() : line_end + 2;
+    size_t content_length = 0;
+    while (pos < head.size()) {
+        const size_t end = head.find("\r\n", pos);
+        const std::string line = head.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        const size_t colon = line.find(':');
+        if (colon != std::string::npos) {
+            const std::string name = line.substr(0, colon);
+            const std::string value = line.substr(colon + 2);
+            headers.emplace_back(name, value);
+            if (lower(name) == "content-length") content_length = static_cast<size_t>(std::strtoul(value.c_str(), nullptr, 10));
+        }
+        if (end == std::string::npos) break;
+        pos = end + 2;
+    }
+    if (content_length > kMaxBody) {
+        close_socket(fd);
+        return;
+    }
+    while (body.size() < content_length) {
+        const int n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        body.append(buf, static_cast<size_t>(n));
+    }
+    std::string path = target;
+    std::string query;
+    const size_t q = target.find('?');
+    if (q != std::string::npos) {
+        query = target.substr(q + 1);
+        path = target.substr(0, q);
+    }
+    const bool loopback = is_loopback_address(peer_ip);
+    ApiExchange ex = route(method, path, query, headers, body, loopback);
+
+    std::string out = "HTTP/1.1 " + std::to_string(ex.status) + " " +
+                      (ex.status == 200 ? "OK" : (ex.status == 401 ? "Unauthorized" : (ex.status == 403 ? "Forbidden" : (ex.status == 404 ? "Not Found" : (ex.status == 501 ? "Not Implemented" : "Error"))))) +
+                      "\r\nContent-Type: " + ex.content_type + "\r\n";
+    if (ex.stream) {
+        out += "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    } else {
+        out += "Content-Length: " + std::to_string(ex.body.size()) + "\r\nConnection: close\r\n\r\n" + ex.body;
+    }
+    ::send(fd, out.data(), static_cast<int>(out.size()), 0);
+    if (ex.stream) {
+        for (const auto& chunk : ex.chunks) {
+            if (chunk.empty()) continue;
+            char header[32];
+            std::snprintf(header, sizeof(header), "%zx\r\n", chunk.size());
+            std::string c = header + chunk + "\r\n";
+            if (::send(fd, c.data(), static_cast<int>(c.size()), 0) <= 0) break;
+        }
+        const char* tail = "0\r\n\r\n";
+        ::send(fd, tail, 5, 0);
+    }
+    close_socket(fd);
+}
+
+ApiExchange ApiServer::handle(const std::string& method, const std::string& path, const std::string& query,
+                              const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
+                              bool is_loopback) {
+    return route(method, path, query, headers, body, is_loopback);
+}
+
+ApiExchange ApiServer::route(const std::string& method, const std::string& path, const std::string& /*query*/,
+                             const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
+                             bool is_loopback) {
+    ApiExchange ex;
+    if (!is_loopback && !config_.lan) {
+        ex.status = 403;
+        ex.body = error_body("LAN access is disabled (loopback only)", 403).dump();
+        return ex;
+    }
+    if (config_.require_token) {
+        std::string provided;
+        for (const auto& kv : headers) {
+            if (lower(kv.first) == "authorization" && kv.second.rfind("Bearer ", 0) == 0) {
+                provided = kv.second.substr(7);
+            }
+        }
+        if (!constant_time_equals(provided, config_.token)) {
+            ex.status = 401;
+            ex.body = error_body("missing or invalid bearer token", 401).dump();
+            return ex;
+        }
+    }
+    if (method == "GET" && path == "/api/version") return handle_version();
+    if (method == "GET" && path == "/api/tags") return handle_tags();
+    if (method == "GET" && path == "/api/ps") return handle_ps();
+    if (method == "POST" && path == "/api/show") return handle_show(body);
+    if (method == "POST" && path == "/api/generate") return handle_generate(body);
+    if (method == "POST" && path == "/api/chat") return handle_chat(body);
+    if (method == "POST" && path == "/api/pull") return handle_pull(body);
+    if (method == "DELETE" && path == "/api/delete") return handle_delete(body);
+    if (method == "GET" && path == "/v1/models") return handle_openai_models();
+    if (method == "POST" && path == "/v1/chat/completions") return handle_openai_chat(body);
+    if (method == "POST" && path == "/v1/images/generations") return handle_openai_images(body);
+    if (method == "GET" && path == "/") {
+        ex.body = Json::object().dump();
+        ex.body = "{\"name\":\"TegraNova AI Studio\",\"version\":\"" + std::string(kVersionString) +
+                  "\",\"ollama_compatible_endpoints\":[\"/api/tags\",\"/api/show\",\"/api/generate\",\"/api/chat\",\"/api/ps\",\"/api/version\"],\"not_implemented\":[\"/api/pull (requires Hugging Face)\",\"/v1/images/generations (M7)\"]}";
+        return ex;
+    }
+    ex.status = 404;
+    ex.body = error_body("no such endpoint: " + path, 404).dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_version() {
+    ApiExchange ex;
+    Json j = Json::object();
+    j["version"] = kVersionString;
+    ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_tags() {
+    ApiExchange ex;
+    Json arr = Json::array();
+    if (deps_.engine) {
+        const ModelInfo& info = deps_.engine->info();
+        Json m = Json::object();
+        m["name"] = config_.model_name;
+        m["model"] = config_.model_name;
+        m["modified_at"] = Clock::iso8601_now();
+        m["size"] = info.weight_bytes;
+        Json details = Json::object();
+        details["format"] = "gguf";
+        details["family"] = info.arch;
+        details["parameter_size"] = std::to_string(info.n_layer) + "L";
+        details["quantization_level"] = info.quantization;
+        m["details"] = details;
+        arr.push_back(m);
+    }
+    Json j = Json::object();
+    j["models"] = arr;
+    ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_ps() {
+    ApiExchange ex;
+    Json arr = Json::array();
+    if (deps_.engine) {
+        Json m = Json::object();
+        m["name"] = config_.model_name;
+        m["model"] = config_.model_name;
+        m["size"] = deps_.engine->memory_bytes();
+        m["digest"] = "";
+        m["details"] = Json::object();
+        m["expires_at"] = "never (process lifetime)";
+        arr.push_back(m);
+    }
+    Json j = Json::object();
+    j["models"] = arr;
+    ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_show(const std::string& body) {
+    ApiExchange ex;
+    auto req = Json::parse(body);
+    if (!req.ok()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    if (!deps_.engine) {
+        ex.status = 503;
+        ex.body = error_body("no model loaded", 503).dump();
+        return ex;
+    }
+    const ModelInfo& info = deps_.engine->info();
+    Json j = Json::object();
+    j["modelfile"] = "# TegraNova: model loaded directly from GGUF\nFROM " + info.path;
+    j["parameters"] = "temperature 0.7\ntop_k 40\ntop_p 0.95";
+    j["template"] = deps_.engine->tokenizer().chat_template_source();
+    Json details = Json::object();
+    details["format"] = "gguf";
+    details["family"] = info.arch;
+    details["families"] = Json::array({Json(info.arch)});
+    details["parameter_size"] = std::to_string(info.n_layer) + " layers";
+    details["quantization_level"] = info.quantization;
+    j["details"] = details;
+    j["model_info"] = info.to_json();
+    ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_generate(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    if (!deps_.engine) {
+        ex.status = 503;
+        ex.body = error_body("no model loaded", 503).dump();
+        return ex;
+    }
+    const Json& req = *parsed;
+    std::string prompt = req["prompt"].as_string("");
+    if (prompt.empty()) {
+        ex.status = 400;
+        ex.body = error_body("prompt is required", 400).dump();
+        return ex;
+    }
+    const bool stream = req["stream"].as_bool(true);
+    GenerationParams params = params_from_json(req["options"], GenerationParams{});
+    if (params.max_tokens <= 0) params.max_tokens = 128;
+    if (!req["system"].as_string("").empty()) {
+        prompt = deps_.engine->chat_template().format({{"system", req["system"].as_string("")}, {"user", prompt}});
+    }
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    if (stream) {
+        ex.stream = true;
+        ex.content_type = "application/x-ndjson";
+        std::vector<std::string> chunks;
+        const std::string model = config_.model_name;
+        auto stats = deps_.engine->generate_text(
+            prompt, params,
+            [&](int32_t, const std::string& piece) {
+                Json line = Json::object();
+                line["model"] = model;
+                line["created_at"] = now_iso();
+                line["response"] = piece;
+                line["done"] = false;
+                chunks.push_back(line.dump(-1) + "\n");
+                return true;
+            },
+            true);
+        if (!stats.ok()) {
+            Json line = Json::object();
+            line["error"] = stats.status.message;
+            chunks.push_back(line.dump(-1) + "\n");
+        } else {
+            Json line = Json::object();
+            line["model"] = model;
+            line["created_at"] = now_iso();
+            line["response"] = "";
+            line["done"] = true;
+            line["done_reason"] = stats->context_full ? "length" : "stop";
+            Json metrics = stats->to_json();
+            for (const auto& kv : metrics.members()) line[kv.first] = kv.second;
+            chunks.push_back(line.dump(-1) + "\n");
+        }
+        ex.chunks = std::move(chunks);
+        return ex;
+    }
+    std::string text;
+    auto stats = deps_.engine->generate_text(
+        prompt, params,
+        [&](int32_t, const std::string& piece) {
+            text += piece;
+            return true;
+        },
+        true);
+    if (!stats.ok()) {
+        ex.status = 500;
+        ex.body = error_body(stats.status.message, 500).dump();
+        return ex;
+    }
+    Json j = Json::object();
+    j["model"] = config_.model_name;
+    j["created_at"] = now_iso();
+    j["response"] = text;
+    j["done"] = true;
+    const Json stats_json = stats->to_json();
+    for (const auto& kv : stats_json.members()) j[kv.first] = kv.second;
+    ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_chat(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok() || !(*parsed)["messages"].is_array()) {
+        ex.status = 400;
+        ex.body = error_body("messages[] is required", 400).dump();
+        return ex;
+    }
+    if (!deps_.engine) {
+        ex.status = 503;
+        ex.body = error_body("no model loaded", 503).dump();
+        return ex;
+    }
+    std::vector<ChatMessage> messages;
+    const Json& arr = (*parsed)["messages"];
+    for (size_t i = 0; i < arr.size(); ++i) {
+        messages.push_back(ChatMessage{arr[i]["role"].as_string("user"), arr[i]["content"].as_string("")});
+    }
+    const std::string prompt = deps_.engine->chat_template().format(messages);
+    const bool stream = (*parsed)["stream"].as_bool(true);
+    GenerationParams params = params_from_json((*parsed)["options"], GenerationParams{});
+    if (params.max_tokens <= 0) params.max_tokens = 256;
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    if (stream) {
+        ex.stream = true;
+        ex.content_type = "application/x-ndjson";
+        std::vector<std::string> chunks;
+        const std::string model = config_.model_name;
+        std::string emitted;
+        auto stats = deps_.engine->generate_text(
+            prompt, params,
+            [&](int32_t, const std::string& piece) {
+                emitted += piece;
+                Json line = Json::object();
+                line["model"] = model;
+                line["created_at"] = now_iso();
+                Json msg = Json::object();
+                msg["role"] = "assistant";
+                msg["content"] = piece;
+                line["message"] = msg;
+                line["done"] = false;
+                chunks.push_back(line.dump(-1) + "\n");
+                return true;
+            },
+            true);
+        Json last = Json::object();
+        last["model"] = model;
+        last["created_at"] = now_iso();
+        Json msg = Json::object();
+        msg["role"] = "assistant";
+        msg["content"] = "";
+        last["message"] = msg;
+        last["done"] = true;
+        if (stats.ok()) {
+            last["done_reason"] = stats->context_full ? "length" : "stop";
+            const Json stats_json = stats->to_json();
+            for (const auto& kv : stats_json.members()) last[kv.first] = kv.second;
+        } else {
+            last["error"] = stats.status.message;
+        }
+        chunks.push_back(last.dump(-1) + "\n");
+        ex.chunks = std::move(chunks);
+        return ex;
+    }
+    std::string text;
+    auto stats = deps_.engine->generate_text(
+        prompt, params,
+        [&](int32_t, const std::string& piece) {
+            text += piece;
+            return true;
+        },
+        true);
+    if (!stats.ok()) {
+        ex.status = 500;
+        ex.body = error_body(stats.status.message, 500).dump();
+        return ex;
+    }
+    Json j = Json::object();
+    j["model"] = config_.model_name;
+    j["created_at"] = now_iso();
+    Json msg = Json::object();
+    msg["role"] = "assistant";
+    msg["content"] = text;
+    j["message"] = msg;
+    j["done"] = true;
+    const Json stats_json = stats->to_json();
+    for (const auto& kv : stats_json.members()) j[kv.first] = kv.second;
+    ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_pull(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    // Read into locals: a non-const operator[] on a missing key inserts into the
+    // member vector and may reallocate it, invalidating the other reference.
+    std::string name = (*parsed)["name"].as_string("");
+    if (name.empty()) name = (*parsed)["model"].as_string("");
+    if (name.empty()) {
+        ex.status = 400;
+        ex.body = error_body("name is required", 400).dump();
+        return ex;
+    }
+    if (!deps_.hf || !deps_.downloads) {
+        // Ollama-compatible shape but honest about the missing piece.
+        Json line = Json::object();
+        line["status"] = "pull requires a Hugging Face client and a download manager (not configured)";
+        line["error"] = line["status"];
+        ex.status = 501;
+        ex.body = line.dump(-1);
+        return ex;
+    }
+    // Accept "hf:repo/file.gguf", "repo/file.gguf" or "repo".
+    std::string spec = name;
+    if (spec.rfind("hf:", 0) == 0) spec = spec.substr(3);
+    const size_t slash = spec.find('/');
+    if (slash == std::string::npos) {
+        ex.status = 400;
+        ex.body = error_body("expected 'user/repo/file.gguf'", 400).dump();
+        return ex;
+    }
+    const size_t second = spec.find('/', slash + 1);
+    std::string repo = spec;
+    std::string file;
+    if (second != std::string::npos) {
+        repo = spec.substr(0, second);
+        file = spec.substr(second + 1);
+    }
+    auto info = deps_.hf->model_info(repo);
+    if (!info.ok()) {
+        Json line = Json::object();
+        line["status"] = info.status.message;
+        line["error"] = info.status.message;
+        ex.status = info.status.code == Code::Auth || info.status.code == Code::Permission ? 403 : 502;
+        ex.body = line.dump(-1);
+        return ex;
+    }
+    if (file.empty()) {
+        // Choose the smallest GGUF file as a sane default.
+        uint64_t best = UINT64_MAX;
+        for (const auto& f : info->files) {
+            if (fs::extension(f.name) != "gguf") continue;
+            if (f.size_bytes < best) {
+                best = f.size_bytes;
+                file = f.name;
+            }
+        }
+    }
+    if (file.empty()) {
+        ex.status = 404;
+        ex.body = error_body("no .gguf files in " + repo, 404).dump();
+        return ex;
+    }
+    HubFile chosen;
+    for (const auto& f : info->files)
+        if (f.name == file) chosen = f;
+    if (chosen.name.empty()) {
+        ex.status = 404;
+        ex.body = error_body("file not found in repo: " + file, 404).dump();
+        return ex;
+    }
+    DownloadTask task;
+    task.display_name = repo + "/" + file;
+    task.url = chosen.download_url.empty() ? deps_.hf->download_url(repo, "main", file) : chosen.download_url;
+    task.expected_sha256 = chosen.sha256;
+    task.expected_bytes = chosen.size_bytes;
+    task.model_id = repo;
+    task.file_name = file;
+    task.state = DownloadState::Queued;
+    auto enq = deps_.downloads->enqueue(std::move(task));
+    if (!enq.ok()) {
+        ex.status = 507;
+        ex.body = error_body(enq.status.message, 507).dump();
+        return ex;
+    }
+    ex.stream = true;
+    ex.content_type = "application/x-ndjson";
+    DownloadTask& stored = deps_.downloads->tasks()[*enq];
+    auto emit = [&](const std::string& status) {
+        Json line = Json::object();
+        line["status"] = status;
+        line["digest"] = repo + "/" + file;
+        line["total"] = stored.expected_bytes;
+        line["completed"] = stored.bytes_done;
+        ex.chunks.push_back(line.dump(-1) + "\n");
+    };
+    emit("pulling manifest");
+    Status run = deps_.downloads->run(stored, [&](const DownloadProgress& p) {
+        Json line = Json::object();
+        line["status"] = "downloading";
+        line["total"] = p.bytes_total;
+        line["completed"] = p.bytes_done;
+        ex.chunks.push_back(line.dump(-1) + "\n");
+    });
+    if (!run.ok()) {
+        Json line = Json::object();
+        line["status"] = "error: " + run.message;
+        line["error"] = run.message;
+        ex.chunks.push_back(line.dump(-1) + "\n");
+        return ex;
+    }
+    emit("verifying sha256 digest");
+    emit("writing manifest");
+    emit("success");
+    return ex;
+}
+
+ApiExchange ApiServer::handle_delete(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    std::string name = (*parsed)["model"].as_string("");
+    if (name.empty()) name = (*parsed)["name"].as_string("");
+    if (name.empty() || !deps_.engine) {
+        ex.status = 400;
+        ex.body = error_body("model is required", 400).dump();
+        return ex;
+    }
+    const std::string target = deps_.engine->info().path;
+    // Only delete files inside the configured data root and only GGUF model files.
+    const std::string root = config_.data_root;
+    if (root.empty() || target.rfind(root, 0) != 0 || fs::extension(target) != "gguf") {
+        ex.status = 403;
+        ex.body = error_body("refusing to delete a file outside the model directory", 403).dump();
+        return ex;
+    }
+    Status st = fs::remove_file(target);
+    if (!st.ok()) {
+        ex.status = 500;
+        ex.body = error_body(st.message, 500).dump();
+        return ex;
+    }
+    Json j = Json::object();
+    j["status"] = "deleted " + target;
+    ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_openai_models() {
+    ApiExchange ex;
+    Json j = Json::object();
+    j["object"] = "list";
+    Json data = Json::array();
+    if (deps_.engine) {
+        Json m = Json::object();
+        m["id"] = config_.model_name;
+        m["object"] = "model";
+        m["created"] = 0;
+        m["owned_by"] = "tegranova";
+        data.push_back(m);
+    }
+    j["data"] = data;
+    ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_openai_chat(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok() || !(*parsed)["messages"].is_array()) {
+        ex.status = 400;
+        ex.body = error_body("messages[] is required", 400).dump();
+        return ex;
+    }
+    if (!deps_.engine) {
+        ex.status = 503;
+        ex.body = error_body("no model loaded", 503).dump();
+        return ex;
+    }
+    std::vector<ChatMessage> messages;
+    for (size_t i = 0; i < (*parsed)["messages"].size(); ++i) {
+        messages.push_back(ChatMessage{(*parsed)["messages"][i]["role"].as_string("user"),
+                                       (*parsed)["messages"][i]["content"].as_string("")});
+    }
+    const std::string prompt = deps_.engine->chat_template().format(messages);
+    GenerationParams params = params_from_json((*parsed)["options"], GenerationParams{});
+    if ((*parsed)["max_tokens"].is_number()) params.max_tokens = static_cast<int32_t>((*parsed)["max_tokens"].as_int(128));
+    if ((*parsed)["temperature"].is_number()) params.temperature = static_cast<float>((*parsed)["temperature"].as_double(0.7));
+    const bool stream = (*parsed)["stream"].as_bool(false);
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    if (!stream) {
+        std::string text;
+        auto stats = deps_.engine->generate_text(
+            prompt, params,
+            [&](int32_t, const std::string& piece) {
+                text += piece;
+                return true;
+            },
+            true);
+        if (!stats.ok()) {
+            ex.status = 500;
+            ex.body = error_body(stats.status.message, 500).dump();
+            return ex;
+        }
+        Json j = Json::object();
+        j["id"] = "chatcmpl-tegranova";
+        j["object"] = "chat.completion";
+        j["created"] = 0;
+        j["model"] = config_.model_name;
+        Json choice = Json::object();
+        choice["index"] = 0;
+        Json msg = Json::object();
+        msg["role"] = "assistant";
+        msg["content"] = text;
+        choice["message"] = msg;
+        choice["finish_reason"] = stats->context_full ? "length" : "stop";
+        j["choices"] = Json::array({choice});
+        Json usage = Json::object();
+        usage["prompt_tokens"] = stats->prompt_tokens;
+        usage["completion_tokens"] = stats->generated_tokens;
+        usage["total_tokens"] = stats->prompt_tokens + stats->generated_tokens;
+        j["usage"] = usage;
+        ex.body = j.dump();
+        return ex;
+    }
+    ex.stream = true;
+    ex.content_type = "text/event-stream";
+    auto stats = deps_.engine->generate_text(
+        prompt, params,
+        [&](int32_t, const std::string& piece) {
+            Json j = Json::object();
+            j["id"] = "chatcmpl-tegranova";
+            j["object"] = "chat.completion.chunk";
+            j["model"] = config_.model_name;
+            Json choice = Json::object();
+            choice["index"] = 0;
+            Json delta = Json::object();
+            delta["content"] = piece;
+            choice["delta"] = delta;
+            choice["finish_reason"] = nullptr;
+            j["choices"] = Json::array({choice});
+            ex.chunks.push_back("data: " + j.dump(-1) + "\n\n");
+            return true;
+        },
+        true);
+    Json done = Json::object();
+    Json choice = Json::object();
+    choice["index"] = 0;
+    choice["delta"] = Json::object();
+    choice["finish_reason"] = stats.ok() && stats->context_full ? "length" : "stop";
+    done["choices"] = Json::array({choice});
+    ex.chunks.push_back("data: " + done.dump(-1) + "\n\n");
+    ex.chunks.push_back("data: [DONE]\n\n");
+    return ex;
+}
+
+ApiExchange ApiServer::handle_openai_images(const std::string&) {
+    ApiExchange ex;
+    ex.status = 501;
+    Json j = Json::object();
+    Json err = Json::object();
+    err["message"] =
+        "Image generation is not implemented yet (milestone M7). TegraNova does not fake image output.";
+    err["type"] = "not_implemented";
+    j["error"] = err;
+    ex.body = j.dump();
+    return ex;
+}
+
+}  // namespace tn

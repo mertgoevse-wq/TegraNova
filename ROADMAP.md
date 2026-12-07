@@ -1,0 +1,115 @@
+# ROADMAP.md — TegraNova AI Studio
+
+Version 0.1.0, 2026-12-07. Evidence levels follow the project vocabulary. A milestone is only
+"done" at the level stated; nothing here is `HARDWARE_TESTED` or `VERIFIED` because no console
+has run this code yet.
+
+Legend: `DONE` = implemented and host-tested; `PARTIAL` = implemented in part; `RESEARCH` =
+documented only; `BLOCKED` = needs hardware/credentials.
+
+## M0 — Hardware discovery — **PARTIAL / CROSS_COMPILED**
+
+Delivered:
+- `TegraNovaDiag.nro` (414 KB) prints a console report and writes `diagnostics/report.json`.
+- Collects: SoC/board string, HOS version (`hosversionGet` + `HOSVER_*`), core mask
+  (`InfoType_CoreMask`; logical cores documented as 4), NEON/FP16 capability, applet vs
+  application mode (`appletGetAppletType`), operation mode (handheld/docked), heap size
+  (`svcGetInfo` HeapSize/TotalMemoryAvailable), free SD space, SD read throughput probe,
+  available services (nifm/socket/clkrst), and a documented-vs-measured split for GPU data.
+- Every field is tagged `measured`, `documented`, `derived` or `unavailable`.
+- CPU/GPU microbenchmark: CPU integer/FP32/NEON dot loops are implemented; a GPU microbenchmark
+  is **not** (no compute backend).
+
+Missing / next: on-console run, recorded report in `docs/`, temperature if `clkrst`/`ts` allows,
+sequential read/write throughput numbers from a real SD card.
+
+## M1 — Application foundation — **DONE (host) / CROSS_COMPILED**
+
+- libnx lifecycle, NRO packaging with icon (256×256 JPG) and NACP (title/author/version).
+- Native graphical shell on the libnx framebuffer, pad + touch + swkbd, 15 screens.
+- SD storage management, atomic settings/log/chat persistence, background generation thread,
+  cancellation, graceful exit on +.
+- Host harness (`tegranova ui`) renders the identical widget tree to PNG.
+- nxlink deployment documented; boot config untouched.
+
+## M2 — CPU inference — **DONE on host / CROSS_COMPILED for Switch**
+
+- GGUF reader, 10 quant formats, llama/qwen2/qwen3 forward pass, KV cache reuse, chat templates,
+  streaming, cancellation, unload, sampling controls, system prompts, seeds.
+- Real parity check against llama.cpp: greedy `" Paris. Paris is the largest city in France and"`.
+- Measured host throughput in BENCHMARKS.md.
+- LoRA: manifest + compatibility checks only; tensor application is **not implemented**.
+
+Acceptance still open: a token generated on physical Switch hardware. Procedure in HANDOFF.md.
+
+## M3 — GPU acceleration — **RESEARCH**
+
+- `deko3d` and `vulkan` backends implement the interface, report `NotImplemented`, and are never
+  selected. `choose_backend()` always returns CPU.
+- GPU_OPERATOR_MATRIX.md lists every operator with feasibility, data layout, expected bottleneck
+  and verification method; docs/upstream-research.md records deko3d/NVK/mesa-switch status.
+- No Vulkan ICD ships with Atmosphère; NVK under Horizon is unproven. Do not advertise GPU.
+
+## M4 — Hybrid runtime and memory — **PARTIAL**
+
+- Arena allocator, preflight (weights + KV + scratch + UI), hard refusal on insufficient memory,
+  96 MiB reserve, applet vs application budgets, performance profiles, thermal/power notes.
+- mmap on Horizon: **not available** in the way desktop uses it; the design is explicit bounded
+  buffers, not fake paging. Tensor streaming from SD is **PLANNED** and unimplemented.
+- Layer/operator offload: interface only (no GPU backend to offload to).
+
+## M5 — Hugging Face and Civitai hub — **DONE on host / not enabled on device**
+
+- Search, trending, filters, model detail, file lists, licences, revisions, gated flags.
+- Download queue with resume (HTTP Range), pause/cancel/retry+backoff, SHA-256, size check,
+  atomic completion, free-space preflight, deletion, offline metadata cache, token auth.
+- Live HF search verified on the Windows host (WinHTTP, TLS).
+- On Switch: plain sockets only; HTTPS needs mbedTLS, which is **not** compiled in yet, so the
+  device build reports "TLS not enabled" instead of pretending to browse.
+
+## M6 — Native UI — **DONE (host) / CROSS_COMPILED**
+
+15 screens (Dashboard, Chat, Image, Video, Hugging Face, Civitai, Models, Downloads, LoRA,
+Extensions, Hardware, Benchmarks, Settings, Logs, Diagnostics), 4 themes, EN/DE, controller-first
+with visible focus, touch targets, Simple/Expert mode, live status line, honest disabled cards.
+Screenshots: `docs/screens/*.png` and `docs/screens/de/*.png`.
+
+## M7 — Image generation — **RESEARCH / UI SHELL**
+
+No diffusion engine. The Image Studio screen shows the planned pipeline and disables generation.
+`/v1/images/generations` returns 501. Required work: port a minimal UNet/VAE/CLIP stack
+(smallest SD1.x or Tiny SD), quantised weights, sequential component loading, VAE tiling,
+attention slicing, 128×128 first. Any claim before a real image exists is forbidden.
+
+## M8 — LoRA and extensions — **PARTIAL**
+
+- Manifest format, family matching, memory checks, safe-format policy (safetensors/GGUF only,
+  no pickle), classification of extension compatibility.
+- LoRA runtime application, ControlNet, textual inversion: **not implemented**.
+- Declarative workflow format: specified, no executor.
+
+## M9 — Video — **RESEARCH**
+
+- UI shell and SD frame layout (`outputs/frames/`). Stage A procedural frame writing is planned;
+  no temporal diffusion, no AnimateDiff, no encoder. Do not call transitions "AI video".
+
+## M10 — Local API — **DONE on host / implemented in shared code**
+
+- Ollama-shaped endpoints, SSE/NDJSON streaming, token auth, loopback default, LAN opt-in with
+  visible status, honest 501s for pull/images, desktop CLI companion (`list/search/pull/run/chat/
+  generate/benchmark/status` — where `search/pull` need network and a configured hub).
+- Not enabled inside the Switch NRO yet: no TLS/HTTP server start path on device; the API dies
+  with the process by design.
+
+## Version plan
+
+- **0.1.0 (this release):** CPU-first native foundation, M0/M1/M2/M5/M6/M10 host-level, honest
+  stubs elsewhere.
+- **0.2.0:** on-console validation of M0/M1/M2, mbedTLS in the Switch build, in-app hub on
+  device, LoRA application for llama/qwen.
+- **0.3.0:** deko3d compute kernels for matmul/RMSNorm/softmax with numerical parity harness;
+  backend selection stays CPU-by-default until parity and speed are proven.
+- **0.4.0:** smallest diffusion path at 128×128, or a documented blocker with reproducible
+  evidence.
+- **Later:** video research, extension workflow executor, more architectures (gemma/phi) if
+  memory allows.

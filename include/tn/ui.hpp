@@ -1,0 +1,265 @@
+// Native UI shell: state model, input handling and the shared renderer used by
+// the Switch app and by host screenshot rendering.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "tn/canvas.hpp"
+#include "tn/config.hpp"
+#include "tn/engine.hpp"
+#include "tn/font.hpp"
+#include "tn/platform.hpp"
+#include "tn/theme.hpp"
+
+namespace tn {
+
+enum class Lang { En, De };
+
+enum class Screen : int {
+    Dashboard = 0,
+    Chat,
+    Image,
+    Video,
+    HuggingFace,
+    Civitai,
+    Models,
+    Downloads,
+    Lora,
+    Extensions,
+    Hardware,
+    Benchmarks,
+    Settings,
+    Logs,
+    Diagnostics,
+    Count
+};
+
+const char* screen_slug(Screen s);
+bool screen_from_slug(const std::string& slug, Screen* out);
+const char* screen_title(Screen s, Lang lang);
+
+struct UiChatMessage {
+    std::string role;  // user | assistant | system
+    std::string text;
+    std::string meta;
+};
+
+struct UiModelRow {
+    std::string name;
+    std::string arch;
+    std::string quant;
+    std::string size_text;
+    std::string compat;       // badge text, already localized
+    int compat_level = 0;     // 0 verified, 1 expected, 2 experimental, 3 blocked
+    std::string path;
+    std::string state;
+};
+
+struct UiDownloadRow {
+    std::string name;
+    std::string detail;
+    uint64_t done = 0;
+    uint64_t total = 0;
+    double speed_bps = 0;
+    std::string state;
+};
+
+struct UiHubRow {
+    std::string id;
+    std::string meta;
+    std::string badge;
+    int badge_level = 0;
+    std::string size_text;
+    std::string license;
+};
+
+struct UiBenchmarkRow {
+    std::string model;
+    std::string quant;
+    std::string backend;
+    int threads = 4;
+    double pp_tps = 0;
+    double tg_tps = 0;
+    std::string memory;
+    std::string note;
+};
+
+struct UiLogRow {
+    std::string time;
+    std::string level;
+    std::string message;
+};
+
+struct UiStat {
+    std::string label;
+    std::string value;
+    std::string note;
+    int tone = 0;  // 0 neutral, 1 accent, 2 success, 3 warn, 4 danger
+};
+
+struct UiState {
+    Lang lang = Lang::En;
+    std::string theme_name = "midnight";
+    bool simple_mode = false;
+    bool docked = false;
+    std::string mode_label = "Handheld";
+    Screen screen = Screen::Dashboard;
+    int focus = 0;
+    int selection = 0;
+    float scroll = 0.0f;
+
+    // Identity
+    std::string app_version = "0.1.0";
+    std::string device_name = "Nintendo Switch V1 (Erista)";
+    std::string device_note = "Atmosphère / Horizon OS";
+    bool hardware_measured = false;
+
+    // Model / engine
+    bool model_loaded = false;
+    std::string model_name;
+    std::string model_arch;
+    std::string model_quant;
+    std::string model_size_text;
+    std::string model_path;
+    int context = 0;
+    int threads = 0;
+    double pp_tps = 0.0;
+    double tg_tps = 0.0;
+    int prompt_tokens = 0;
+    int generated_tokens = 0;
+    double last_generation_s = 0.0;
+
+    // Resources
+    std::string ram_text = "—";
+    std::string ram_free_text = "—";
+    std::string storage_text = "—";
+    std::string cpu_clock_text = "—";
+    std::string temperature_text = "—";
+    std::string backend_name = "CPU";
+    std::string backend_detail = "ARM NEON / scalar fallback";
+    std::string profile = "Balanced";
+
+    // Content
+    std::vector<UiChatMessage> chat;
+    std::string composer = "Ask anything about this build...";
+    std::vector<UiModelRow> models;
+    std::vector<UiDownloadRow> downloads;
+    std::vector<UiHubRow> hf_results;
+    std::vector<UiHubRow> civitai_results;
+    std::string hub_query;
+    std::vector<UiBenchmarkRow> benchmarks;
+    std::vector<UiLogRow> logs;
+    std::vector<UiStat> dashboard_stats;
+    std::vector<UiStat> hardware_stats;
+    std::vector<UiStat> diagnostic_stats;
+    std::vector<std::string> activities;
+
+    // Capability flags (honest: only ever true when implemented and tested)
+    bool online = false;
+    bool api_running = false;
+    bool image_engine = false;
+    bool video_engine = false;
+    bool hub_configured = false;
+    std::string notice;
+    std::string notice_tone;  // info | warn | danger | success
+    int tab = 0;
+    int dialog = 0;  // 0 none, 1 help, 2 quit
+};
+
+struct InputState {
+    float lx = 0.0f, ly = 0.0f;
+    bool a = false, b = false, plus = false, minus = false;
+    bool left = false, right = false, up = false, down = false;
+    bool touch_down = false, touch_up = false;
+    float touch_x = 0.0f, touch_y = 0.0f;
+    bool l = false, r = false;
+};
+
+class UiRenderer {
+public:
+    UiRenderer(UiState& state, const Font& font);
+    void render(Canvas& canvas);
+    // Handles navigation for one input snapshot. Returns true when the state
+    // changed and the UI needs a redraw.
+    bool handle_input(const InputState& input, float width, float height);
+
+private:
+    float S(float v) const { return v * scale_; }
+    Rect content_area() const;
+    void draw_sidebar(Canvas& c);
+    void draw_topbar(Canvas& c);
+    void draw_screen(Canvas& c);
+
+    void draw_dashboard(Canvas& c);
+    void draw_chat(Canvas& c);
+    void draw_image(Canvas& c);
+    void draw_video(Canvas& c);
+    void draw_hub(Canvas& c, bool civitai);
+    void draw_models(Canvas& c);
+    void draw_downloads(Canvas& c);
+    void draw_lora(Canvas& c);
+    void draw_extensions(Canvas& c);
+    void draw_hardware(Canvas& c);
+    void draw_benchmarks(Canvas& c);
+    void draw_settings(Canvas& c);
+    void draw_logs(Canvas& c);
+    void draw_diagnostics(Canvas& c);
+
+    // Widgets
+    void card(Canvas& c, Rect r, bool raised = false, bool interactive = false);
+    void section_label(Canvas& c, Rect r, const std::string& text);
+    void title(Canvas& c, Rect r, const std::string& text, float size);
+    void body(Canvas& c, Rect r, const std::string& text);
+    void badge(Canvas& c, Rect r, const std::string& text, int tone);
+    void button(Canvas& c, Rect r, const std::string& text, bool primary, bool enabled = true);
+    void progress(Canvas& c, Rect r, float t, Color color);
+    void stat_card(Canvas& c, Rect r, const UiStat& stat);
+    void empty_state(Canvas& c, Rect r, const std::string& heading, const std::string& sub);
+    void key_value(Canvas& c, Rect r, const std::string& k, const std::string& v);
+    void paragraph(Canvas& c, Rect r, const std::string& text, Color color, float size);
+    void icon(Canvas& c, int id, Rect r, Color color);
+    void chip(Canvas& c, Rect r, const std::string& text, bool active, bool small = false);
+    void table_header(Canvas& c, Rect r, const std::vector<std::string>& cols, const std::vector<float>& weights);
+    void status_dot(Canvas& c, float x, float y, Color color);
+
+    std::string T(const char* en, const char* de) const { return state_.lang == Lang::De ? de : en; }
+    void draw_sidebar_item(Canvas& c, Rect r, int index, const char* label_en, const char* label_de, int icon_id);
+
+    UiState& state_;
+    const Font& font_;
+    Theme theme_;
+    float scale_ = 1.0f;
+    float width_ = 1280.0f;
+    float height_ = 720.0f;
+    int focus_index_ = 0;
+    float scroll_ = 0.0f;
+    bool nav_visible_ = true;
+};
+
+// Builds the sidebar entries (used by input navigation and tests).
+std::vector<Screen> visible_screens(const UiState& state);
+
+// State assembly shared by the Switch app, the host `ui` command and tests.
+struct UiStateInput {
+    const HardwareProfile* hw = nullptr;
+    const Paths* paths = nullptr;
+    const Settings* settings = nullptr;
+    Engine* engine = nullptr;
+    Screen screen = Screen::Dashboard;
+    Lang lang = Lang::En;
+    bool docked = false;
+    std::string chat_prompt;
+    int max_tokens = 64;
+};
+
+UiState build_ui_state(const UiStateInput& input);
+
+// Renders one frame with the embedded font and writes a PNG (host only).
+bool render_ui_png(UiState& state, int width, int height, const std::string& path, std::string* error = nullptr);
+// Renders into an existing canvas (used by the Deko3D texture upload).
+void render_ui_canvas(UiState& state, const Font& font, Canvas& canvas);
+
+}  // namespace tn

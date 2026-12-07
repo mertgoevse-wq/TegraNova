@@ -1,0 +1,39 @@
+# Build outputs
+build/
+out/
+*.o
+*.d
+*.elf
+*.nro
+*.nacp
+*.map
+switch/app/build/
+switch/diag/build/
+switch/app/TegraNova.nro
+switch/diag/TegraNovaDiag.nro
+
+# Release staging (dist/switch and dist/*.zip are release artifacts, kept on purpose)
+dist/pkg/
+
+# Large model weights are never committed
+testdata/models/
+*.gguf
+*.safetensors
+*.ckpt
+*.pt
+*.bin
+
+# Local settings and secrets
+config/settings.json
+**/.env
+**/.env.*
+*.pem
+!third_party/cacert.pem
+
+# Editor / OS
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+desktop.ini

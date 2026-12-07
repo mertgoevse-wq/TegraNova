@@ -1,0 +1,69 @@
+# NEXT_ACTION.md
+
+Ordered, executable. Each item has an acceptance check. Do the first unblocked item; update this
+file and PROJECT_STATE.md when it is done.
+
+## 1. On-console acceptance of M0 + M1 + M2 (needs hardware)
+
+1. Copy `dist/TegraNova-Switch-v0.1.0.zip` contents to the SD root.
+2. Launch `TegraNovaDiag.nro`; wait for the report; press +.
+3. Copy `sdmc:/switch/TegraNova/diagnostics/report.json` back to the PC.
+4. Launch `TegraNova.nro` in **applet mode** and again via **title override** (hold R on a game).
+5. Load `models/llm/SmolLM2-135M-Instruct-Q8_0.gguf`, open Chat, ask one question, press B during
+   generation once, then Y for the benchmark.
+6. Record: tok/s (pp + tg), peak memory as reported by the app, mode (applet/application),
+   HOS/Atmosphère version, SD card model, thermals if the diag reports them.
+
+Acceptance: a real generated sentence and a benchmark record exist in `benchmarks/latest.json`
+on the SD card, and the report is committed under `docs/hardware/` with the hashes.
+
+## 2. Enable TLS in the Switch build
+
+- Link `switch-mbedtls` and `switch-curl`-free plain sockets with `TEGRANOVA_WITH_MBEDTLS`.
+- Embed a CA bundle (Mozilla, `third_party/cacert.pem`), record its licence.
+- Implement `PosixTransport` TLS handshake + certificate verification (hostname check).
+- Acceptance: `tegranova` NRO performs a live HF search on the console; failure paths (no
+  network, bad cert) show explicit messages; no token in logs.
+
+## 3. Start the API server inside the NRO (optional, visible, loopback)
+
+- Reuse `ApiServer::handle()` behind a libnx socket thread; bind 127.0.0.1 by default.
+- Settings screen: off/on, port, LAN toggle with token generation + display, warning that the
+  service dies with the app.
+- Acceptance: `curl` from another device fails unless LAN+token; loopback works while the app is
+  open; server stops cleanly on exit.
+
+## 4. LoRA application for llama/qwen
+
+- Parse safetensors adapter, match `base_model`, apply low-rank update in the projection path with
+  a per-adapter strength, unload cleanly.
+- Acceptance: host test with a tiny synthetic adapter changes logits deterministically; memory
+  preflight accounts for adapter bytes; UI only enables "Apply" when supported.
+
+## 5. deko3d compute spike (research → implementation)
+
+- First kernels: buffer fill/copy, FP32 mat-vec, RMSNorm, softmax. Numerical parity vs CPU.
+- Acceptance: parity within 1e-4 relative on random data, measured timing vs CPU on the same
+  console, backend still not auto-selected.
+
+## 6. Smallest diffusion path
+
+- Port only the minimal SD1.x UNet/VAE/CLIP needed for 128×128, quantised, sequential component
+  loading, VAE tiling.
+- Acceptance: one image written to `outputs/images/` on hardware, with seed/settings metadata and
+  peak memory; if blocked, record the exact failing operator/allocation.
+
+## 7. Housekeeping
+
+- Add `LICENSE` full text (GPL-3.0) next to the SPDX headers.
+- CI: GitHub Actions job for host build + tests on Ubuntu (CMake, no MSVC-specific code) and a
+  devkitPro container cross-compile.
+- Fuzz `gguf.cpp` metadata parser with libFuzzer on host (corpus: real GGUFs + truncations).
+
+## Known traps for the next agent
+
+- Build Switch from a space-free path (`/root/tnbuild`), copy NROs back, regenerate
+  `dist/SHA256SUMS` via `scripts/package_switch.sh`.
+- `hosversionGet()` + `HOSVER_*` macros; no `hosversionGetMajor`.
+- Use `tn::Result`/`::Result` explicitly inside `switch/app`.
+- Do not iterate `json.to_json().members()` without binding the `Json` first.

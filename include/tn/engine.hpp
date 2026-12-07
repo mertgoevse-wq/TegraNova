@@ -1,0 +1,187 @@
+// CPU transformer inference engine (llama / qwen2 / qwen3 architectures).
+//
+// Design notes:
+//  * Weights stay quantised in one contiguous, 64-byte aligned blob.
+//  * Activations are fp32; quantised matvec fuses dequant with the dot product.
+//  * KV cache is fp32, laid out [layer][position][kv_head][head_dim].
+//  * Everything is exception-free and allocation-free after load.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "tn/gguf.hpp"
+#include "tn/json.hpp"
+#include "tn/platform.hpp"
+#include "tn/status.hpp"
+#include "tn/thread_pool.hpp"
+#include "tn/tokenizer.hpp"
+
+namespace tn {
+
+struct ModelInfo {
+    std::string arch;
+    std::string name;
+    std::string path;
+    uint32_t n_layer = 0;
+    uint32_t n_embd = 0;
+    uint32_t n_head = 0;
+    uint32_t n_head_kv = 0;
+    uint32_t n_ff = 0;
+    uint32_t n_vocab = 0;
+    uint32_t n_ctx_train = 0;
+    uint32_t head_dim = 0;
+    uint32_t n_rot = 0;
+    double rope_theta = 10000.0;
+    double rms_eps = 1e-5;
+    std::string rope_scaling = "none";
+    double rope_factor = 1.0;
+    double rope_low_freq = 1.0;
+    double rope_high_freq = 4.0;
+    uint32_t rope_orig_ctx = 0;
+    bool tied_output = true;
+    bool qk_norm = false;
+    bool has_attention_bias = false;
+    uint64_t weight_bytes = 0;
+    uint64_t tensor_bytes = 0;
+    uint64_t kv_bytes = 0;
+    uint64_t scratch_bytes = 0;
+    double bits_per_weight = 0.0;
+    std::string quantization;
+    std::string chat_format;
+    uint32_t n_ctx_configured = 0;
+    std::vector<std::string> warnings;
+
+    Json to_json() const;
+};
+
+struct GenerationParams {
+    int32_t max_tokens = 128;
+    float temperature = 0.7f;
+    float top_p = 0.95f;
+    float min_p = 0.0f;
+    int32_t top_k = 40;
+    float repeat_penalty = 1.0f;  // llama.cpp completion default; chat sets ~1.1
+    int32_t repeat_last_n = 64;
+    uint64_t seed = 0;  // 0 = derive from time
+    std::vector<std::string> stop_strings;
+};
+
+struct GenerationStats {
+    uint32_t prompt_tokens = 0;
+    uint32_t generated_tokens = 0;
+    double load_time_s = 0.0;
+    double pp_time_s = 0.0;
+    double tg_time_s = 0.0;
+    uint64_t peak_memory_bytes = 0;
+    bool context_full = false;
+    bool cancelled = false;
+
+    double prompt_tokens_per_s() const { return pp_time_s > 0 ? prompt_tokens / pp_time_s : 0.0; }
+    double gen_tokens_per_s() const { return tg_time_s > 0 ? generated_tokens / tg_time_s : 0.0; }
+    Json to_json() const;
+};
+
+// Called for every generated token; return false to stop generation.
+using TokenCallback = std::function<bool(int32_t id, const std::string& text)>;
+using CancelFn = std::function<bool()>;
+
+class Engine {
+public:
+    struct Options {
+        uint32_t n_threads = 0;   // 0 = auto
+        uint32_t n_ctx = 0;       // 0 = min(n_ctx_train, 2048)
+        bool keep_file_open = false;
+        bool verbose = false;
+    };
+
+    ~Engine();
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    static Result<std::unique_ptr<Engine>> load(const std::string& path, const Options& options,
+                                                const HardwareProfile* hw = nullptr);
+
+    const ModelInfo& info() const { return info_; }
+    const Tokenizer& tokenizer() const { return tokenizer_; }
+    const ChatTemplate& chat_template() const { return chat_template_; }
+    uint32_t n_ctx() const { return info_.n_ctx_configured; }
+    uint32_t position() const { return pos_; }
+    uint64_t memory_bytes() const;
+
+    void reset();
+    void cancel();
+    bool cancelled() const { return cancel_.load(std::memory_order_relaxed); }
+    void clear_cancel() { cancel_.store(false); }
+
+    // Evaluates tokens at start_pos (KV cache must already contain [0,start_pos)).
+    VoidResult eval(const std::vector<int32_t>& tokens, uint32_t start_pos);
+    const std::vector<float>& logits() const { return logits_; }
+
+    // Streams a completion for already-tokenised prompt ids.
+    Result<GenerationStats> generate_ids(const std::vector<int32_t>& prompt, const GenerationParams& params,
+                                         const TokenCallback& on_token, const CancelFn& should_cancel = nullptr);
+    Result<GenerationStats> generate_text(const std::string& prompt, const GenerationParams& params,
+                                          const TokenCallback& on_token, bool add_special = true,
+                                          const CancelFn& should_cancel = nullptr);
+
+    // Picks the next token from the current logits (exposed for tests/benchmarks).
+    int32_t sample(const GenerationParams& params, const std::vector<int32_t>& recent) const;
+
+    // Reference logits for a fixed prompt without sampling (test/verification).
+    Result<std::vector<float>> logits_for(const std::vector<int32_t>& tokens);
+
+private:
+    Engine() = default;
+    struct TensorRef {
+        const uint8_t* data = nullptr;
+        gguf::TensorType type = gguf::TensorType::F32;
+        uint64_t rows = 0;
+        uint64_t cols = 0;
+        bool present() const { return data != nullptr; }
+    };
+    struct Layer {
+        TensorRef attn_norm, attn_q, attn_k, attn_v, attn_out, ffn_norm, ffn_gate, ffn_up, ffn_down;
+        TensorRef attn_q_bias, attn_k_bias, attn_v_bias;
+        TensorRef q_norm, k_norm;
+    };
+
+    Status bind_tensors();
+    TensorRef bind(const std::string& name, uint64_t rows, uint64_t cols, bool required);
+    VoidResult embed_row(int32_t token, float* out) const;
+    void rmsnorm(const float* x, const float* w, float* out, uint32_t n) const;
+    void rope(float* q, float* k, uint32_t pos) const;
+    void attention(uint32_t layer, const float* q, float* out, uint32_t n_past) const;
+    void matvec(const TensorRef& w, const float* x, float* y, const char* what) const;
+    int32_t select_token(const GenerationParams& params, const std::vector<int32_t>& recent) const;
+
+    gguf::File file_;
+    Tokenizer tokenizer_;
+    ChatTemplate chat_template_;
+    ModelInfo info_;
+
+    std::vector<uint8_t> blob_;
+    std::vector<uint64_t> tensor_offsets_;
+    std::vector<Layer> layers_;
+    TensorRef tok_embd_, out_norm_, out_weight_;
+    std::vector<float> rope_inv_freq_;
+    std::vector<float> rope_attn_factor_;
+
+    mutable ThreadPool pool_;
+    std::vector<float> x_, hb_, hb2_, q_, k_, v_, attn_out_, gate_, up_, ff_, logits_;
+    mutable std::vector<float> attn_scores_;
+    std::vector<float> k_cache_, v_cache_;
+    uint32_t pos_ = 0;
+    std::atomic<bool> cancel_{false};
+    mutable std::mt19937_64 rng_{std::random_device{}()};
+    bool bind_error_ = false;
+    std::string bind_error_message_;
+};
+
+}  // namespace tn

@@ -1,0 +1,56 @@
+// TegraNova M0 diagnostic NRO.
+//
+// Prints the measured platform report and writes diagnostics/report.json to the
+// SD card. It never claims a value it did not read: each line carries its
+// source (measured / documented / assumed / unavailable).
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <switch.h>
+
+#include <cstdio>
+#include <memory>
+#include <string>
+
+#include "tn/config.hpp"
+#include "tn/diag.hpp"
+#include "tn/fs.hpp"
+#include "tn/log.hpp"
+#include "tn/platform.hpp"
+#include "tn/version.hpp"
+
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+    consoleInit(nullptr);
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeDefault(&pad);
+
+    auto platform = tn::create_platform();
+    const tn::HardwareProfile hw = platform->detect();
+    const tn::Paths paths = tn::Paths::from_root(platform->data_dir());
+    paths.ensure_all();
+    tn::Log::instance().set_file(tn::fs::join(paths.logs, "diag.log"), false);
+
+    const tn::DiagReport report = tn::collect_diagnostics(hw, "devkitA64");
+    const std::string out = tn::fs::join(paths.diagnostics, "report.json");
+    const tn::Status st = report.write(out);
+
+    std::printf("\x1b[2J");
+    std::printf("%s %s - M0 platform diagnostics\n\n", tn::kProductName, tn::kVersionString);
+    std::printf("%s\n", report.to_text().c_str());
+    if (st.ok()) {
+        std::printf("\nJSON written to %s\n", out.c_str());
+    } else {
+        std::printf("\nJSON export failed: %s\n", st.message.c_str());
+    }
+    std::printf("\nPress + to exit.\n");
+    consoleUpdate(nullptr);
+
+    while (appletMainLoop()) {
+        padUpdate(&pad);
+        if (padGetButtonsDown(&pad) & HidNpadButton_Plus) break;
+        consoleUpdate(nullptr);
+    }
+    consoleExit(nullptr);
+    return 0;
+}
