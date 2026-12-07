@@ -144,6 +144,14 @@ struct UiState {
 
     // Content
     std::vector<UiChatMessage> chat;
+    std::string chat_title;
+    size_t chat_archived = 0;
+    float chat_scroll = 0;
+    std::vector<std::string> lora_files;
+    size_t lora_selection = 0;
+    std::string active_lora;
+    std::vector<std::string> prompt_templates;
+    size_t template_selection = 0;
     std::string composer = "Ask anything about this build...";
     std::vector<UiModelRow> models;
     std::vector<UiDownloadRow> downloads;
@@ -251,6 +259,7 @@ struct UiStateInput {
     const HardwareProfile* hw = nullptr;
     const Paths* paths = nullptr;
     const Settings* settings = nullptr;
+    const std::vector<UiModelRow>* installed_models = nullptr;
     Engine* engine = nullptr;
     Screen screen = Screen::Dashboard;
     Lang lang = Lang::En;

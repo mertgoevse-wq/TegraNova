@@ -36,7 +36,8 @@ on the SD card, and the report is committed under `docs/hardware/` with the hash
 ## 4. LoRA application for llama/qwen
 
 - CPU LoRA through the host CLI is covered with generated llama and qwen2 GGUF fixtures.
-- Remaining acceptance: select, apply and unload supported adapters in the console UI and enforce preflight before activation.
+- The console UI now lists local GGUF adapters and uses the existing engine checks when applying or removing one. Verify that the adapter changes a response, and then restore the base model on real hardware.
+- Verify archive persistence across restart: create two chats with Y, switch with L/R, exit, then reopen. Open an UTF-8 prompt template from Extensions and edit before sending.
 
 ## 5. deko3d operator evaluation
 

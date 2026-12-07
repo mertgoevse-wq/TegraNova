@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <switch.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -16,6 +17,7 @@
 #include "tn/benchmark.hpp"
 #include "tn/chat.hpp"
 #include "tn/chat_history.hpp"
+#include "tn/compat.hpp"
 #include "tn/config.hpp"
 #include "tn/diag.hpp"
 #include "tn/engine.hpp"
@@ -41,8 +43,16 @@ std::unique_ptr<Engine> g_engine;
 UiState g_state;
 Screen g_screen = Screen::Dashboard;
 int g_selected_model = 0;
+bool g_models_scanned = false;
 std::vector<std::string> g_model_paths;
-std::vector<UiChatMessage> g_chat;  // survives refresh_state(), persisted to chats/session.json
+std::vector<UiChatMessage> g_chat;
+ChatSession g_session;
+std::vector<std::string> g_chat_files;
+std::vector<std::string> g_lora_files;
+size_t g_lora_selection = 0;
+float g_chat_scroll = 0;
+std::vector<std::string> g_templates;
+size_t g_template_selection = 0;
 bool g_generating = false;
 const HardwareProfile* g_hw = nullptr;
 const Paths* g_paths = nullptr;
@@ -62,6 +72,7 @@ void blit(Canvas& canvas, u32 stride) {
 void draw_frame(Canvas& canvas) {
     g_state.screen = g_screen;
     render_ui_canvas(g_state, g_font, canvas);
+    if (g_screen == Screen::Chat) g_chat_scroll = g_state.chat_scroll;
     u32 stride = 0;
     blit(canvas, stride);
 }
@@ -78,11 +89,12 @@ bool init_framebuffer() {
     return true;
 }
 
-std::string ask_text(const std::string& guide) {
+std::string ask_text(const std::string& guide, const std::string& draft = "") {
     SwkbdConfig kbd;
     if (R_FAILED(swkbdCreate(&kbd, 0))) return {};
     swkbdConfigMakePresetDefault(&kbd);
     swkbdConfigSetGuideText(&kbd, guide.c_str());
+    if (!draft.empty()) swkbdConfigSetInitialText(&kbd, draft.c_str());
     swkbdConfigSetStringLenMax(&kbd, 512);
     char out[1024] = {0};
     const ::Result rc = swkbdShow(&kbd, out, sizeof(out));
@@ -105,6 +117,7 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     in.paths = &paths;
     in.settings = &settings;
     in.engine = g_engine.get();
+    if (g_models_scanned) in.installed_models = &g_state.models;
     in.screen = g_screen;
     in.lang = settings.language == "de" ? Lang::De : Lang::En;
     in.docked = hw.mode == OperatingMode::Docked;
@@ -117,6 +130,7 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     const std::string notice_seen_before = g_state.notice_seen;
     const uint64_t notice_since_before = g_state.notice_since_ns;
     g_state = build_ui_state(in);
+    g_models_scanned = true;
     if (!notice_before.empty()) {
         g_state.notice = notice_before;
         g_state.notice_tone = tone_before;
@@ -131,6 +145,14 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     // The transient notice is also lost by the rebuild, and that is what shows
     // selection and benchmark results, so carry it across explicitly.
     g_state.chat = g_chat;
+    g_state.chat_title = g_session.title();
+    g_state.chat_archived = g_chat_files.size();
+    g_state.chat_scroll = g_chat_scroll;
+    g_state.lora_files = g_lora_files;
+    g_state.lora_selection = g_lora_selection;
+    g_state.prompt_templates = g_templates;
+    g_state.template_selection = g_template_selection;
+    if (g_engine) g_state.active_lora = g_engine->info().lora_name;
     g_state.selection = g_selected_model;
     if (g_generating) {
         g_state.notice = "generating... B cancels";
@@ -139,6 +161,7 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
 }
 
 void scan_models(const Paths& paths) {
+    g_models_scanned = false;
     g_model_paths.clear();
     auto files = fs::list_dir(fs::join(paths.models, "llm"));
     if (!files.ok()) return;
@@ -183,16 +206,97 @@ void record_benchmark(const Paths& paths, const Engine& engine, const Generation
     record_benchmark_run(paths, run);
 }
 
-// Restore the last conversation so a reboot does not lose the transcript.
-void load_chat(const Paths& paths) {
+void show_chat(ChatSession session) {
+    g_session = std::move(session);
+    g_chat_scroll = 0;
     g_chat.clear();
-    auto session = ChatSession::load(fs::join(paths.chats, "session.json"));
-    if (!session.ok()) return;
-    for (const auto& e : session->history()) {
-        if (e.role == "system") continue;
-        g_chat.push_back(UiChatMessage{e.role, e.content, ""});
+    for (const auto& entry : g_session.history()) {
+        if (entry.role == "user" || entry.role == "assistant")
+            g_chat.push_back({entry.role, entry.content, ""});
     }
-    if (!g_chat.empty()) TN_INFO("chat", "restored %zu messages", g_chat.size());
+}
+
+void save_chat(const Paths& paths) {
+    const ChatArchive archive(paths.chats);
+    const auto status = archive.save(g_session);
+    if (!status.ok()) {
+        g_state.notice = status.message;
+        g_state.notice_tone = "danger";
+    }
+    auto files = archive.list();
+    if (files.ok()) g_chat_files = std::move(*files);
+}
+
+void send_message(const Paths& paths, const std::string& text) {
+    if (text.empty()) return;
+    if (g_engine) g_session.set_model_path(g_engine->info().path);
+    g_session.add("user", text);
+    g_chat.push_back({"user", text, ""});
+    g_chat_scroll = 0;
+    save_chat(paths);
+    if (!g_engine && g_state.notice_tone != "danger") {
+        g_state.notice = "Message saved. Load a model to generate a reply.";
+        g_state.notice_tone = "info";
+    }
+}
+
+void browse_chats(const Paths& paths, bool older) {
+    if (g_chat_files.empty()) return;
+    const auto current = std::find(g_chat_files.begin(), g_chat_files.end(), g_session.id() + ".json");
+    const auto count = g_chat_files.size();
+    const auto index = current == g_chat_files.end() ? 0u :
+        (static_cast<size_t>(current - g_chat_files.begin()) + (older ? 1 : count - 1)) % count;
+    auto opened = ChatArchive(paths.chats).open(g_chat_files[index]);
+    if (opened.ok()) {
+        show_chat(std::move(*opened));
+        save_chat(paths);
+    } else {
+        g_state.notice = opened.status.message;
+        g_state.notice_tone = "danger";
+    }
+}
+
+void scan_loras(const Paths& paths) {
+    auto files = fs::list_dir(fs::join(paths.loras, "llm"));
+    if (!files.ok()) return;
+    for (const auto& file : *files)
+        if (fs::extension(file) == "gguf") g_lora_files.push_back(file);
+}
+
+void select_lora(const HardwareProfile& hw, const Paths& paths, const Settings& settings) {
+    if (!g_engine || g_lora_files.empty()) {
+        g_state.notice = g_engine ? "Copy a GGUF adapter to loras/llm" : "Load a base model in Models first";
+        g_state.notice_tone = "warn";
+        return;
+    }
+    const auto base = g_engine->info().path;
+    Engine::Options opts;
+    opts.n_ctx = g_engine->n_ctx();
+    opts.n_threads = settings.threads;
+    const auto adapter = fs::join(fs::join(paths.loras, "llm"), g_lora_files[g_lora_selection]);
+    if (g_engine->info().lora_path != adapter) {
+        opts.lora_path = adapter;
+        const auto size = fs::file_size(adapter);
+        if (!size || size > usable_model_memory(hw) / 4) {
+            g_state.notice = "Adapter file is missing or exceeds the load budget";
+            g_state.notice_tone = "danger";
+            return;
+        }
+    }
+    // Application-mode memory is shared. Release the old engine before loading the replacement.
+    g_engine.reset();
+    auto loaded = Engine::load(base, opts, &hw);
+    if (!loaded.ok()) {
+        g_state.notice = loaded.status.message;
+        g_state.notice_tone = "danger";
+        opts.lora_path.clear();
+        auto fallback = Engine::load(base, opts, &hw);
+        if (fallback.ok()) g_engine = std::move(*fallback);
+        return;
+    }
+    g_engine = std::move(*loaded);
+    g_state.notice = opts.lora_path.empty() ? "Base model restored" : "Loaded " + g_engine->info().lora_name;
+    g_state.notice_tone = "success";
 }
 
 tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, const Paths& paths, const Settings& settings) {
@@ -267,6 +371,7 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     }
     messages.insert(messages.end(), tail.begin(), tail.end());
     const std::string prompt = g_engine->chat_template().format(messages);
+    g_chat_scroll = 0;
     g_chat.push_back(UiChatMessage{"assistant", "", ""});
     g_generating = true;
     g_state.chat = g_chat;
@@ -297,6 +402,7 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
             padUpdate(&g_pad);
             return (padGetButtonsDown(&g_pad) & HidNpadButton_B) != 0;
         });
+    if (stats.ok() && !g_chat.back().text.empty()) g_session.add("assistant", g_chat.back().text);
     if (stats.ok() && stats->cancelled) {
         if (g_chat.back().text.empty()) g_chat.back().text = "(cancelled)";
         g_chat.back().meta = "cancelled";
@@ -321,11 +427,7 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
         g_state.notice_tone = "danger";
     }
     g_generating = false;
-    ChatSession session;
-    for (const auto& m : g_chat) session.add(m.role, m.text);
-    fs::ensure_dirs(paths.chats);
-    const Status saved = session.save(fs::join(paths.chats, "session.json"));
-    if (!saved.ok()) TN_WARN("chat", "session save failed: %s", saved.message.c_str());
+    save_chat(paths);
     refresh_state(*g_hw, *g_paths, *g_settings);
     draw_frame(canvas);
 }
@@ -353,7 +455,21 @@ int main(int argc, char** argv) {
     g_paths = &paths;
     g_settings = &settings;
     scan_models(paths);
-    load_chat(paths);
+    scan_loras(paths);
+    const auto template_dir = fs::join(paths.root, "extensions");
+    const auto templates = fs::list_dir(template_dir);
+    if (templates.ok()) {
+        for (const auto& file : *templates) {
+            const auto path = fs::join(template_dir, file);
+            const auto size = fs::file_size(path);
+            if (fs::extension(file) == "txt" && size > 0 && size <= 512) g_templates.push_back(file);
+        }
+    }
+    const ChatArchive archive(paths.chats);
+    auto restored = archive.restore();
+    show_chat(restored.ok() ? std::move(*restored) : ChatSession::create(""));
+    auto files = archive.list();
+    if (files.ok()) g_chat_files = std::move(*files);
 
     auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
     if (!font.ok()) {
@@ -418,14 +534,65 @@ int main(int argc, char** argv) {
             dirty = true;
         }
 
-        if (g_screen == Screen::Chat && (down & HidNpadButton_X)) {
-            const std::string text = ask_text("Message to TegraNova");
-            if (!text.empty()) {
-                g_chat.push_back(UiChatMessage{"user", text, ""});
-                draw_frame(canvas);
-                generate_reply(canvas, paths);
+        if (g_screen == Screen::Chat) {
+            if (down & HidNpadButton_Y) {
+                show_chat(ChatSession::create(""));
+                save_chat(paths);
+                dirty = true;
+            } else if (down & (HidNpadButton_L | HidNpadButton_R)) {
+                browse_chats(paths, (down & HidNpadButton_R) != 0);
                 dirty = true;
             }
+            if (down & (HidNpadButton_ZL | HidNpadButton_ZR)) {
+                g_chat_scroll = std::max(0.0f, g_chat_scroll + ((down & HidNpadButton_ZL) ? 250.0f : -250.0f));
+                dirty = true;
+            }
+            if (down & HidNpadButton_X) {
+                const std::string text = ask_text("Message to TegraNova");
+                if (!text.empty()) {
+                    send_message(paths, text);
+                    if (g_engine) generate_reply(canvas, paths);
+                    dirty = true;
+                }
+            }
+        }
+
+        if (g_screen == Screen::Extensions && !g_templates.empty()) {
+            if (down & (HidNpadButton_L | HidNpadButton_R)) {
+                const auto count = g_templates.size();
+                g_template_selection = (g_template_selection + ((down & HidNpadButton_R) ? 1 : count - 1)) % count;
+                dirty = true;
+            }
+            if (down & HidNpadButton_A) {
+                const auto draft = fs::read_file(fs::join(template_dir, g_templates[g_template_selection]));
+                if (draft.ok() && draft->size() <= 512 && draft->find('\0') == std::string::npos) {
+                    const auto text = ask_text("Edit prompt before sending", *draft);
+                    if (!text.empty()) {
+                        g_screen = Screen::Chat;
+                        send_message(paths, text);
+                        if (g_engine) generate_reply(canvas, paths);
+                    }
+                } else {
+                    g_state.notice = "Could not read the prompt template";
+                    g_state.notice_tone = "danger";
+                }
+                dirty = true;
+            }
+        }
+
+        if (g_screen == Screen::Lora && (down & (HidNpadButton_L | HidNpadButton_R)) && !g_lora_files.empty()) {
+            const size_t count = g_lora_files.size();
+            g_lora_selection = (g_lora_selection + ((down & HidNpadButton_R) ? 1 : count - 1)) % count;
+            dirty = true;
+        }
+        if (g_screen == Screen::Lora && (down & HidNpadButton_A)) {
+            select_lora(hw, paths, settings);
+            dirty = true;
+        }
+
+        if (g_screen == Screen::Models && (down & HidNpadButton_X)) {
+            scan_models(paths);
+            dirty = true;
         }
 
         if (g_screen == Screen::Models && !g_model_paths.empty() &&
@@ -447,6 +614,22 @@ int main(int argc, char** argv) {
             } else {
                 const std::string want = g_model_paths[static_cast<size_t>(g_selected_model)];
                 const bool same_loaded = g_engine && g_engine->info().path == want;
+                if (!same_loaded) {
+                    const auto facts = ModelFacts::inspect(want);
+                    if (!facts.ok()) {
+                        g_state.notice = facts.status.message;
+                        g_state.notice_tone = "danger";
+                        dirty = true;
+                        continue;
+                    }
+                    const auto verdict = evaluate(*facts, hw, settings.context);
+                    if (!verdict.can_activate) {
+                        g_state.notice = settings.language == "de" ? verdict.reason_de : verdict.reason_en;
+                        g_state.notice_tone = "danger";
+                        dirty = true;
+                        continue;
+                    }
+                }
                 if (g_engine) g_engine.reset();
                 if (same_loaded) {
                     g_state.notice = "Unloaded " + fs::basename(want);
@@ -469,7 +652,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (down & HidNpadButton_Y) {
+        if (g_screen != Screen::Chat && (down & HidNpadButton_Y)) {
             // Never load a second engine while one is resident: that doubles the
             // memory footprint and is the fastest way to OOM an applet.
             Engine* engine = g_engine.get();

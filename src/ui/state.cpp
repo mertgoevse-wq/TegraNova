@@ -276,7 +276,7 @@ UiState build_ui_state(const UiStateInput& in) {
         s.model_size_text = mb(info.weight_bytes);
         s.model_path = info.path;
         s.context = static_cast<int>(info.n_ctx_configured);
-        s.threads = s.threads > 0 ? s.threads : 4;
+        s.threads = static_cast<int>(in.engine->thread_count());
         s.model_size_text = mb(in.engine->memory_bytes());
         s.activities.insert(s.activities.begin(), "Loaded " + s.model_name + " (" + info.quantization + ")");
     } else if (in.settings && !in.settings->last_model.empty()) {
@@ -286,11 +286,12 @@ UiState build_ui_state(const UiStateInput& in) {
 
     if (in.paths) {
         const std::string dir = fs::join(in.paths->models, "llm");
-        auto files = fs::list_dir(dir);
-        if (files.ok()) {
+        if (in.installed_models) {
+            s.models = *in.installed_models;
+        } else if (auto files = fs::list_dir(dir); files.ok()) {
             int count = 0;
             for (const auto& name : *files) {
-                if (fs::extension(name) != "gguf" || count >= 24) continue;
+                if (fs::extension(name) != "gguf") continue;
                 const std::string path = fs::join(dir, name);
                 UiModelRow row;
                 row.name = name;

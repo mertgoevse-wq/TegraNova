@@ -351,7 +351,9 @@ void UiRenderer::draw_models(Canvas& c) {
                       "Kopiere eine .gguf-Datei nach models/llm oder lade eine aus dem Hub."));
     }
     c.push_clip(table.inset(S(1.0f)));
-    for (size_t i = 0; i < state_.models.size(); ++i) {
+    const int page_size = std::max(1, static_cast<int>((table.bottom() - S(8.0f) - y) / row_h));
+    const size_t first = static_cast<size_t>(std::max(0, state_.selection) / page_size * page_size);
+    for (size_t i = first; i < state_.models.size(); ++i) {
         const auto& m = state_.models[i];
         if (y + row_h > table.bottom() - S(8.0f)) break;
         const Rect r{table.x + S(12.0f), y, table.w - S(24.0f), row_h - S(4.0f)};
@@ -381,8 +383,8 @@ void UiRenderer::draw_models(Canvas& c) {
     c.text(font_, "sdmc:/switch/TegraNova/models/llm", bar.x + S(18.0f), bar.y + S(28.0f), S(11.5f), theme_.muted);
     c.text(font_, T("Free space", "Freier Speicher"), bar.x + bar.w * 0.52f, bar.y + S(12.0f), S(10.0f), theme_.faint);
     c.text(font_, state_.storage_text, bar.x + bar.w * 0.52f, bar.y + S(28.0f), S(11.5f), theme_.muted);
-    button(c, Rect{bar.right() - S(216.0f), bar.y + S(13.0f), S(96.0f), S(34.0f)}, T("Import", "Importieren"), false);
-    button(c, Rect{bar.right() - S(110.0f), bar.y + S(13.0f), S(96.0f), S(34.0f)}, T("Delete", "Löschen"), false, false);
+    c.text_right(font_, T("L/R: Select   A: Load/unload   X: Rescan", "L/R: Wählen   A: Laden/entladen   X: Neu scannen"),
+                 bar.inset(S(18.0f)), S(10.5f), theme_.muted);
 }
 
 // ---------------------------------------------------------------- downloads
@@ -457,18 +459,28 @@ void UiRenderer::draw_lora(Canvas& c) {
     const Rect list{area.x, area.y, left_w, area.h};
     card(c, list);
     section_label(c, Rect{list.x + S(18.0f), list.y + S(16.0f), list.w, S(12.0f)}, "ADAPTERS");
-    button(c, Rect{list.right() - S(112.0f), list.y + S(10.0f), S(96.0f), S(28.0f)}, T("Import", "Importieren"), false);
-    badge(c, Rect{list.x + S(100.0f), list.y + S(14.0f), S(96.0f), S(20.0f)}, T("none installed", "keine installiert"), 3);
-    empty_state(c, Rect{list.x, list.y + S(40.0f), list.w, list.h - S(40.0f)}, T("No LoRA adapters", "Keine LoRA-Adapter"),
-                T("CPU LoRA for llama/qwen GGUF exists in the CLI (--lora). UI activation and image LoRA are not implemented.",
-                  "CPU-LoRA fuer llama/qwen-GGUF gibt es in der CLI (--lora). UI-Aktivierung und Bild-LoRA sind nicht implementiert."));
+    if (state_.lora_files.empty()) {
+        empty_state(c, list, T("No LoRA adapters", "Keine LoRA-Adapter"),
+                    T("Copy GGUF adapters to loras/llm.", "Kopiere GGUF-Adapter nach loras/llm."));
+    } else {
+        const size_t page = std::max(1, static_cast<int>((list.h - S(60.0f)) / S(32.0f)));
+        const size_t first = state_.lora_selection / page * page;
+        float row_y = list.y + S(40.0f);
+        for (size_t i = first; i < std::min(state_.lora_files.size(), first + page); ++i) {
+            const Rect row{list.x + S(12.0f), row_y, list.w - S(24.0f), S(28.0f)};
+            if (i == state_.lora_selection) c.fill_round_rect(row, S(6.0f), theme_.surface_hi);
+            c.text(font_, font_.ellipsize(state_.lora_files[i], S(11.5f), row.w - S(20.0f)),
+                   row.x + S(10.0f), row.y + S(6.0f), S(11.5f), theme_.text);
+            row_y += S(32.0f);
+        }
+    }
 
     const Rect side{list.right() + gap, area.y, area.w - left_w - gap, area.h};
     card(c, side);
     section_label(c, Rect{side.x + S(18.0f), side.y + S(16.0f), side.w, S(12.0f)}, T("SUPPORTED FORMATS", "UNTERSTÜTZTE FORMATE"));
     const std::vector<std::string> items = {T("GGUF LLM LoRA (llama/qwen)", "GGUF LLM-LoRA (llama/qwen)"),
                                             T("CLI activation (--lora)", "CLI-Aktivierung (--lora)"),
-                                            T("UI activation not implemented", "UI-Aktivierung nicht implementiert"),
+                                            T("L/R: select · A: apply/remove", "L/R: wählen · A: anwenden/entfernen"),
                                             T("image LoRA not implemented", "Bild-LoRA nicht implementiert")};
     float y = side.y + S(40.0f);
     for (int i = 0; i < 4; ++i) {
@@ -486,7 +498,8 @@ void UiRenderer::draw_lora(Canvas& c) {
     y += S(46.0f);
         c.text(font_, T("M8 · CPU LLM path implemented and host-tested,", "M8 · CPU-LLM-Pfad implementiert und host-getestet,"),
            side.x + S(18.0f), y, S(9.5f), theme_.faint);
-    c.text(font_, T("no UI activation, no console run.", "keine UI-Aktivierung, kein Konsolenlauf."), side.x + S(18.0f), y + S(15.0f),
+    const std::string active = state_.active_lora.empty() ? T("Active: base model", "Aktiv: Basismodell") : state_.active_lora;
+    c.text(font_, font_.ellipsize(active, S(9.5f), side.w - S(36.0f)), side.x + S(18.0f), y + S(15.0f),
            S(9.5f), theme_.faint);
 }
 
@@ -494,45 +507,27 @@ void UiRenderer::draw_lora(Canvas& c) {
 
 void UiRenderer::draw_extensions(Canvas& c) {
     const Rect area = content_area();
-    const float gap = S(16.0f);
-    const float top_h = S(168.0f);
-    const float w = (area.w - gap * 4.0f) / 5.0f;
-    const std::vector<std::string> kinds = {T("DATA", "DATEN"), T("NATIVE", "NATIV"), T("PORTABLE", "PORTIERBAR"),
-                                            T("CONVERT", "KONVERTIEREN"), T("UNSUPPORTED", "NICHT UNTERSTÜTZT")};
-    const std::vector<std::string> descs = {T("safetensors, JSON workflows", "safetensors, JSON-Workflows"),
-                                            T("built into the runtime", "im Runtime integriert"),
-                                            T("needs adaptation", "braucht Anpassung"),
-                                            T("host-side script", "Host-seitiges Skript"),
-                                            T("ComfyUI Python nodes", "ComfyUI-Python-Nodes")};
-    for (int i = 0; i < 5; ++i) {
-        const Rect r{area.x + static_cast<float>(i) * (w + gap), area.y, w, top_h};
-        card(c, r);
-        badge(c, Rect{r.x + S(14.0f), r.y + S(14.0f), r.w - S(28.0f), S(20.0f)}, kinds[i], i == 4 ? 4 : (i == 0 ? 2 : 1));
-        c.push_clip(Rect{r.x + S(14.0f), r.y + S(44.0f), r.w - S(28.0f), r.h - S(54.0f)});
-        const auto lines = font_.wrap(descs[i], S(10.0f), r.w - S(28.0f));
-        float y = r.y + S(46.0f);
-        for (const auto& line : lines) {
-            c.text(font_, line, r.x + S(14.0f), y, S(10.0f), theme_.muted);
-            y += S(14.0f);
-        }
-        c.pop_clip();
+    card(c, area);
+    section_label(c, Rect{area.x + S(18.0f), area.y + S(16.0f), area.w, S(12.0f)},
+                  T("PROMPT TEMPLATES", "PROMPTVORLAGEN"));
+    c.text_right(font_, T("L/R: Select   A: Edit in chat", "L/R: Wählen   A: Im Chat bearbeiten"),
+                 Rect{area.x, area.y + S(14.0f), area.w - S(18.0f), S(16.0f)}, S(10.0f), theme_.muted);
+    if (state_.prompt_templates.empty()) {
+        empty_state(c, area, T("No prompt templates", "Keine Promptvorlagen"),
+                    T("Copy UTF-8 .txt files of up to 512 bytes to extensions/.",
+                      "Kopiere UTF-8-Textdateien bis 512 Byte nach extensions/."));
+        return;
     }
-
-    const Rect panel{area.x, area.y + top_h + gap, area.w, area.h - top_h - gap};
-    card(c, panel);
-    section_label(c, Rect{panel.x + S(18.0f), panel.y + S(16.0f), panel.w, S(12.0f)}, "INSTALLED EXTENSIONS");
-    empty_state(c, Rect{panel.x, panel.y + S(36.0f), panel.w, panel.h - S(120.0f)},
-                T("No extensions installed", "Keine Erweiterungen installiert"),
-                T("TegraNova loads declarative manifests only: no downloaded Python, shell scripts or native binaries.",
-                  "TegraNova lädt nur deklarative Manifeste: kein heruntergeladenes Python, keine Shell-Skripte, keine Binaries."));
-    const Rect spec{panel.x + S(18.0f), panel.bottom() - S(76.0f), panel.w - S(36.0f), S(60.0f)};
-    c.fill_round_rect(spec, S(8.0f), theme_.bg);
-    c.text(font_, "tegranova-extension.json", spec.x + S(12.0f), spec.y + S(8.0f), S(9.5f), theme_.faint);
-    c.text(font_, "{ id, version, license, runtime, families[], backends[], memory_mb, files[{path,sha256}], permissions[] }",
-           spec.x + S(12.0f), spec.y + S(24.0f), S(9.5f), theme_.muted);
-    c.text(font_, T("Unknown fields are rejected; workflow nodes are translated to native ops or flagged.",
-                    "Unbekannte Felder werden abgelehnt; Workflow-Nodes werden in native Ops übersetzt oder markiert."),
-           spec.x + S(12.0f), spec.y + S(42.0f), S(9.0f), theme_.faint);
+    const size_t page = std::max(1, static_cast<int>((area.h - S(56.0f)) / S(32.0f)));
+    const size_t first = state_.template_selection / page * page;
+    float y = area.y + S(42.0f);
+    for (size_t i = first; i < std::min(state_.prompt_templates.size(), first + page); ++i) {
+        const Rect row{area.x + S(12.0f), y, area.w - S(24.0f), S(28.0f)};
+        if (i == state_.template_selection) c.fill_round_rect(row, S(6.0f), theme_.surface_hi);
+        c.text(font_, font_.ellipsize(state_.prompt_templates[i], S(11.5f), row.w - S(20.0f)),
+               row.x + S(10.0f), row.y + S(6.0f), S(11.5f), theme_.text);
+        y += S(32.0f);
+    }
 }
 
 // ---------------------------------------------------------------- hardware

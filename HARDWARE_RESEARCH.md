@@ -99,6 +99,13 @@ dispatch. Parallel work, occupancy and memory bandwidth determine their use.
 [NVIDIA Tegra X1 whitepaper](https://images.nvidia.com/content/pdf/tegra/Tegra-X1-whitepaper-v1.0.pdf) ·
 [deko3d compute API](https://github.com/devkitPro/deko3d/blob/master/Primer.md)
 
+The public Tegra210 Linux device tree used as a comparison describes four Cortex-A57 CPUs.
+The V1 Switch CPU analysis reports that Nintendo leaves the A53 cluster unused. Neither source
+establishes a way to make it an additional SMP cluster on Erista. Console-side acceptance will
+record the process and observed CPU masks under Horizon.
+[Tegra210 CPU nodes](https://android.googlesource.com/kernel/common/%2B/61deafa9ecf3f6d00c570774b0b38f439be543ac/arch/arm64/boot/dts/nvidia/tegra210.dtsi) ·
+[Switch A57 analysis](https://old.chipsandcheese.com/2023/12/12/cortex-a57-nintendo-switchs-cpu/comment-page-1/)
+
 ### 1.3 Clock behaviour
 
 | Mode | CPU | GPU | EMC (memory) | Evidence |

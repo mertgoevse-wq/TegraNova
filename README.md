@@ -1,6 +1,6 @@
 # TegraNova AI Studio
 
-[Deutsch](docs/README_DE.md) · [Hosted chat](docs/CLOUD_CHAT.md)
+[Deutsch](docs/README_DE.md) · [Model library and local images](docs/MODEL_LIBRARY.md) · [Chat providers](docs/CLOUD_CHAT.md)
 
 A native, offline-first AI inference platform for **Nintendo Switch V1 (Erista, HAC-001,
 Tegra X1 T210)** running **Atmosphère** and **Horizon OS**. C++17, no Python, no Electron, no
@@ -8,8 +8,8 @@ browser engine, no leaked SDKs.
 
 > Text inference runs on the desktop CPU. The Switch binaries are cross-compiled and await
 > their first hardware run. The diagnostic NRO includes a separate GPU matvec probe.
-> The model runtime uses the CPU. Native GPU inference, image generation and video generation
-> are pending. See [TEST_REPORT.md](TEST_REPORT.md).
+> The Switch model runtime uses the CPU. Switch GPU inference, images and video are pending.
+> The separate Windows image companion uses a local CPU or GPU. See [TEST_REPORT.md](TEST_REPORT.md).
 
 ---
 
@@ -20,7 +20,7 @@ browser engine, no leaked SDKs.
 | GGUF v2/v3 reader, metadata + tensor table | `HOST_TESTED` | Parses real SmolLM2 GGUF files; rejects malformed headers |
 | Quant kernels F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q6_K | `HOST_TESTED` | F16/BF16/Q4_0/Q4_1/Q5_1/Q8_0 have committed numeric tests; Q8_0 also matches llama.cpp token-for-token. Q5_0/Q4_K/Q6_K are exercised by real inference but have no dedicated unit test. NEON paths selected by `__ARM_NEON` |
 | llama / qwen2 / qwen3 forward pass (RoPE, GQA, SwiGLU, KV cache) | `HOST_TESTED` | Real greedy output parity with llama.cpp on SmolLM2-135M |
-| CPU LoRA adapters (llama/qwen2 GGUF) | `HOST_TESTED` | Parser, per-pair `alpha/rank`, both A/B orientations, F16/BF16, and generated tiny llama **and qwen2** models whose logits change (`test_lora.cpp`); CLI `--lora` smoke with SmolLM2; no UI activation |
+| CPU LoRA adapters (llama/qwen2 GGUF) | `HOST_TESTED` / `CROSS_COMPILED` | Apply or remove a local GGUF adapter in the Switch LoRA screen. Adapter shape and memory checks run in the engine. CLI activation has been tested. |
 | Tokenizer (GPT-2 BPE + SentencePiece-style pre-tokenizer) | `HOST_TESTED` | Token IDs match `llama-tokenize` for the test prompts |
 | Chat templates (llama2/3, qwen2, qwen3, chatml, gemma) | `HOST_TESTED` | Selected from GGUF metadata, overridable in settings |
 | Streaming generation | `HOST_TESTED` | SSE `/api/chat`, NDJSON and CLI `chat` verified with live output |
@@ -30,8 +30,10 @@ browser engine, no leaked SDKs.
 | Hugging Face + Civitai search/download (host) | `HOST_TESTED` | Real live HF search on the Windows host (WinHTTP); on Switch TLS is not enabled yet |
 | Ollama-compatible API (`/api/*`, `/v1/*`) | `HOST_TESTED` | Loopback only by default; LAN requires token; `/api/pull` requires a hub client |
 | deko3d GPU diagnostics | `CROSS_COMPILED` | Press Y in the diagnostic NRO to compare FP32 matvec against the CPU and record timings. |
-| Hosted text chat | `HOST_TESTED` | Windows companion supports Kilo Gateway, NVIDIA NIM, Groq and OpenRouter. See [provider setup](docs/CLOUD_CHAT.md). |
-| Diffusion / video generation | `RESEARCHED` | UI + architecture only, no engine; no image was ever generated |
+| Chat archive | `HOST_TESTED` / `CROSS_COMPILED` | Separate local transcripts, active-chat restore, legacy migration and SD backup recovery. |
+| Windows chat providers | `HOST_TESTED` | Local Ollama, TegraNova's token-protected loopback API and hosted provider integration. See [provider setup](docs/CLOUD_CHAT.md). |
+| Image generation on Windows | `HOST_TESTED` | Local stable-diffusion.cpp companion produced 256×256 PNGs on CPU and on CPU/Vulkan. |
+| Switch diffusion / video generation | `RESEARCHED` | Requires a native engine and device validation. |
 | On-console inference benchmark | `BLOCKED` | Needs physical hardware; procedure documented in [HANDOFF.md](HANDOFF.md) |
 
 Evidence vocabulary: `RESEARCHED` < `IMPLEMENTED` < `HOST_TESTED` < `CROSS_COMPILED` <
@@ -142,6 +144,10 @@ host `ld` is used and fails with "unrecognised emulation mode").
 Windows can also install the two verified NRO files and an optional local model onto a mounted SD
 volume. Run `./scripts/Install-Switch.ps1 -SdRoot E:\ -WhatIf` to preview. Replace `E:\` with
 Windows' assigned SD drive and optionally add `-Model` with a local GGUF path.
+
+In Chat, press **X** to send, **Y** for a new conversation, **L/R** to switch, and **ZL/ZR** to scroll.
+In Models, **X** rescans storage, **L/R** selects a GGUF, and **A** loads it. In LoRA, press **A**
+on a selected local adapter to apply it or return to the base model.
 
 The full German guide, troubleshooting and model-download help are in
 [INSTALL_DE.md](docs/INSTALL_DE.md), [TROUBLESHOOTING_DE.md](docs/TROUBLESHOOTING_DE.md) and

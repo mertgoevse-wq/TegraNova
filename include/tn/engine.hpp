@@ -182,6 +182,7 @@ private:
     std::map<std::string, std::vector<float>> lora_overrides_;
     std::vector<Layer> layers_;
     TensorRef tok_embd_, out_norm_, out_weight_;
+    bool split_rope_pairs_ = false;
     std::vector<float> rope_inv_freq_;
     std::vector<float> rope_attn_factor_;
 

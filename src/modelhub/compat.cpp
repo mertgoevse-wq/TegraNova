@@ -261,6 +261,10 @@ CompatibilityVerdict evaluate(const ModelFacts& facts, const HardwareProfile& hw
             "Diffusionsmodell erkannt. Die Bild-Engine ist noch nicht implementiert (M7).",
             "Diffusion model detected. The image engine is not implemented yet (M7).");
         v.details.push_back("arch: " + facts.arch);
+    } else if (facts.arch == "qwen4_moe" && hw.platform == PlatformKind::Horizon) {
+        set(CompatibilityState::RemoteOnly,
+            "Qwen4-35B-A3B: Gewichte uebersteigen den Switch-Speicher; die Architektur braucht einen Qwen4-MoE-Host.",
+            "Qwen4-35B-A3B weights exceed Switch memory and require a Qwen4 MoE host runtime.");
     } else if (!arch_supported(facts.arch)) {
         set(CompatibilityState::UnsupportedArchitecture,
             "Architektur '" + (facts.arch.empty() ? std::string("unbekannt") : facts.arch) +

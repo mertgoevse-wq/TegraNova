@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tn/engine.hpp"
+#include "tn/rope.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -372,6 +373,7 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     engine->v_cache_.assign(static_cast<size_t>(kv_per_token / 8ull * ctx), 0.0f);
 
     // RoPE frequency table (optionally corrected for llama3 scaling).
+    engine->split_rope_pairs_ = is_qwen2 || is_qwen3;
     const uint32_t half = info.n_rot / 2;
     engine->rope_inv_freq_.resize(half);
     const double pi = 3.14159265358979323846;
@@ -539,19 +541,10 @@ void Engine::rope(float* q, float* k, uint32_t pos) const {
         const float val = static_cast<float>(pos) * freq;
         const float c = std::cos(val);
         const float s = std::sin(val);
-        // q
-        for (uint32_t h = 0; h < info_.n_head; ++h) {
-            float* v = q + static_cast<uint64_t>(h) * info_.head_dim + 2 * i;
-            const float x0 = v[0], x1 = v[1];
-            v[0] = x0 * c - x1 * s;
-            v[1] = x0 * s + x1 * c;
-        }
-        for (uint32_t h = 0; h < info_.n_head_kv; ++h) {
-            float* v = k + static_cast<uint64_t>(h) * info_.head_dim + 2 * i;
-            const float x0 = v[0], x1 = v[1];
-            v[0] = x0 * c - x1 * s;
-            v[1] = x0 * s + x1 * c;
-        }
+        // Qwen rotates corresponding dimensions from each half of a head.
+        // Llama GGUF weights use adjacent pairs.
+        rotate_rope_frequency(q, info_.n_head, info_.head_dim, half, i, split_rope_pairs_, c, s);
+        rotate_rope_frequency(k, info_.n_head_kv, info_.head_dim, half, i, split_rope_pairs_, c, s);
     }
 }
 

@@ -3,6 +3,13 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
+## Local chat, model installation and image update
+
+- Downloaded the official Qwen2.5-0.5B-Instruct Q4_0 GGUF through the Windows library and verified its SHA-256. After correcting Qwen RoPE, it answered `The capital of Germany is Berlin.` on the same prompt as llama.cpp. Peak engine memory was 456.4 MiB on Windows.
+- Generated and decoded 256×256 PNGs using Tiny SD, 12 steps, seed 42, and stable-diffusion.cpp `master-1203-da1c031`. CPU sampling took 73.52 s and CPU/Vulkan sampling took 25.91 s in these individual runs. The hybrid result was visually inspected.
+- Archive tests cover legacy migration, active chat selection and recovering a backup after an interrupted rename. Both Switch binaries were rebuilt, the package was verified, and both test models were copied to a local SD staging directory.
+- Added mocked provider requests for TryFlama, Ollama and the authenticated loopback preset. Account-key calls to TryFlama were not run.
+
 ## CPU scheduling and hosted chat update
 
 - Windows, SmolLM2-135M-Instruct Q8_0, three CPU participants. Greedy generation answered the capital-of-France question with Paris. The single run measured 19.33 prompt tok/s, 17.03 generated tok/s and 230.8 MiB peak engine memory.
@@ -23,7 +30,7 @@ Nothing was executed on Nintendo Switch hardware.
 ## 2. Automated host tests
 
 Command: `./build/host/Release/tn_tests.exe`
-Current Windows result: **72 tests, 851 checks, 0 failures**. Additional tests cover repeated CPU pool resizing and hosted chat requests, replies and errors.
+Current Windows result: **77 tests, 876 checks, 0 failures**. Coverage includes archive recovery, the two RoPE pairing layouts, the Qwen4 compatibility verdict and provider request handling.
 
 | Suite | Tests | What is covered |
 |---|---|---|
@@ -35,7 +42,7 @@ Current Windows result: **72 tests, 851 checks, 0 failures**. Additional tests c
 | `test_download.cpp` | 8 | Free-space preflight, enqueue refusal when disk too small (no HTTP), resume with `Range: bytes=9-` + atomic finish, SHA-256 mismatch removes `.part`, size mismatch keeps `.part`, cancel removes `.part`, already-complete detection, queue roundtrip + malformed task rejection |
 | `test_hub.cpp` | 5 | HF search URL + query encoding + auth header, list parsing with `Link` cursor, malformed JSON and 401/403/500/transport errors, model info siblings/LFS/gating, percent-encoded resolve paths, Civitai search/NSFW filter/versions/files/images |
 | `test_lora.cpp` | 11 | Synthetic GGUF adapter parser, per-pair `alpha/rank` and missing-alpha scale, both A/B orientations, F16/BF16 tensors, mixed ranks, incompatible-base rejection, architecture/type rejection, and generated tiny llama/qwen2 models whose F32 LoRA overrides change logits |
-| `test_compat.cpp` | 4 | Diffusion GGUF never activatable, small llama expected+activatable, insufficient memory blocks activation, unsupported tensor type blocks activation |
+| `test_compat.cpp` | 5 | Diffusion GGUF never activatable, small llama activatable, insufficient memory, unsupported tensor type and Qwen4 MoE host-only verdict |
 | `test_ui.cpp` | 6 | 15-screen table with unique slugs, EN/DE titles, simple (5) vs expert (14) sidebar, `handle_input` navigation/wrap/modes, `build_ui_state` from a synthetic Horizon profile, settings roundtrip, notice expiry |
 | Inline in `test_core.cpp` | — | `json_*`, `sha256_*`, `fs_*` groups counted above |
 
@@ -47,8 +54,8 @@ on-device behaviour (blocked).
 
 | Target | Command | Result |
 |---|---|---|
-| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 966,689 bytes → sha256 `f5789ce0…8006e`, zero warnings |
-| `TegraNovaDiag.nro` | `make clean && make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `c1cf3340…f8acc9`, zero warnings |
+| `TegraNova.nro` | `make -j6` in `switch/app` | **built**, 995,361 bytes |
+| `TegraNovaDiag.nro` | `make -j6` in `switch/diag` | **built**, 532,513 bytes |
 
 Warnings on AArch64: GCC `-Wdangling-pointer`/`-Wmaybe-uninitialized` notes from `Json` copies.
 Reviewed; the real cases (iterating `to_json().members()` in `server.cpp`) were fixed. No errors.
@@ -74,8 +81,7 @@ prove the app boots, renders, allocates or infers on a console.
 ## 5. Explicitly NOT tested
 
 - Any execution on Nintendo Switch hardware (no console; `BLOCKED`).
-- GPU compute of any kind (no backend).
-- Diffusion/video, LoRA UI activation and extension workflows (not implemented); CPU LLM LoRA works through the CLI only.
+- Switch GPU compute, native image/video generation, Switch LoRA controls and the Switch prompt-template UI.
 - On-device TLS/HTTPS, on-device API server, real SD card performance, FAT32 4 GiB behaviour,
   thermals/battery, docked 1080p, sleep/resume.
 - Emulator runs: not used, because an emulator would not prove console behaviour anyway.

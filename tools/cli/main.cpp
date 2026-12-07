@@ -1,5 +1,6 @@
 // TegraNova desktop CLI: the portable companion and development harness.
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <algorithm>
 #include <cctype>
 #include <csignal>
 #include <cstdio>
@@ -41,6 +42,10 @@ struct Args {
     std::string prompt;
     std::string lora;
     std::string provider;
+    std::string file;
+    bool install = false;
+    bool adapter = false;
+    bool image_models = false;
     double lora_strength = 1.0;
     std::string out;
     std::string root;
@@ -96,6 +101,10 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--top-k") a.top_k = std::atoi(a.next(i, argc, argv, ok).c_str());
         else if (s == "--repeat-penalty") a.repeat_penalty = std::atof(a.next(i, argc, argv, ok).c_str());
         else if (s == "--provider") a.provider = a.next(i, argc, argv, ok);
+        else if (s == "--file") a.file = a.next(i, argc, argv, ok);
+        else if (s == "--install") a.install = true;
+        else if (s == "--adapter") a.adapter = true;
+        else if (s == "--image") a.image_models = true;
         else if (s == "--lora") a.lora = a.next(i, argc, argv, ok);
         else if (s == "--lora-strength") a.lora_strength = std::atof(a.next(i, argc, argv, ok).c_str());
         else if (s == "--seed") a.seed = std::strtoull(a.next(i, argc, argv, ok).c_str(), nullptr, 10);
@@ -133,12 +142,14 @@ void usage() {
         "  info                        platform + build information\n"
         "  diag [--out FILE]           structured hardware diagnostics (JSON)\n"
         "  models [dir]                list GGUF models in the model directory\n"
+        "  library --query TEXT [--image] [--adapter]    search Hugging Face\n"
+        "  library --provider hf -m ID [--file NAME --install] [--root DIR]\n"
         "  inspect -m FILE             print model metadata as JSON\n"
         "  tokenize -m FILE -p TEXT    show token ids (compare with llama-tokenize)\n"
         "  compat -m FILE              hardware compatibility verdict\n"
         "  run -m FILE -p TEXT         generate text (real CPU inference)\n"
         "  chat -m FILE                interactive chat session\n"
-        "  cloud-chat --provider ID    hosted chat (kilo, nim, groq, openrouter)\n"
+        "  cloud-chat --provider ID    chat via kilo, nim, groq, openrouter, tryflama, ollama or local-api\n"
         "    [-m ID] [-p TEXT]         model override and optional single prompt\n"
         "  bench -m FILE               prompt/generation throughput benchmark\n"
         "  serve -m FILE [--port N]    local Ollama-compatible API (loopback, opt-in)\n"
@@ -156,13 +167,13 @@ void usage() {
 int cmd_cloud_chat(const Args& a) {
     const auto* provider = find_cloud_provider(a.provider);
     if (!provider) {
-        std::fprintf(stderr, "Choose --provider kilo, nim, groq or openrouter.\n");
+        std::fprintf(stderr, "Choose --provider kilo, nim, groq, openrouter, tryflama, ollama or local-api.\n");
         return 1;
     }
     const std::string model = a.model.empty() ? provider->default_model : a.model;
-    const char* key = std::getenv(provider->key_env);
+    const char* key = *provider->key_env ? std::getenv(provider->key_env) : nullptr;
     auto transport = make_http_transport();
-    std::fprintf(stderr, "%s sends chat messages to %s (%s).\n", provider->id, provider->endpoint, model.c_str());
+    std::fprintf(stderr, "%s handles this chat (%s).\n", provider->id, model.c_str());
     std::vector<ChatMessage> messages;
     auto turn = [&](const std::string& prompt) {
         messages.push_back({"user", prompt});
@@ -428,6 +439,107 @@ int cmd_tokenize(const Args& a) {
         out.push_back(item);
     }
     std::printf("%s\n", out.dump(2).c_str());
+    return 0;
+}
+
+bool is_general_catalog_model(std::string id) {
+    std::transform(id.begin(), id.end(), id.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    for (const char* marker : {"abliterated", "jailbroken", "uncensored", "nsfw"})
+        if (id.find(marker) != std::string::npos) return false;
+    return true;
+}
+
+int cmd_library(const Args& a) {
+    auto transport = make_http_transport();
+    auto error = [](const Status& status) {
+        std::fprintf(stderr, "%s\n", status.message.c_str());
+        return 1;
+    };
+    if (!transport->supports_tls())
+        return error(Status(Code::Unsupported, "Model catalogs require a TLS-enabled build."));
+    if (!a.provider.empty() && a.provider != "hf")
+        return error(Status(Code::InvalidArgument, "The model library supports Hugging Face."));
+    if (a.install && (a.file.empty() || a.model.empty()))
+        return error(Status(Code::InvalidArgument, "Installation requires a repository ID and --file."));
+
+    HuggingFaceClient client(*transport, "https://huggingface.co", "");
+    if (a.model.empty()) {
+        HubFilters filters;
+        filters.search = a.query;
+        if (!a.adapter) filters.task = a.image_models ? "text-to-image" : "text-generation";
+        auto page = client.search(filters);
+        if (!page.ok()) return error(page.status);
+        for (const auto& model : page->models)
+            if (is_general_catalog_model(model.id)) std::printf("%s  %s\n", model.id.c_str(), model.pipeline_tag.c_str());
+        return 0;
+    }
+    if (a.model.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./") !=
+            std::string::npos || a.model.find("..") != std::string::npos ||
+        std::count(a.model.begin(), a.model.end(), '/') != 1 || a.model.front() == '/' || a.model.back() == '/')
+        return error(Status(Code::InvalidArgument, "Expected a Hugging Face owner/repository ID."));
+    if (!is_general_catalog_model(a.model))
+        return error(Status(Code::Permission, "Choose a general-purpose model in the library."));
+    auto model = client.model_info(a.model);
+    if (!model.ok()) return error(model.status);
+    const auto& files = model->files;
+    const bool image = fs::extension(a.file) == "safetensors";
+    const std::string directory = a.adapter ? (image ? "loras/image" : "loras/llm") :
+                                               (image ? "models/diffusion" : "models/llm");
+
+    if (!a.install) {
+        for (const auto& file : files)
+            if (fs::extension(file.name) == "gguf" || fs::extension(file.name) == "safetensors")
+                std::printf("%-70s %10.1f MiB\n", file.name.c_str(), static_cast<double>(file.size_bytes) / 1048576.0);
+        return 0;
+    }
+    const auto selected = std::find_if(files.begin(), files.end(), [&](const auto& f) { return f.name == a.file; });
+    if (selected == files.end()) return error(Status(Code::NotFound, "File is not listed by this model."));
+    const auto ext = fs::extension(selected->name);
+    const auto name = fs::basename(selected->name);
+    const auto url = parse_url(selected->download_url);
+    if ((ext != "gguf" && ext != "safetensors") ||
+        name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.- ") !=
+            std::string::npos || name.find("..") != std::string::npos ||
+        selected->sha256.size() != 64 || selected->sha256.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos ||
+        !url.ok() || !url->tls || !url->userinfo.empty() ||
+        url->host != "huggingface.co")
+        return error(Status(Code::InvalidArgument, "Installation requires a hosted GGUF or Safetensors file with SHA-256."));
+
+    auto platform = create_platform();
+    const auto root = a.root.empty() ? platform->data_dir() : a.root;
+    const auto paths = Paths::from_root(root);
+    const auto status = paths.ensure_all();
+    if (!status.ok()) return error(status);
+    DownloadManager manager(*transport, paths.downloads);
+    DownloadTask task;
+    task.display_name = name;
+    task.dest_path = fs::join(fs::join(root, directory), name);
+    task.url = selected->download_url;
+    task.expected_sha256 = selected->sha256;
+    std::transform(task.expected_sha256.begin(), task.expected_sha256.end(), task.expected_sha256.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    task.expected_bytes = selected->size_bytes;
+    if (fs::exists(task.dest_path)) {
+        auto existing = sha256_file(task.dest_path);
+        if (!existing.ok() || *existing != task.expected_sha256)
+            return error(Status(Code::IoError, "A different file already occupies the destination."));
+    }
+    auto index = manager.enqueue(std::move(task));
+    if (!index.ok()) return error(index.status);
+    auto& queued = manager.tasks()[*index];
+    if (queued.state != DownloadState::Completed) {
+        const auto installed = manager.run(queued);
+        if (!installed.ok()) return error(installed);
+    }
+    std::printf("%s\n", queued.dest_path.c_str());
+    if (directory == "models/llm") {
+        const auto facts = ModelFacts::inspect(queued.dest_path);
+        if (facts.ok()) {
+            const auto hw = platform->detect();
+            const auto verdict = evaluate(*facts, hw, a.ctx ? a.ctx : 1024);
+            std::printf("This host: %s\n", verdict.reason_en.c_str());
+        }
+    }
     return 0;
 }
 
@@ -699,8 +811,9 @@ int cmd_serve(const Args& a) {
     cfg.lan = a.lan;
     // Loopback-only serving may run unauthenticated; LAN always needs a token
     // (ApiServer forces require_token for lan, the CLI generates it if empty).
-    cfg.require_token = a.lan;
-    cfg.token = a.token;
+    const char* configured_key = std::getenv("TEGRANOVA_API_KEY");
+    cfg.token = !a.token.empty() ? a.token : (configured_key ? configured_key : "");
+    cfg.require_token = a.lan || (!a.no_token && !cfg.token.empty());
     cfg.model_name = engine ? fs::basename(engine->info().path) : "none";
     cfg.data_root = paths.models;
     ApiDependencies deps;
@@ -828,6 +941,7 @@ int main(int argc, char** argv) {
     if (cmd == "info") return cmd_info();
     if (cmd == "inspect") return cmd_inspect(a);
     if (cmd == "models") return cmd_models(a);
+    if (cmd == "library") return cmd_library(a);
     if (cmd == "tokenize") return cmd_tokenize(a);
     if (cmd == "run") return cmd_run(a);
     if (cmd == "bench") return cmd_bench(a);

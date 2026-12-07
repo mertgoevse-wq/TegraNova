@@ -158,7 +158,7 @@ Status Paths::ensure_all() const {
                                 fs::join(models, "embeddings"), fs::join(loras, "llm"), fs::join(loras, "image"),
                                 fs::join(loras, "video"), downloads,   outputs,          fs::join(outputs, "images"),
                                 fs::join(outputs, "videos"), fs::join(outputs, "frames"), chats, logs, diagnostics,
-                                cache,      benchmarks};
+                                cache,      benchmarks,      fs::join(root, "extensions")};
     for (const auto& dir : dirs) {
         Status st = fs::ensure_dirs(dir);
         if (!st.ok()) return st;

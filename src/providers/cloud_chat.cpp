@@ -12,6 +12,9 @@ constexpr CloudProvider providers[] = {
     {"kilo", "https://ai-gateway.kilo.ai/api/v1/chat/completions", "KILO_API_KEY", "kilo-auto/free"},
     {"nim", "https://integrate.api.nvidia.com/v1/chat/completions", "NVIDIA_API_KEY", "stepfun-ai/step-5-preview"},
     {"groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "openai/gpt-oss-20b"},
+    {"tryflama", "https://ai.tryflama.com/v1/chat/completions", "TRYFLAMA_API_KEY", "qwen3.8-27b"},
+    {"local-api", "http://127.0.0.1:11434/v1/chat/completions", "TEGRANOVA_API_KEY", "tegranova"},
+    {"ollama", "http://127.0.0.1:11434/v1/chat/completions", "", "qwen2.5:0.5b"},
     {"openrouter", "https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY", "openrouter/free"},
 };
 
@@ -26,14 +29,16 @@ const CloudProvider* find_cloud_provider(const std::string& id) {
 Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& provider, const std::string& model,
                                const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens) {
     using Reply = Result<std::string>;
-    if (!transport.supports_tls()) return Reply::failure(Code::Unsupported, "Hosted chat requires a TLS-enabled build.");
+    const bool ollama = std::string(provider.id) == "ollama";
+    const bool local = ollama || std::string(provider.id) == "local-api";
+    if (!local && !transport.supports_tls()) return Reply::failure(Code::Unsupported, "Hosted chat requires a TLS-enabled build.");
     if (model.empty() || messages.empty() || max_tokens < 1 || max_tokens > 8192)
         return Reply::failure(Code::InvalidArgument, "Specify a model, a prompt and a limit of 1-8192 output tokens.");
     if (std::any_of(key.begin(), key.end(), [](unsigned char ch) { return ch <= 32 || ch >= 127; }))
         return Reply::failure(Code::InvalidArgument, "The provider key contains invalid characters.");
     const bool kilo_free = std::string(provider.id) == "kilo" &&
         (model == "kilo-auto/free" || (model.size() > 5 && model.compare(model.size() - 5, 5, ":free") == 0));
-    if (key.empty() && !kilo_free)
+    if (key.empty() && !kilo_free && !ollama)
         return Reply::failure(Code::Auth, std::string("Set ") + provider.key_env + " for this provider and model.");
 
     Json payload = Json::object();
@@ -58,7 +63,7 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
     req.method = "POST";
     req.url = provider.endpoint;
     req.content_type = "application/json";
-    if (!key.empty()) req.headers.emplace_back("Authorization", "Bearer " + key);
+    if (!ollama && !key.empty()) req.headers.emplace_back("Authorization", "Bearer " + key);
     req.body = payload.dump();
 
     HttpOptions options;
@@ -66,7 +71,7 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
     options.timeout_ms = 90000;
     options.max_body_bytes = 1024 * 1024;
     auto response = transport.request(req, options);
-    if (!response.ok()) return Reply::failure(response.status.code, "Could not complete the HTTPS request.");
+    if (!response.ok()) return Reply::failure(response.status.code, local ? "The inference server is unavailable on localhost." : "Could not complete the HTTPS request.");
     if (!response->ok()) {
         const int status = response->status;
         const auto code = status == 401 || status == 403 ? Code::Auth :

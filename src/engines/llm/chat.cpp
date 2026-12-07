@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tn/chat.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <random>
 
@@ -11,8 +12,11 @@ namespace tn {
 namespace {
 
 std::string make_id() {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "chat-%08llx", static_cast<unsigned long long>(Clock::monotonic_ns() & 0xFFFFFFFFull));
+    std::string stamp = Clock::iso8601_now();
+    stamp.erase(std::remove_if(stamp.begin(), stamp.end(), [](char ch) { return ch < '0' || ch > '9'; }), stamp.end());
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "chat-%s-%016llx", stamp.c_str(),
+                  static_cast<unsigned long long>(Clock::monotonic_ns()));
     return buf;
 }
 
@@ -70,6 +74,8 @@ Json ChatSession::to_json() const {
 }
 
 Result<ChatSession> ChatSession::from_json(const Json& j) {
+    if (!j.is_object() || !j["messages"].is_array())
+        return Result<ChatSession>::failure(Code::ParseError, "Invalid chat transcript");
     ChatSession s;
     s.id_ = j["id"].as_string(make_id());
     s.title_ = j["title"].as_string("Untitled");
@@ -94,8 +100,101 @@ Status ChatSession::save(const std::string& path) const {
     return to_json().write_file(path, 2);
 }
 
+namespace {
+bool chat_file(const std::string& name) {
+    return name.size() > 10 && name.compare(0, 5, "chat-") == 0 &&
+           name.compare(name.size() - 5, 5, ".json") == 0 &&
+           name.find_first_not_of("0123456789abcdef-", 5) == name.size() - 5;
+}
+
+// Preserve the last complete generation across a rename failure or power loss.
+// Horizon's SD filesystem may refuse to rename over an existing entry.
+Status save_archive_file(const std::string& path, const std::string& data) {
+    const auto backup = path + ".bak";
+    if (fs::exists(path)) {
+        if (fs::exists(backup)) {
+            const auto removed = fs::remove_file(backup);
+            if (!removed.ok()) return removed;
+        }
+        const auto rotated = fs::rename(path, backup);
+        if (!rotated.ok()) return rotated;
+    }
+    const auto written = fs::write_file_atomic(path, data);
+    if (!written.ok()) {
+        if (fs::exists(backup) && !fs::exists(path)) fs::rename(backup, path);
+        return written;
+    }
+    if (fs::exists(backup)) fs::remove_file(backup);
+    return Status::success();
+}
+}  // namespace
+
 Status ChatSession::save_to_dir(const std::string& dir) const {
-    return save(fs::join(dir, id_ + ".json"));
+    const std::string file = id_ + ".json";
+    if (!chat_file(file)) return Status::error(Code::InvalidArgument, "Invalid chat ID");
+    return save(fs::join(dir, file));
+}
+
+Result<std::vector<std::string>> ChatArchive::list() const {
+    auto files = fs::list_dir(dir_);
+    if (!files.ok()) return files;
+    for (auto& file : *files) {
+        if (file.size() > 4 && file.compare(file.size() - 4, 4, ".bak") == 0) file.resize(file.size() - 4);
+    }
+    files->erase(std::remove_if(files->begin(), files->end(), [](const auto& file) { return !chat_file(file); }),
+                 files->end());
+    std::sort(files->rbegin(), files->rend());
+    files->erase(std::unique(files->begin(), files->end()), files->end());
+    return files;
+}
+
+Result<ChatSession> ChatArchive::open(const std::string& file) const {
+    if (!chat_file(file)) return Result<ChatSession>::failure(Code::InvalidArgument, "Invalid archive file");
+    const auto path = fs::join(dir_, file);
+    auto chat = ChatSession::load(fs::exists(path) ? path : path + ".bak");
+    if (chat.ok() && chat->id() + ".json" != file)
+        return Result<ChatSession>::failure(Code::ParseError, "Chat ID does not match archive file");
+    return chat;
+}
+
+Status ChatArchive::save(const ChatSession& chat) const {
+    const auto file = chat.id() + ".json";
+    if (!chat_file(file)) return Status::error(Code::InvalidArgument, "Invalid chat ID");
+    const auto directory = fs::ensure_dirs(dir_);
+    if (!directory.ok()) return directory;
+    const auto saved = save_archive_file(fs::join(dir_, file), chat.to_json().dump(2));
+    if (!saved.ok()) return saved;
+    return save_archive_file(fs::join(dir_, "active.txt"), file);
+}
+
+Result<ChatSession> ChatArchive::restore() const {
+    const auto active_path = fs::join(dir_, "active.txt");
+    const auto active = fs::read_file(fs::exists(active_path) ? active_path : active_path + ".bak");
+    if (active.ok()) {
+        auto chat = open(*active);
+        if (chat.ok()) return chat;
+    }
+    const auto files = list();
+    if (!files.ok()) return Result<ChatSession>::failure(files.status);
+    for (const auto& file : *files) {
+        auto chat = open(file);
+        if (chat.ok()) return chat;
+    }
+    const auto legacy = fs::join(dir_, "session.json");
+    if (!files->empty() || !fs::exists(legacy))
+        return Result<ChatSession>::failure(Code::NotFound, "No readable archived chat");
+    const auto old = ChatSession::load(legacy);
+    if (!old.ok()) return old;
+    ChatSession imported = *old;
+    imported.id_ = make_id();
+    if (imported.title_ == "Untitled") {
+        const auto first_user = std::find_if(imported.history_.begin(), imported.history_.end(),
+                                             [](const auto& entry) { return entry.role == "user"; });
+        if (first_user != imported.history_.end()) imported.title_ = short_title(first_user->content);
+    }
+    const auto status = save(imported);
+    if (!status.ok()) return Result<ChatSession>::failure(status);
+    return Result<ChatSession>::success(std::move(imported));
 }
 
 void ChatSession::set_system_prompt(const std::string& prompt) {

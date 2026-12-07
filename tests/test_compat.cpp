@@ -66,6 +66,19 @@ TEST_CASE(compat_insufficient_memory_is_not_activatable) {
     CHECK(!v.can_activate);
 }
 
+TEST_CASE(compat_qwen4_moe_is_remote_only_on_switch) {
+    ModelFacts facts = llama_facts();
+    facts.arch = "qwen4_moe";
+    facts.weight_bytes = 22ull * 1024 * kMib;
+    HardwareProfile hw;
+    hw.platform = PlatformKind::Horizon;
+    hw.memory.total_bytes = 4ull * 1024 * kMib;
+    const auto verdict = evaluate(facts, hw, 512);
+    CHECK(verdict.state == CompatibilityState::RemoteOnly);
+    CHECK(!verdict.memory.fits);
+    CHECK(!verdict.can_activate);
+}
+
 TEST_CASE(compat_unsupported_tensors_block_activation) {
     ModelFacts f = llama_facts();
     f.unsupported_tensors.push_back("IQ2_XXS");

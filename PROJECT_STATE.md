@@ -15,21 +15,21 @@ The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages the two NROs. [SHA25
 ## Verified in this cycle
 
 - Host build: MSVC 2022, CMake VS17 generator, zero errors.
-- Tests: **72 tests, 851 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
+- Tests: **77 tests, 876 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
   resume/hash/atomic, API routing/auth **over a real socket**, chat trimming, UI state/input and
   JSON/SHA/fs core.
 - Cross-compile: both NROs link against libnx with devkitA64 GCC 16.1.0 (WSL Ubuntu, devkitPro).
 - Packaging: ZIP contains both NROs, the complete SD directory tree and the German docs; `SHA256SUMS`
   verifies.
 - Real inference on host: SmolLM2-135M Q8_0 and Q4_K_M, greedy output parity with llama.cpp.
-- Live Hugging Face search on host over WinHTTP.
+- Live Hugging Face search and verified Qwen2.5-0.5B Q4_0 installation on Windows. The corrected engine answered the same test prompt as llama.cpp.
 - Hosted chat in the Windows companion: Kilo returned a live reply without a key. Mock tests cover authenticated request construction and provider errors for NVIDIA NIM, Groq and OpenRouter.
 
 ## Not verified (deliberately)
 
 - Any execution on Nintendo Switch hardware (no console available).
 - GPU execution on the console. The diag NRO includes a cross-compiled FP32 matvec experiment. Model generation still uses the CPU.
-- Diffusion, video, ControlNet/textual inversion and extension workflows.
+- Switch diffusion, video, ControlNet and executable extensions. The Windows companion generated images on CPU and CPU/Vulkan.
 - On-device HTTPS/TLS (mbedTLS not compiled in) and on-device API server start.
 - FAT32/exFAT behaviour with real SD cards, thermals, battery, docked 1080p output.
 
@@ -43,9 +43,9 @@ The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages the two NROs. [SHA25
    screen must show the offline message. Next step: link `switch-mbedtls` and embed a CA bundle.
 4. **Tokenizer coverage.** GPT-2 BPE + SentencePiece-style normalisation covers llama/qwen;
    gemma/phi tokenizers are unimplemented and those models are rejected, not mis-parsed.
-5. **LoRA and extensions.** LLM LoRA works on the CPU through the CLI (`--lora`), but the UI has
-   no activation path and nothing was run on a console. Extension manifests and workflows remain
-   unimplemented; the UI only states that.
+5. **LoRA and prompt templates.** The Switch build lists and applies local LLM GGUF adapters through
+   the engine's compatibility and memory checks. The Extensions screen opens local text templates
+   for review in the composer. Both controls await a console run.
 6. **API pull.** `/api/pull` needs a hub client + download manager injected; otherwise 501.
 7. **Performance on A57.** Host numbers do not transfer. Expect substantially lower tok/s on
    console; measure before quoting anything.

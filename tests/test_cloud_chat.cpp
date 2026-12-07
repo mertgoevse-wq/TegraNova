@@ -20,9 +20,31 @@ TEST_CASE(cloud_chat_serializes_history_and_parses_reply) {
     CHECK_EQ((*payload)["max_tokens"].as_int(), 32);
 }
 
+TEST_CASE(local_api_sends_the_token_only_to_loopback) {
+    using namespace tn;
+    auto& provider = *find_cloud_provider("local-api");
+    MockTransport transport;
+    transport.add_route({"POST", "http://127.0.0.1:11434/v1/chat/completions",
+                         {200, {}, R"({"choices":[{"message":{"content":"hi"}}]})"}});
+    const auto reply = cloud_chat(transport, provider, provider.default_model, "fixture", {{"user", "hi"}}, 32);
+    REQUIRE_OK(reply);
+    CHECK_EQ(transport.requests()[0].headers[0].second, "Bearer fixture");
+}
+
+TEST_CASE(ollama_uses_loopback_without_sending_credentials) {
+    using namespace tn;
+    auto& provider = *find_cloud_provider("ollama");
+    MockTransport transport;
+    transport.add_route({"POST", "http://127.0.0.1:11434/v1/chat/completions",
+                         {200, {}, R"({"choices":[{"message":{"content":"hi"}}]})"}});
+    const auto reply = cloud_chat(transport, provider, provider.default_model, "unused", {{"user", "hi"}}, 32);
+    REQUIRE_OK(reply);
+    CHECK(transport.requests()[0].headers.empty());
+}
+
 TEST_CASE(cloud_chat_requires_keys_and_hides_provider_error_bodies) {
     using namespace tn;
-    for (const auto* id : {"nim", "groq", "openrouter"}) {
+    for (const auto* id : {"nim", "groq", "openrouter", "tryflama"}) {
         const auto& provider = *find_cloud_provider(id);
         MockTransport transport;
         transport.add_route({"POST", provider.endpoint, {429, {}, "sensitive provider error"}});

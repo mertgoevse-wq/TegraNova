@@ -46,7 +46,7 @@ for d in \
 done
 
 [ -f README.md ] && cp README.md "$STAGE/README.md"
-for f in docs/README_DE.md docs/INSTALL_DE.md docs/TROUBLESHOOTING_DE.md docs/MODEL_DOWNLOAD_DE.md docs/CLOUD_CHAT.md; do
+for f in docs/README_DE.md docs/INSTALL_DE.md docs/TROUBLESHOOTING_DE.md docs/MODEL_DOWNLOAD_DE.md docs/MODEL_LIBRARY.md docs/CLOUD_CHAT.md; do
     [ -f "$f" ] && cp "$f" "$STAGE/docs/$(basename "$f")" || true
 done
 # Licence texts travel with the binaries: GPL requires the licence to accompany

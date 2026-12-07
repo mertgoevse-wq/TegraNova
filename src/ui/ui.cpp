@@ -732,7 +732,7 @@ void UiRenderer::draw_chat(Canvas& c) {
 
     card(c, left);
     section_label(c, Rect{left.x + S(16.0f), left.y + S(14.0f), left.w, S(12.0f)}, T("CONVERSATIONS", "UNTERHALTUNGEN"));
-    button(c, Rect{left.x + S(14.0f), left.y + S(32.0f), left.w - S(28.0f), S(32.0f)}, T("+  New chat", "+  Neuer Chat"),
+    button(c, Rect{left.x + S(14.0f), left.y + S(32.0f), left.w - S(28.0f), S(32.0f)}, T("Y  New chat", "Y  Neuer Chat"),
            false);
     float y = left.y + S(76.0f);
     const bool has_history = !state_.chat.empty();
@@ -742,10 +742,13 @@ void UiRenderer::draw_chat(Canvas& c) {
         const Rect row{left.x + S(10.0f), y, left.w - S(20.0f), S(46.0f)};
         c.fill_round_rect(row, S(8.0f), theme_.surface_hi);
         c.fill_rect(Rect{row.x + S(1.0f), row.y + S(8.0f), S(2.0f), row.h - S(16.0f)}, theme_.accent);
-        c.text(font_, T("Current session", "Aktuelle Sitzung"), row.x + S(12.0f), row.y + S(8.0f), S(12.0f), theme_.text);
+        c.text(font_, font_.ellipsize(state_.chat_title.empty() ? T("Current session", "Aktuelle Sitzung") : state_.chat_title,
+                                    S(12.0f), row.w - S(24.0f)), row.x + S(12.0f), row.y + S(8.0f), S(12.0f), theme_.text);
         c.text(font_, std::to_string(state_.chat.size()) + T(" messages", " Nachrichten"), row.x + S(12.0f), row.y + S(26.0f),
                S(10.0f), theme_.faint);
     }
+    c.text(font_, "L / R   " + T("Switch chat", "Chat wechseln") + " (" + std::to_string(state_.chat_archived) + ")",
+           left.x + S(16.0f), y + S(62.0f), S(10.0f), theme_.muted);
     const Rect note{left.x + S(14.0f), left.bottom() - S(64.0f), left.w - S(28.0f), S(50.0f)};
     c.fill_round_rect(note, S(8.0f), theme_.bg.with_alpha(120));
     c.text(font_, T("Chats are stored as JSON on SD.", "Chats werden als JSON auf SD gespeichert."), note.x + S(10.0f),
@@ -774,10 +777,20 @@ void UiRenderer::draw_chat(Canvas& c) {
                     T("Tokens stream from the local GGUF model. Nothing leaves the console.",
                       "Tokens streamen aus dem lokalen GGUF-Modell. Nichts verlässt die Konsole."));
     }
+    const float max_w = transcript.w * 0.78f;
+    std::vector<std::vector<std::string>> wrapped;
+    float total_height = 0.0f;
+    for (const auto& message : state_.chat) {
+        wrapped.push_back(font_.wrap(message.text, S(12.5f), max_w - S(24.0f)));
+        total_height += wrapped.back().size() * S(18.5f) + S(message.meta.empty() ? 38.0f : 42.0f);
+    }
+    const float overflow = std::max(0.0f, total_height - transcript.h + S(4.0f));
+    state_.chat_scroll = std::min(state_.chat_scroll, overflow);
+    ty -= overflow - state_.chat_scroll;
+    size_t index = 0;
     for (const auto& msg : state_.chat) {
         const bool user = msg.role == "user";
-        const float max_w = transcript.w * 0.78f;
-        const auto lines = font_.wrap(msg.text, S(12.5f), max_w - S(24.0f));
+        const auto& lines = wrapped[index++];
         float text_h = 0;
         float widest = 0.0f;
         for (const auto& line : lines) {
@@ -789,7 +802,7 @@ void UiRenderer::draw_chat(Canvas& c) {
         const float bx = user ? transcript.right() - bw : transcript.x;
         const Rect bubble{bx, ty, bw, bh};
         if (bubble.bottom() < transcript.y || bubble.y > transcript.bottom()) {
-            ty += bh + S(14.0f);
+            ty += bh + S(msg.meta.empty() ? 14.0f : 18.0f);
             continue;
         }
         if (user) {
@@ -824,7 +837,7 @@ void UiRenderer::draw_chat(Canvas& c) {
     c.fill_round_rect(send, S(9.0f), state_.model_loaded ? theme_.accent : theme_.surface_hi);
     c.fill_triangle(send.x + S(12.0f), send.y + S(10.0f), send.x + S(12.0f), send.y + S(24.0f), send.x + S(24.0f),
                     send.y + S(17.0f), state_.model_loaded ? theme_.on_accent : theme_.faint);
-    c.text(font_, T("Enter to send  ·  Esc cancels generation", "Enter sendet  ·  Esc bricht die Generierung ab"),
+    c.text(font_, T("X: Message   B: Stop   ZL/ZR: Scroll", "X: Nachricht   B: Stopp   ZL/ZR: Scrollen"),
            composer.x + S(2.0f), composer.bottom() + S(6.0f), S(9.0f), theme_.faint);
     if (state_.last_generation_s > 0) {
         c.text_right(font_,

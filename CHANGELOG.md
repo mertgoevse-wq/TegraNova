@@ -8,10 +8,14 @@ from tested behaviour.
 
 ### Added
 
+- Local chat archives with migration, interrupted-write recovery and Switch controls for creating, reopening and scrolling conversations.
+- Device-side GGUF LoRA selection, local text prompt templates, and a paged installed model list with compatibility checks.
+- Hugging Face search and verified downloads in the Windows companion, offline image generation through stable-diffusion.cpp, and Ollama, an authenticated local API and TryFlama chat presets.
 - Cross-compiled a deko3d FP32 matrix-vector diagnostic with CPU parity, observed CPU core mask and wall-clock timings. Run it explicitly with Y.
 - Added hosted text chat through Kilo Gateway, NVIDIA NIM, Groq and OpenRouter in the Windows companion, plus an SD installer that verifies copied files.
 
 ### Fixed
+- Qwen2 and Qwen3 now rotate the two head halves for RoPE. Llama retains adjacent pairs.
 - CPU worker startup and dispatch completion are synchronized. Horizon workers are assigned to cores reported by the process mask, and the CLI benchmark reports actual participants.
 - **Evidence honesty**: TASK_LEDGER no longer claims LoRA, extension or video runtime code that
   does not exist, and cites only files in the tree (`scripts/check_claims.py` enforces this).

@@ -181,7 +181,13 @@ Result<std::vector<HubFile>> HuggingFaceClient::files(const std::string& repo_id
 }
 
 Result<HubModel> HuggingFaceClient::model_info(const std::string& repo_id) {
-    auto json = get_json("/api/models/" + repo_id);
+    HttpOptions options;
+    options.max_body_bytes = 8 * 1024 * 1024;
+    auto response = transport_.request(make_request("/api/models/" + encode_path(repo_id), {{"blobs", "true"}}), options);
+    if (!response.ok()) return Result<HubModel>::failure(response.status);
+    if (!response->ok()) return Result<HubModel>::failure(Code::Network, "Hugging Face HTTP " + std::to_string(response->status));
+    if (response->truncated) return Result<HubModel>::failure(Code::Exhausted, "Model metadata exceeded 8 MiB");
+    auto json = Json::parse(response->body);
     if (!json.ok()) return Result<HubModel>::failure(json.status);
     HubModel model;
     const Json& m = *json;
@@ -198,6 +204,7 @@ Result<HubModel> HuggingFaceClient::model_info(const std::string& repo_id) {
     for (const auto& tag : model.tags) {
         if (tag.rfind("license:", 0) == 0) model.license = tag.substr(8);
     }
+    const auto revision = m["sha"].as_string("main");
     const Json& siblings = m["siblings"];
     for (size_t i = 0; i < siblings.size(); ++i) {
         HubFile f;
@@ -208,7 +215,7 @@ Result<HubModel> HuggingFaceClient::model_info(const std::string& repo_id) {
             f.sha256 = siblings[i]["lfs"]["sha256"].as_string("");
         }
         if (siblings[i].contains("size")) f.size_bytes = siblings[i]["size"].as_uint(f.size_bytes);
-        f.download_url = download_url(model.id, "main", f.name);
+        f.download_url = download_url(model.id, revision, f.name);
         if (!f.name.empty()) model.files.push_back(std::move(f));
     }
     if (model.gated != "false" && model.gated != "False" && !has_token()) {

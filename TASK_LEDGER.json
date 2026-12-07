@@ -470,6 +470,22 @@
       "dependencies": []
     },
     {
+      "id": "MULTI-CHAT",
+      "title": "Local chat archive with active session and interrupted-write recovery",
+      "milestone": "M2",
+      "status": "HOST_TESTED",
+      "evidence": ["src/engines/llm/chat.cpp", "tests/test_chat_archive.cpp"],
+      "acceptance": "Migrate, switch and restore archived conversations"
+    },
+    {
+      "id": "WIN-IMAGE",
+      "title": "Windows offline image generation through stable-diffusion.cpp",
+      "milestone": "M6",
+      "status": "HOST_TESTED",
+      "evidence": ["scripts/Invoke-LocalImage.ps1", "docs/MODEL_LIBRARY.md"],
+      "acceptance": "Write a valid PNG on CPU and in CPU/Vulkan hybrid mode"
+    },
+    {
       "id": "M11-HYBRID",
       "title": "CPU-only hybrid placeholder, host API and release verification",
       "milestone": "M11",

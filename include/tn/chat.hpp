@@ -31,6 +31,7 @@ public:
     const std::string& id() const { return id_; }
     const std::string& title() const { return title_; }
     const std::string& model_path() const { return model_path_; }
+    void set_model_path(const std::string& path) { model_path_ = path; }
     const std::vector<ChatEntry>& history() const { return history_; }
     void set_system_prompt(const std::string& prompt);
     std::string system_prompt() const;
@@ -51,12 +52,25 @@ public:
                                      const TokenCallback& on_token, const CancelFn& should_cancel = nullptr);
 
 private:
+    friend class ChatArchive;
     std::string id_;
     std::string title_;
     std::string model_path_;
     std::string created_at_;
     std::string updated_at_;
     std::vector<ChatEntry> history_;
+};
+
+class ChatArchive {
+public:
+    explicit ChatArchive(std::string dir) : dir_(std::move(dir)) {}
+    Result<ChatSession> restore() const;
+    Result<std::vector<std::string>> list() const;
+    Result<ChatSession> open(const std::string& file) const;
+    Status save(const ChatSession& chat) const;
+
+private:
+    std::string dir_;
 };
 
 }  // namespace tn

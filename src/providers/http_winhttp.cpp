@@ -49,7 +49,8 @@ public:
         auto url = parse_url(req.url);
         if (!url.ok()) return Result<HttpResponse>::failure(url.status);
         WinHttpHandles h;
-        h.session = WinHttpOpen(L"TegraNova/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+        const DWORD access = url->host == "127.0.0.1" ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+        h.session = WinHttpOpen(L"TegraNova/0.1", access, WINHTTP_NO_PROXY_NAME,
                                 WINHTTP_NO_PROXY_BYPASS, 0);
         if (!h.session) return Result<HttpResponse>::failure(Code::Network, "WinHttpOpen failed");
         const int timeout = opt.timeout_ms > 0 ? opt.timeout_ms : 30000;

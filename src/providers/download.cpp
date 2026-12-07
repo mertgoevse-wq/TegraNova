@@ -252,6 +252,7 @@ Status DownloadManager::run(DownloadTask& task, const DownloadProgressFn& progre
             req.url = task.url;
             HttpOptions opt;
             opt.timeout_ms = 60000;
+            if (task.expected_bytes > resumed_from) opt.max_body_bytes = task.expected_bytes - resumed_from;
             if (resumed_from > 0) {
                 opt.has_range = true;
                 opt.range_start = resumed_from;
