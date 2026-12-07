@@ -20,7 +20,7 @@ browser engine, no leaked SDKs.
 | GGUF v2/v3 reader, metadata + tensor table | `HOST_TESTED` | Parses real SmolLM2 GGUF files; rejects malformed headers |
 | Quant kernels F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q6_K | `HOST_TESTED` | F16/BF16/Q4_0/Q4_1/Q5_1/Q8_0 have committed numeric tests; Q8_0 also matches llama.cpp token-for-token. Q5_0/Q4_K/Q6_K are exercised by real inference but have no dedicated unit test. NEON paths selected by `__ARM_NEON` |
 | llama / qwen2 / qwen3 forward pass (RoPE, GQA, SwiGLU, KV cache) | `HOST_TESTED` | Real greedy output parity with llama.cpp on SmolLM2-135M |
-| CPU LoRA adapters (llama/qwen GGUF) | `HOST_TESTED` | Parser, `alpha/rank` scaling, A/B orientation, F32 overrides and a real SmolLM2 load whose logits change (`test_lora.cpp`); CLI `--lora`, no UI activation |
+| CPU LoRA adapters (llama/qwen GGUF) | `HOST_TESTED` | Parser, `alpha/rank` scaling, A/B orientation, F32 overrides and a generated tiny llama model whose logits change (`test_lora.cpp`); CLI `--lora`, no UI activation |
 | Tokenizer (GPT-2 BPE + SentencePiece-style pre-tokenizer) | `HOST_TESTED` | Token IDs match `llama-tokenize` for the test prompts |
 | Chat templates (llama2/3, qwen2, qwen3, chatml, gemma) | `HOST_TESTED` | Selected from GGUF metadata, overridable in settings |
 | Streaming generation | `HOST_TESTED` | SSE `/api/chat`, NDJSON and CLI `chat` verified with live output |
@@ -78,7 +78,7 @@ TegraNova/
   src/platform/horizon/  libnx platform (heap probe, services, pad, touch, swkbd)
   src/platform/desktop/  host harness
   tools/cli/             `tegranova` desktop CLI
-  tests/                 host unit/integration tests (63 tests, 665 checks)
+  tests/                 host unit/integration tests (65 tests, 669 checks)
   switch/app/            libnx application NRO (framebuffer UI)
   switch/diag/           M0 diagnostic NRO (console + JSON export)
   scripts/               font embedding, Switch packaging
@@ -210,7 +210,7 @@ measured.
 `dist/switch/TegraNovaDiag.nro`, checksums in `dist/SHA256SUMS`:
 
 ```
-4ad5293e08d305f8183229bbb8fa3915dc8dfa93ba2fec8f9566c0dbb0e65f52  switch/TegraNova.nro
+d95e80308b575705c34a609d9a3e965e753d1ab57828e6dcd52eb3a650539b30  switch/TegraNova.nro
 c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9  switch/TegraNovaDiag.nro
 # ZIP checksum: see dist/SHA256SUMS (the ZIP contains this README, so its own
 # hash cannot be listed here without changing the archive it describes).

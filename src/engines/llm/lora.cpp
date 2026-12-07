@@ -30,12 +30,13 @@ Result<std::vector<float>> read_floats(gguf::File& file, const gguf::TensorInfo&
     std::vector<float> out(static_cast<size_t>(t.elements()));
     if (t.type == gguf::TensorType::F32) {
         std::memcpy(out.data(), raw.data(), raw.size());
-    } else if (t.type == gguf::TensorType::F16) {
-        const uint16_t* p = reinterpret_cast<const uint16_t*>(raw.data());
-        for (size_t i = 0; i < out.size(); ++i) out[i] = fp16_to_fp32(p[i]);
     } else {
-        const uint16_t* p = reinterpret_cast<const uint16_t*>(raw.data());
-        for (size_t i = 0; i < out.size(); ++i) out[i] = bf16_to_fp32(p[i]);
+        const bool is_f16 = t.type == gguf::TensorType::F16;
+        for (size_t i = 0; i < out.size(); ++i) {
+            uint16_t bits = 0;
+            std::memcpy(&bits, raw.data() + i * 2, 2);  // unaligned-safe on ARM
+            out[i] = is_f16 ? fp16_to_fp32(bits) : bf16_to_fp32(bits);
+        }
     }
     return Result<std::vector<float>>::success(std::move(out));
 }
@@ -187,12 +188,10 @@ Status bind_shape(Pair& pair, uint64_t rows, uint64_t cols) {
     return Status::success();
 }
 
-std::vector<float> apply(const Pair& pair, const float* base, uint64_t rows, uint64_t cols, float scale) {
-    std::vector<float> out(static_cast<size_t>(rows * cols));
-    if (pair.rank == 0 || pair.canonical_a.size() != cols * pair.rank ||
-        pair.canonical_b.size() != rows * pair.rank || !base) {
-        if (base) std::memcpy(out.data(), base, static_cast<size_t>(rows * cols) * sizeof(float));
-        return out;
+void apply_inplace(const Pair& pair, float* weights, uint64_t rows, uint64_t cols, float scale) {
+    if (!weights || pair.rank == 0 || pair.canonical_a.size() != cols * pair.rank ||
+        pair.canonical_b.size() != rows * pair.rank) {
+        return;
     }
     const uint32_t rank = pair.rank;
     for (uint64_t o = 0; o < rows; ++o) {
@@ -202,10 +201,15 @@ std::vector<float> apply(const Pair& pair, const float* base, uint64_t rows, uin
                 delta += static_cast<double>(pair.canonical_b[static_cast<size_t>(o * rank + r)]) *
                          static_cast<double>(pair.canonical_a[static_cast<size_t>(i * rank + r)]);
             }
-            out[static_cast<size_t>(o * cols + i)] =
-                base[static_cast<size_t>(o * cols + i)] + scale * static_cast<float>(delta);
+            weights[static_cast<size_t>(o * cols + i)] += scale * static_cast<float>(delta);
         }
     }
+}
+
+std::vector<float> apply(const Pair& pair, const float* base, uint64_t rows, uint64_t cols, float scale) {
+    std::vector<float> out(static_cast<size_t>(rows * cols));
+    if (base) std::memcpy(out.data(), base, static_cast<size_t>(rows * cols) * sizeof(float));
+    apply_inplace(pair, out.data(), rows, cols, scale);
     return out;
 }
 

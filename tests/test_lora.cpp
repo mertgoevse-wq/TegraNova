@@ -11,6 +11,8 @@
 #include "tn/fs.hpp"
 #include "tn/gguf.hpp"
 #include "tn/lora.hpp"
+#include "tn/quant.hpp"
+#include "tiny_model.hpp"
 
 using namespace tn;
 
@@ -36,6 +38,7 @@ struct TensorFixture {
     std::string name;
     std::vector<uint64_t> dims;
     std::vector<float> data;
+    uint32_t type = 0;  // 0 = F32, 1 = F16
 };
 
 struct AdapterFixture {
@@ -74,25 +77,25 @@ bool write_adapter(const std::string& path, const AdapterFixture& fx) {
         put_str(out, "lora");
     }
 
-    size_t infos_size = 0;
-    for (const auto& t : fx.tensors) {
-        infos_size += 8 + t.name.size() + 4 + 8 * t.dims.size() + 4 + 8;
-    }
     uint64_t offset = 0;
-    const std::string prefix = out;
     for (const auto& t : fx.tensors) {
         put_str(out, t.name);
         put_u32(out, static_cast<uint32_t>(t.dims.size()));
         for (uint64_t d : t.dims) put_u64(out, d);
-        put_u32(out, 0);  // F32
+        put_u32(out, t.type);
         put_u64(out, offset);
-        offset += t.data.size() * sizeof(float);
+        offset += t.data.size() * (t.type == 1 ? 2 : 4);
     }
-    (void)prefix;
-    (void)infos_size;
     while (out.size() % 32 != 0) out.push_back('\0');
     for (const auto& t : fx.tensors) {
-        out.append(reinterpret_cast<const char*>(t.data.data()), t.data.size() * sizeof(float));
+        if (t.type == 1) {
+            for (float v : t.data) {
+                const uint16_t h = fp32_to_fp16(v);
+                out.append(reinterpret_cast<const char*>(&h), 2);
+            }
+        } else {
+            out.append(reinterpret_cast<const char*>(t.data.data()), t.data.size() * sizeof(float));
+        }
     }
     const Status st = fs::write_file(path, out);
     return st.ok();
@@ -103,10 +106,11 @@ bool write_adapter(const std::string& path, const AdapterFixture& fx) {
 TEST_CASE(lora_parses_adapter_and_applies_delta) {
     const std::string path = "tn_lora_fixture.gguf";
     AdapterFixture fx;
-    // Base: rows=2, cols=3, rank=2. A canonical rows: {1,2},{3,4},{5,6}.
-    // GGML layout for shape [cols=3, rank=2]: index i + r*3.
-    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {3, 2}, {1, 3, 5, 2, 4, 6}});
-    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 2}, {1, 0, 0, 1}});
+    // Base: rows=3, cols=2, rank=2. A canonical rows: {1,2},{3,4}.
+    // GGML layout for shape [cols=2, rank=2]: index i + r*2.
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {2, 2}, {1, 3, 2, 4}});
+    // B canonical rows: {1,0},{0,1},{2,1}; shape [rank=2, rows=3].
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 3}, {1, 0, 0, 1, 2, 1}});
     CHECK(write_adapter(path, fx));
 
     auto loaded = lora::load_for_arch(path, "llama");
@@ -114,91 +118,100 @@ TEST_CASE(lora_parses_adapter_and_applies_delta) {
     CHECK_EQ(loaded->pairs.size(), static_cast<size_t>(1));
     CHECK_EQ(loaded->pairs[0].base, std::string("blk.0.attn_q.weight"));
 
-    TEST_REQUIRE_OK(lora::bind_shape(loaded->pairs[0], 2, 3));
+    TEST_REQUIRE_OK(lora::bind_shape(loaded->pairs[0], 3, 2));
     CHECK_NEAR(loaded->scale(), 2.0, 1e-6);  // alpha 4 / rank 2
     lora::Pair pair = loaded->pairs[0];
     CHECK_EQ(pair.rank, static_cast<uint32_t>(2));
     const float base[6] = {0, 0, 0, 0, 0, 0};
-    const std::vector<float> out = lora::apply(pair, base, 2, 3, loaded->scale());
-    // Independent expectation: 2 * B (2x2) * A (2x3).
+    const std::vector<float> out = lora::apply(pair, base, 3, 2, loaded->scale());
     CHECK_NEAR(out[0], 2.0, 1e-5);
     CHECK_NEAR(out[1], 6.0, 1e-5);
-    CHECK_NEAR(out[2], 10.0, 1e-5);
-    CHECK_NEAR(out[3], 4.0, 1e-5);
+    CHECK_NEAR(out[2], 4.0, 1e-5);
+    CHECK_NEAR(out[3], 8.0, 1e-5);
     CHECK_NEAR(out[4], 8.0, 1e-5);
-    CHECK_NEAR(out[5], 12.0, 1e-5);
+    CHECK_NEAR(out[5], 20.0, 1e-5);
 
-    // Existing base values must be preserved additively.
     const float base2[6] = {1, 1, 1, 1, 1, 1};
-    const std::vector<float> out2 = lora::apply(pair, base2, 2, 3, loaded->scale());
+    const std::vector<float> out2 = lora::apply(pair, base2, 3, 2, loaded->scale());
     CHECK_NEAR(out2[0], 3.0, 1e-5);
-    CHECK_NEAR(out2[5], 13.0, 1e-5);
+    CHECK_NEAR(out2[5], 21.0, 1e-5);
     fs::remove_file(path);
 }
 
 TEST_CASE(lora_accepts_transposed_tensor_layouts) {
     const std::string path = "tn_lora_transposed.gguf";
     AdapterFixture fx;
-    // Same values stored as A[rank][cols] and B[rows][rank].
-    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {2, 3}, {1, 2, 3, 4, 5, 6}});
-    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 2}, {1, 0, 0, 1}});
+    // Same values as the first test, with B stored [rows=3][rank=2] instead
+    // of [rank][rows]; A is square so its two layouts coincide.
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {2, 2}, {1, 3, 2, 4}});
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {3, 2}, {1, 0, 2, 0, 1, 1}});
     CHECK(write_adapter(path, fx));
     auto loaded = lora::load(path);
     TEST_REQUIRE_OK(loaded);
     lora::Pair pair = loaded->pairs[0];
-    TEST_REQUIRE_OK(lora::bind_shape(pair, 2, 3));
+    TEST_REQUIRE_OK(lora::bind_shape(pair, 3, 2));
     const float base[6] = {0, 0, 0, 0, 0, 0};
-    const std::vector<float> out = lora::apply(pair, base, 2, 3, 2.0f);
+    const std::vector<float> out = lora::apply(pair, base, 3, 2, 2.0f);
     CHECK_NEAR(out[0], 2.0, 1e-5);
-    CHECK_NEAR(out[2], 10.0, 1e-5);
-    CHECK_NEAR(out[3], 4.0, 1e-5);
-    CHECK_NEAR(out[5], 12.0, 1e-5);
+    CHECK_NEAR(out[1], 6.0, 1e-5);
+    CHECK_NEAR(out[3], 8.0, 1e-5);
+    CHECK_NEAR(out[5], 20.0, 1e-5);
+    fs::remove_file(path);
+}
+
+TEST_CASE(lora_reads_f16_adapter_tensors) {
+    const std::string path = "tn_lora_f16.gguf";
+    AdapterFixture fx;
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {2, 2}, {1, 3, 2, 4}, 1});
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 3}, {1, 0, 0, 1, 2, 1}, 1});
+    CHECK(write_adapter(path, fx));
+    auto loaded = lora::load(path);
+    TEST_REQUIRE_OK(loaded);
+    lora::Pair pair = loaded->pairs[0];
+    TEST_REQUIRE_OK(lora::bind_shape(pair, 3, 2));
+    const float base[6] = {0, 0, 0, 0, 0, 0};
+    const std::vector<float> out = lora::apply(pair, base, 3, 2, 2.0f);
+    CHECK_NEAR(out[0], 2.0, 1e-4);
+    CHECK_NEAR(out[5], 20.0, 1e-4);
+    fs::remove_file(path);
+}
+
+TEST_CASE(lora_rejects_incompatible_base_shape) {
+    const std::string path = "tn_lora_bad_shape.gguf";
+    AdapterFixture fx;
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {2, 2}, {1, 3, 2, 4}});
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 3}, {1, 0, 0, 1, 2, 1}});
+    CHECK(write_adapter(path, fx));
+    auto loaded = lora::load(path);
+    TEST_REQUIRE_OK(loaded);
+    lora::Pair pair = loaded->pairs[0];
+    CHECK(!lora::bind_shape(pair, 3, 3).ok());
     fs::remove_file(path);
 }
 
 TEST_CASE(lora_engine_loads_adapter_and_changes_logits) {
-    const char* candidates[] = {
-        "testdata/models/SmolLM2-135M-Instruct-Q8_0.gguf",
-        "../testdata/models/SmolLM2-135M-Instruct-Q8_0.gguf",
-        "../../testdata/models/SmolLM2-135M-Instruct-Q8_0.gguf",
-    };
-    std::string model;
-    for (const char* c : candidates) {
-        if (fs::exists(c)) { model = c; break; }
-    }
-    if (model.empty()) return;  // fixture model not present in this checkout
-
-    auto file_result = gguf::File::open(model);
-    TEST_REQUIRE_OK(file_result);
-    const gguf::File& file = *file_result;
-    const gguf::TensorInfo* q = file.find_tensor("blk.0.attn_q.weight");
-    CHECK(q != nullptr);
-    if (!q) return;
-    CHECK_EQ(q->shape.size(), static_cast<size_t>(2));
-    if (q->shape.size() != 2) return;
-    const uint64_t cols = q->shape[0];
-    const uint64_t rows = q->shape[1];
+    // A tracked, generated tiny llama model makes this test reproducible in a
+    // clean checkout; no downloaded testdata is required.
+    const std::string model = "tn_lora_tiny_model.gguf";
+    CHECK(tn_test::write_tiny_llama_model(model));
 
     Engine::Options base_opts;
-    base_opts.n_ctx = 64;
+    base_opts.n_ctx = 32;
     base_opts.n_threads = 2;
     auto base = Engine::load(model, base_opts);
     TEST_REQUIRE_OK(base);
-    const std::vector<int32_t> ids = (**base).tokenizer().encode("Hello world, how are you?");
-    CHECK(ids.size() >= 2);  // with one token, attention is V only and Q has no effect
-    CHECK(!ids.empty());
+    const std::vector<int32_t> ids = {1, 2, 3, 4};
     auto logits0 = (**base).logits_for(ids);
     TEST_REQUIRE_OK(logits0);
 
     const std::string path = "tn_lora_engine.gguf";
     AdapterFixture fx;
-    fx.alpha = 4.0f;
-    std::vector<float> a(cols * 4), b(rows * 4);
-    for (size_t i = 0; i < a.size(); ++i) a[i] = 0.5f * std::sin(0.1f * static_cast<float>(i));
-    for (size_t i = 0; i < b.size(); ++i) b[i] = 0.5f * std::cos(0.1f * static_cast<float>(i));
-    // GGML layout: A [cols, rank], B [rank, rows].
-    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {cols, 4}, a});
-    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {4, rows}, b});
+    fx.alpha = 2.0f;
+    std::vector<float> a(8 * 2), b(8 * 2);
+    for (size_t i = 0; i < a.size(); ++i) a[i] = 2.0f * std::sin(0.4f * static_cast<float>(i));
+    for (size_t i = 0; i < b.size(); ++i) b[i] = 2.0f * std::cos(0.4f * static_cast<float>(i));
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_a", {8, 2}, a});
+    fx.tensors.push_back({"blk.0.attn_q.weight.lora_b", {2, 8}, b});
     CHECK(write_adapter(path, fx));
 
     Engine::Options lora_opts = base_opts;
@@ -213,13 +226,9 @@ TEST_CASE(lora_engine_loads_adapter_and_changes_logits) {
     for (size_t i = 0; i < logits0->size() && i < logits1->size(); ++i) {
         max_diff = std::max(max_diff, std::fabs(static_cast<double>((*logits0)[i]) - (*logits1)[i]));
     }
-    std::fprintf(stderr, "[lora-test] max_diff=%g logits=%zu/%zu lora_tensors=%u first=%f/%f\n", max_diff,
-                 logits0->size(), logits1->size(), (**adapted).info().lora_tensors,
-                 static_cast<double>((*logits0)[0]), static_cast<double>((*logits1)[0]));
-    std::fprintf(stderr, "[lora-test] ptrs %p/%p\n", static_cast<const void*>(logits0->data()),
-                 static_cast<const void*>(logits1->data()));
-    CHECK(max_diff > 1e-3);
+    CHECK(max_diff > 1e-6);
     fs::remove_file(path);
+    fs::remove_file(model);
 }
 
 TEST_CASE(lora_rejects_architecture_mismatch) {

@@ -324,7 +324,6 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     // Apply LoRA deltas after the base weights are in memory. Each adapted
     // tensor becomes an F32 override; the quantised original stays untouched.
     if (adapter) {
-        engine->lora_scale_ = adapter->scale() * options.lora_strength;
         for (const auto& pair : adapter->pairs) {
             const gguf::TensorInfo* base = engine->file_.find_tensor(pair.base);
             if (!base) continue;
@@ -348,14 +347,11 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
                                       weights.data() + static_cast<size_t>(r * cols),
                                       static_cast<uint64_t>(cols));
             }
-            std::vector<float> adapted = lora::apply(pair, weights.data(), rows, cols, engine->lora_scale_);
-            float max_delta = 0.0f;
-            for (size_t k = 0; k < adapted.size(); ++k) {
-                max_delta = std::max(max_delta, std::fabs(adapted[k] - weights[k]));
-            }
-            std::fprintf(stderr, "[lora-engine] rank=%u scale=%f max_delta=%f\n", pair.rank,
-                         static_cast<double>(engine->lora_scale_), static_cast<double>(max_delta));
-            engine->lora_overrides_[pair.base] = std::move(adapted);
+            const float alpha = adapter->alpha > 0.0f ? adapter->alpha : 1.0f;
+            const float pair_scale =
+                (alpha / static_cast<float>(pair.rank)) * options.lora_strength;
+            lora::apply_inplace(pair, weights.data(), rows, cols, pair_scale);
+            engine->lora_overrides_[pair.base] = std::move(weights);
         }
         info.lora_tensors = static_cast<uint32_t>(engine->lora_overrides_.size());
     }
@@ -421,10 +417,6 @@ Engine::TensorRef Engine::bind(const std::string& name, uint64_t rows, uint64_t 
     TensorRef ref;
     auto override_it = lora_overrides_.find(name);
     if (override_it != lora_overrides_.end()) {
-        if (name == "blk.0.attn_q.weight") {
-            std::fprintf(stderr, "[lora-bind] override %s type=F32 first=%f\n", name.c_str(),
-                         static_cast<double>(override_it->second[0]));
-        }
         ref.type = gguf::TensorType::F32;
         ref.rows = rows;
         ref.cols = cols;
@@ -605,12 +597,6 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
         static_cast<uint64_t>(info_.n_ctx_configured) * info_.n_head_kv * hd;
     const uint64_t kv_head_stride = hd;
 
-    if (!layers_.empty() && layers_[0].attn_q.present()) {
-        std::fprintf(stderr, "[eval] lora=%u qtype=%d q0=%f ptr=%p\n", info_.lora_tensors,
-                     static_cast<int>(layers_[0].attn_q.type),
-                     static_cast<double>(reinterpret_cast<const float*>(layers_[0].attn_q.data)[0]),
-                     static_cast<const void*>(layers_[0].attn_q.data));
-    }
     for (size_t ti = 0; ti < tokens.size(); ++ti) {
         // Checked per token so that prompt processing is cancellable too; without
         // this, B did nothing until prefill finished.

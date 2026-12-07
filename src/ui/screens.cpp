@@ -466,10 +466,10 @@ void UiRenderer::draw_lora(Canvas& c) {
     const Rect side{list.right() + gap, area.y, area.w - left_w - gap, area.h};
     card(c, side);
     section_label(c, Rect{side.x + S(18.0f), side.y + S(16.0f), side.w, S(12.0f)}, T("SUPPORTED FORMATS", "UNTERSTÜTZTE FORMATE"));
-    const std::vector<std::string> items = {T("GGUF LoRA (llama-family)", "GGUF LoRA (Llama-Familie)"),
-                                            T("safetensors (data-only)", "safetensors (nur Daten)"),
-                                            T("multiple strengths per model", "mehrere Stärken pro Modell"),
-                                            T("presets for chat and image", "Presets für Chat und Bild")};
+    const std::vector<std::string> items = {T("GGUF LLM LoRA (llama/qwen)", "GGUF LLM-LoRA (llama/qwen)"),
+                                            T("CLI activation (--lora)", "CLI-Aktivierung (--lora)"),
+                                            T("UI activation not implemented", "UI-Aktivierung nicht implementiert"),
+                                            T("image LoRA not implemented", "Bild-LoRA nicht implementiert")};
     float y = side.y + S(40.0f);
     for (int i = 0; i < 4; ++i) {
         c.fill_circle(side.x + S(22.0f), y + S(6.0f), S(2.5f), theme_.teal);
@@ -484,10 +484,10 @@ void UiRenderer::draw_lora(Canvas& c) {
     c.text(font_, T("and never unpickled on the console.", "und werden auf der Konsole nie entpackt."), side.x + S(18.0f),
            y + S(16.0f), S(10.0f), theme_.warn);
     y += S(46.0f);
-    c.text(font_, T("M8 · loader implemented with the LLM LoRA path,", "M8 · Loader zusammen mit dem LLM-LoRA-Pfad implementiert,"),
+        c.text(font_, T("M8 · CPU LLM path implemented and host-tested,", "M8 · CPU-LLM-Pfad implementiert und host-getestet,"),
            side.x + S(18.0f), y, S(9.5f), theme_.faint);
-    c.text(font_, T("image LoRAs follow the M7 diffusion engine.", "Bild-LoRAs folgen mit der M7-Diffusion-Engine."), side.x + S(18.0f),
-           y + S(15.0f), S(9.5f), theme_.faint);
+    c.text(font_, T("no UI activation, no console run.", "keine UI-Aktivierung, kein Konsolenlauf."), side.x + S(18.0f), y + S(15.0f),
+           S(9.5f), theme_.faint);
 }
 
 // ---------------------------------------------------------------- extensions

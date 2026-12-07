@@ -164,7 +164,7 @@
       ],
       "verified_by": [
         "parser/alpha-rank/orientation math tests",
-        "real SmolLM2 load: adapted logits differ, lora_bytes reported",
+        "generated tiny llama model: adapted logits differ, lora_bytes reported",
         "CLI --lora path"
       ],
       "blocked_by": [
@@ -413,7 +413,7 @@
         "tests/test_ui.cpp"
       ],
       "verified_by": [
-        "63 tests, 665 checks, 0 failures (socket API, quant kernels, chat trim)"
+        "65 tests, 669 checks, 0 failures (socket API, quant kernels, chat trim)"
       ],
       "blocked_by": [
         "no hardware tests",

@@ -62,4 +62,8 @@ Status bind_shape(Pair& pair, uint64_t rows, uint64_t cols);
 // base is row-major [rows][cols]. pair must have bind_shape() applied.
 std::vector<float> apply(const Pair& pair, const float* base, uint64_t rows, uint64_t cols, float scale);
 
+// In-place variant used by the engine: avoids a second full matrix copy, so
+// the memory peak is base weights + one F32 override.
+void apply_inplace(const Pair& pair, float* weights, uint64_t rows, uint64_t cols, float scale);
+
 }  // namespace tn::lora

@@ -180,7 +180,6 @@ private:
     std::vector<uint64_t> tensor_offsets_;
     // F32 replacements for tensors modified by a LoRA adapter.
     std::map<std::string, std::vector<float>> lora_overrides_;
-    float lora_scale_ = 1.0f;
     std::vector<Layer> layers_;
     TensorRef tok_embd_, out_norm_, out_weight_;
     std::vector<float> rope_inv_freq_;

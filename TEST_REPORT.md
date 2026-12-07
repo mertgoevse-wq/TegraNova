@@ -16,7 +16,7 @@ Nothing was executed on Nintendo Switch hardware.
 ## 2. Automated host tests
 
 Command: `./build/host/Release/tn_tests.exe`
-Result: **63 tests, 665 checks, 0 failures** (run twice, deterministic).
+Result: **65 tests, 669 checks, 0 failures** (run twice, deterministic).
 
 | Suite | Tests | What is covered |
 |---|---|---|
@@ -27,7 +27,7 @@ Result: **63 tests, 665 checks, 0 failures** (run twice, deterministic).
 | `test_api.cpp` | 8 | `/api/version`, `/api/tags`, `/v1/models` shape, 404/wrong method, honest 503/501, 400 on bad JSON, bearer auth accept/reject, LAN opt-in forces auth, loopback detection, token uniqueness, param parsing, single-key `/api/pull` body |
 | `test_download.cpp` | 8 | Free-space preflight, enqueue refusal when disk too small (no HTTP), resume with `Range: bytes=9-` + atomic finish, SHA-256 mismatch removes `.part`, size mismatch keeps `.part`, cancel removes `.part`, already-complete detection, queue roundtrip + malformed task rejection |
 | `test_hub.cpp` | 5 | HF search URL + query encoding + auth header, list parsing with `Link` cursor, malformed JSON and 401/403/500/transport errors, model info siblings/LFS/gating, percent-encoded resolve paths, Civitai search/NSFW filter/versions/files/images |
-| `test_lora.cpp` | 5 | Synthetic GGUF adapter parser, `alpha/rank` scale, both A/B orientations, architecture/type rejection, and a real SmolLM2 load where F32 LoRA overrides change logits |
+| `test_lora.cpp` | 7 | Synthetic GGUF adapter parser, `alpha/rank` scale, both B orientations, F16 tensors, incompatible-base rejection, architecture/type rejection, and a generated tiny llama model whose F32 LoRA overrides change logits |
 | `test_compat.cpp` | 4 | Diffusion GGUF never activatable, small llama expected+activatable, insufficient memory blocks activation, unsupported tensor type blocks activation |
 | `test_ui.cpp` | 6 | 15-screen table with unique slugs, EN/DE titles, simple (5) vs expert (14) sidebar, `handle_input` navigation/wrap/modes, `build_ui_state` from a synthetic Horizon profile, settings roundtrip, notice expiry |
 | Inline in `test_core.cpp` | — | `json_*`, `sha256_*`, `fs_*` groups counted above |
@@ -40,7 +40,7 @@ on-device behaviour (blocked).
 
 | Target | Command | Result |
 |---|---|---|
-| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 966,689 bytes → sha256 `4ad5293e…65f52`, zero warnings |
+| `TegraNova.nro` | `make -j4` in `switch/app` | **built**, 966,689 bytes → sha256 `d95e8030…39b30`, zero warnings |
 | `TegraNovaDiag.nro` | `make clean && make -j4` in `switch/diag` | **built**, 413,729 bytes → sha256 `c1cf3340…f8acc9`, zero warnings |
 
 Warnings on AArch64: GCC `-Wdangling-pointer`/`-Wmaybe-uninitialized` notes from `Json` copies.
