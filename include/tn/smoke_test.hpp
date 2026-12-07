@@ -31,6 +31,8 @@
 
 namespace tn {
 
+class Engine;
+
 enum class SmokeResult {
     Passed,
     NoSpec,
@@ -85,6 +87,10 @@ struct SmokeOutcome {
     double generation_time_s = 0.0;
     uint32_t tokens_generated = 0;
     std::string error_message;
+    // True when this run stored the observed output as the new reference.
+    // Such a pass only shows that the model is self-consistent; it is not an
+    // independent check against a reference implementation.
+    bool reference_recorded = false;
     Json to_json() const;
 };
 
@@ -108,6 +114,14 @@ Status run_smoke_test(const std::string& path, const std::string& root,
                      const SmokeOptions& options, SmokeReport& report,
                      const SmokeProgressFn& progress = nullptr,
                      const std::function<bool()>& cancel = nullptr);
+
+// Same as run_smoke_test, but reuses an engine the caller already loaded for
+// `path`. The device must never hold two copies of a model at once, so the UI
+// uses this variant right after a successful load.
+Status run_smoke_test_loaded(Engine& engine, const std::string& path, const std::string& root,
+                             const SmokeOptions& options, SmokeReport& report,
+                             const SmokeProgressFn& progress = nullptr,
+                             const std::function<bool()>& cancel = nullptr);
 
 // Loads a spec from <root>/smoke/<sha256>.json. Empty sha256 => not found.
 Result<SmokeSpec> load_spec(const std::string& root, const std::string& sha256);

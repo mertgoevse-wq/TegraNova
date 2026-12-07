@@ -25,6 +25,7 @@
 #include "tn/json.hpp"
 #include "tn/log.hpp"
 #include "tn/platform.hpp"
+#include "tn/smoke_test.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
 
@@ -297,6 +298,35 @@ void select_lora(const HardwareProfile& hw, const Paths& paths, const Settings& 
     g_engine = std::move(*loaded);
     g_state.notice = opts.lora_path.empty() ? "Base model restored" : "Loaded " + g_engine->info().lora_name;
     g_state.notice_tone = "success";
+}
+
+// Fixed self-test that every freshly loaded model must pass before chat can use it.
+// The engine is already resident, so no second copy of the model is loaded.
+// The first run on a file stores its output as the reference; later runs compare against it.
+bool run_self_test(const Paths& paths, const std::string& path, Engine& engine, const std::string& lang,
+                   std::string& message, bool& tone_ok) {
+    SmokeOptions opts;
+    opts.timeout_s = 120.0;  // A53/A57 are slow; a 16-token greedy run must still finish
+    opts.record_observed = true;
+    SmokeReport report;
+    const Status st = run_smoke_test_loaded(engine, path, paths.root, opts, report);
+    const bool de = lang == "de";
+    tone_ok = false;
+    if (!st.ok() || !report.all_passed()) {
+        const std::string why = report.outcomes.empty() ? st.message : report.outcomes.front().error_message;
+        message = de ? "Selbsttest fehlgeschlagen, Modell nicht aktiviert: " + why
+                     : "Self-test failed, model not activated: " + why;
+        return false;
+    }
+    tone_ok = true;
+    const bool recorded = !report.outcomes.empty() && report.outcomes.front().reference_recorded;
+    if (recorded) {
+        message = de ? "Selbsttest bestanden. Referenz beim ersten Lauf gespeichert (nur Selbstkonsistenz)."
+                     : "Self-test passed. Reference stored on first run (self-consistency only).";
+    } else {
+        message = de ? "Selbsttest bestanden." : "Self-test passed.";
+    }
+    return true;
 }
 
 tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, const Paths& paths, const Settings& settings) {
@@ -637,11 +667,19 @@ int main(int argc, char** argv) {
                 } else {
                     auto loaded = load_selected(hw, paths, settings);
                     if (loaded.ok()) {
-                        g_engine = std::move(*loaded);
-                        settings.last_model = g_engine->info().path;
-                        save_settings(settings, paths);
-                        g_state.notice = "Loaded " + fs::basename(want);
-                        g_state.notice_tone = "success";
+                        std::string message;
+                        bool passed = false;
+                        run_self_test(paths, want, **loaded, settings.language, message, passed);
+                        if (passed) {
+                            g_engine = std::move(*loaded);
+                            settings.last_model = g_engine->info().path;
+                            save_settings(settings, paths);
+                            g_state.notice = "Loaded " + fs::basename(want) + ". " + message;
+                            g_state.notice_tone = "success";
+                        } else {
+                            g_state.notice = message;
+                            g_state.notice_tone = "danger";
+                        }
                     } else {
                         g_state.notice = loaded.status.message;
                         g_state.notice_tone = "danger";

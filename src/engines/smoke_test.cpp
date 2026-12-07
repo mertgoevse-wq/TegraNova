@@ -118,6 +118,7 @@ Json SmokeOutcome::to_json() const {
     j["generation_time_s"] = generation_time_s;
     j["tokens_generated"] = static_cast<uint32_t>(tokens_generated);
     j["error"] = error_message;
+    j["reference_recorded"] = reference_recorded;
     return j;
 }
 
@@ -187,6 +188,24 @@ Status run_smoke_test(const std::string& path, const std::string& root, const Sm
         return Status::error(Code::NotFound, "model file not found: " + path);
     }
 
+    Engine::Options opts;
+    opts.n_threads = options.n_threads;
+    opts.n_ctx = options.n_ctx;
+    auto engine = Engine::load(path, opts);
+    if (!engine.ok()) {
+        report.outcomes.push_back(SmokeOutcome{"", SmokeResult::LoadFailed, "", "", "", {}, 0.0, 0,
+                                               engine.status.message});
+        return engine.status;
+    }
+    return run_smoke_test_loaded(**engine, path, root, options, report, progress, cancel);
+}
+
+Status run_smoke_test_loaded(Engine& engine, const std::string& path, const std::string& root,
+                             const SmokeOptions& options, SmokeReport& report, const SmokeProgressFn& progress,
+                             const std::function<bool()>& cancel) {
+    report = SmokeReport{};
+    report.model_path = path;
+
     const std::string sha = sha256_of_file(path);
     if (sha.empty()) {
         report.outcomes.push_back(SmokeOutcome{"", SmokeResult::LoadFailed, "", "", "", {}, 0.0, 0,
@@ -203,16 +222,7 @@ Status run_smoke_test(const std::string& path, const std::string& root, const Sm
         report.spec_found = true;
     }
 
-    Engine::Options opts;
-    opts.n_threads = options.n_threads;
-    opts.n_ctx = options.n_ctx;
-    auto engine = Engine::load(path, opts);
-    if (!engine.ok()) {
-        report.outcomes.push_back(SmokeOutcome{"", SmokeResult::LoadFailed, "", "", "", {}, 0.0, 0,
-                                               engine.status.message});
-        return engine.status;
-    }
-    report.arch = (*engine)->info().arch;
+    report.arch = engine.info().arch;
 
     // Cases: either the recorded ones, or a single default case that captures
     // the current behaviour when the caller asked us to auto-register.
@@ -257,19 +267,25 @@ Status run_smoke_test(const std::string& path, const std::string& root, const Sm
             ids.push_back(id);
             return true;
         };
-        auto time_cb = [&]() { return Clock::monotonic_s() > deadline; };
+        auto time_cb = [&]() { return Clock::monotonic_s() > deadline || (cancel && cancel()); };
 
         const double t0 = Clock::monotonic_s();
-        auto gen = (*engine)->generate_text(c.prompt, params, token_cb, true, time_cb);
+        auto gen = engine.generate_text(c.prompt, params, token_cb, true, time_cb);
         outcome.generation_time_s = Clock::monotonic_s() - t0;
         outcome.observed_text = text;
         outcome.observed_tokens = ids;
         outcome.tokens_generated = static_cast<uint32_t>(ids.size());
 
         if (!gen.ok()) {
-            outcome.result = gen.status.code == Code::Cancelled ? SmokeResult::Timeout
-                                                               : SmokeResult::GenerationFailed;
+            outcome.result = SmokeResult::GenerationFailed;
             outcome.error_message = gen.status.message;
+        } else if (gen->cancelled) {
+            // The engine reports an abort as a successful but cancelled run. The
+            // deadline and the user both land here; the user poll is checked again
+            // to tell them apart.
+            const bool user_cancelled = cancel && cancel();
+            outcome.result = user_cancelled ? SmokeResult::Cancelled : SmokeResult::Timeout;
+            outcome.error_message = user_cancelled ? "cancelled by user" : "generation exceeded the time limit";
         } else if (ids.empty()) {
             outcome.result = SmokeResult::GenerationFailed;
             outcome.error_message = "model produced no tokens";
@@ -285,7 +301,7 @@ Status run_smoke_test(const std::string& path, const std::string& root, const Sm
                 new_spec.model_sha256 = sha;
                 new_spec.model_name = fs::basename(path);
                 new_spec.arch = report.arch;
-                new_spec.quantization = (*engine)->info().quantization;
+                new_spec.quantization = engine.info().quantization;
                 new_spec.cases.push_back(recorded);
                 const Status st = save_spec(root, new_spec);
                 if (!st.ok()) {
@@ -293,6 +309,7 @@ Status run_smoke_test(const std::string& path, const std::string& root, const Sm
                     outcome.error_message = "could not store the reference: " + st.message;
                 } else {
                     outcome.expected_text = text;
+                    outcome.reference_recorded = true;
                     report.spec_found = true;
                 }
             } else {
@@ -302,8 +319,8 @@ Status run_smoke_test(const std::string& path, const std::string& root, const Sm
             // Compare token-for-token first: that is the strictest and the most
             // useful signal (a text difference can come from decoding, a token
             // difference means the maths drifted).
-            const SmokeCase& expected =
-                spec.cases.empty() ? c : (spec.cases.front().name == c.name ? spec.cases.front() : c);
+            // `cases` was taken from the spec, so `c` is the recorded expectation.
+            const SmokeCase& expected = c;
             const bool same_len = expected.expected_tokens.size() == ids.size();
             bool same_tokens = same_len;
             if (same_len) {
@@ -329,6 +346,9 @@ Status run_smoke_test(const std::string& path, const std::string& root, const Sm
         }
         report.outcomes.push_back(outcome);
         if (progress) progress(outcome);
+        if (outcome.result == SmokeResult::Cancelled) {
+            return Status::error(Code::Cancelled, "smoke test cancelled");
+        }
     }
 
     TN_INFO("smoke", "%s (%s): %s", fs::basename(path).c_str(), sha.c_str(),

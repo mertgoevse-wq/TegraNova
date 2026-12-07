@@ -15,6 +15,7 @@
 
 #include "test_framework.hpp"
 #include "tiny_model.hpp"
+#include "tn/engine.hpp"
 #include "tn/fs.hpp"
 #include "tn/json.hpp"
 #include "tn/smoke_test.hpp"
@@ -191,4 +192,95 @@ TEST_CASE(smoke_reports_an_unknown_model_when_no_reference_exists) {
     CHECK(!report.spec_found);
     CHECK(!report.all_passed());
     CHECK(report.outcomes[0].tokens_generated > 0);
+}
+
+TEST_CASE(smoke_flags_a_freshly_recorded_reference_as_self_consistency_only) {
+    Sandbox sb("selfcons");
+    CHECK(tn_test::write_tiny_llama_model(sb.model()));
+    SmokeOptions opts;
+    opts.n_ctx = 64;
+    opts.record_observed = true;
+    SmokeReport report;
+    REQUIRE_OK(run_smoke_test(sb.model(), sb.dir, opts, report));
+    CHECK(!report.outcomes.empty());
+    CHECK(report.outcomes[0].reference_recorded);
+    CHECK(report.outcomes[0].to_json()["reference_recorded"].as_bool());
+
+    // A replay against that reference is an independent check and must not carry the flag.
+    SmokeReport replay;
+    REQUIRE_OK(run_smoke_test(sb.model(), sb.dir, opts, replay));
+    CHECK(!replay.outcomes[0].reference_recorded);
+}
+
+TEST_CASE(smoke_runs_on_an_engine_the_caller_already_loaded) {
+    Sandbox sb("loaded");
+    CHECK(tn_test::write_tiny_llama_model(sb.model()));
+    Engine::Options eopts;
+    eopts.n_ctx = 64;
+    auto engine = Engine::load(sb.model(), eopts);
+    CHECK(engine.ok());
+    if (!engine.ok()) return;
+
+    SmokeOptions opts;
+    opts.n_ctx = 64;
+    opts.record_observed = true;
+    SmokeReport report;
+    REQUIRE_OK(run_smoke_test_loaded(**engine, sb.model(), sb.dir, opts, report));
+    CHECK(report.all_passed());
+    CHECK(report.outcomes[0].tokens_generated > 0);
+    CHECK_EQ(report.arch, (*engine)->info().arch);
+
+    // The same engine must stay usable for the next run (no second load needed).
+    SmokeReport again;
+    REQUIRE_OK(run_smoke_test_loaded(**engine, sb.model(), sb.dir, opts, again));
+    CHECK(again.all_passed());
+    CHECK(!again.outcomes[0].reference_recorded);
+}
+
+TEST_CASE(smoke_reports_a_user_abort_as_cancelled_not_as_timeout) {
+    Sandbox sb("abort");
+    CHECK(tn_test::write_tiny_llama_model(sb.model()));
+    SmokeOptions opts;
+    opts.n_ctx = 64;
+    opts.record_observed = true;
+    SmokeReport first;
+    REQUIRE_OK(run_smoke_test(sb.model(), sb.dir, opts, first));
+
+    // Abort after a few polls: the first poll happens before the case, the rest during generation.
+    int polls = 0;
+    auto cancel = [&]() { return ++polls > 3; };
+    Engine::Options eopts;
+    eopts.n_ctx = 64;
+    auto engine = Engine::load(sb.model(), eopts);
+    CHECK(engine.ok());
+    if (!engine.ok()) return;
+    SmokeReport report;
+    auto st = run_smoke_test_loaded(**engine, sb.model(), sb.dir, opts, report, nullptr, cancel);
+    CHECK(!st.ok());
+    CHECK(!report.outcomes.empty());
+    CHECK_EQ(report.outcomes[0].result, SmokeResult::Cancelled);
+    CHECK(!report.all_passed());
+}
+
+TEST_CASE(smoke_reports_a_deadline_as_timeout_not_as_a_token_mismatch) {
+    Sandbox sb("deadline");
+    CHECK(tn_test::write_tiny_llama_model(sb.model()));
+    SmokeOptions opts;
+    opts.n_ctx = 64;
+    opts.record_observed = true;
+    SmokeReport first;
+    REQUIRE_OK(run_smoke_test(sb.model(), sb.dir, opts, first));
+    CHECK(first.all_passed());
+
+    // A budget that is already in the past expires before the first token, without
+    // depending on how fine the clock is.
+    SmokeOptions tight;
+    tight.n_ctx = 64;
+    tight.timeout_s = -1.0;
+    SmokeReport report;
+    auto st = run_smoke_test(sb.model(), sb.dir, tight, report);
+    CHECK(st.ok());
+    CHECK(!report.outcomes.empty());
+    CHECK_EQ(report.outcomes[0].result, SmokeResult::Timeout);
+    CHECK(!report.all_passed());
 }

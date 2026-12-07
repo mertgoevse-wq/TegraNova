@@ -11,6 +11,7 @@ TARGET      :=  TegraNova
 BUILD       :=  build
 SOURCES     :=  source \
                 ../../src/core \
+                ../../src/engines \
                 ../../src/engines/llm \
                 ../../src/backends/cpu \
                 ../../src/runtime \
