@@ -22,7 +22,10 @@ In the full menu (**−**), **LoRA** applies compatible text GGUF adapters from
 To display a PC-generated image, copy the PNG or JPEG to
 `switch/TegraNova/outputs/images`. **A** rescans the directory and **L/R**
 browse it. Images up to 2048 × 2048 and 10 MiB open without an internet
-connection. There is currently no on-console diffusion or video engine.
+connection. The console NRO also includes offline procedural **Image Studio**,
+**Cinema Studio** (`.avi` MJPEG + `.gif` + PNG frames), **Audio Studio** (`.wav`
++ `audout`), a **10-format File Viewer**, and **MCP Connectors** for LAN/HTTPS
+servers; local neural video/diffusion inference remains desktop-only.
 
 ## Windows chat with CPU and GPU
 

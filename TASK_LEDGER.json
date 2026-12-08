@@ -679,6 +679,69 @@
       ],
       "blocked_by": ["Switch hardware unavailable"],
       "acceptance": "Pass on-device Q8_0 parity check in gpu-probe.json and benchmark Hybrid vs CPU."
+    },
+    {
+      "id": "MCP-CONNECTORS",
+      "title": "MCP JSON-RPC 2.0 / SSE connector client, preset catalog, ToolRegistry bridge & Connectors UI",
+      "milestone": "M8",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/mcp.hpp",
+        "src/tools/mcp_client.cpp",
+        "src/tools/tool_registry.cpp",
+        "src/tools/agent_chat.cpp",
+        "tests/test_mcp.cpp"
+      ],
+      "verified_by": [
+        "test_mcp (3 tests): presets, URL/LAN validation, persistence, SSE/JSON-RPC initialize+list+call, ToolRegistry bridge, /mcp commands",
+        "CLI mcp subcommands + devkitA64 NRO link"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Enable and sync an HTTPS or LAN MCP connector on a physical Switch and run mcp_* tools in Chat."
+    },
+    {
+      "id": "CINEMA-OFFLINE-AVI",
+      "title": "Higgsfield-style offline 2.5D Cinema Studio engine, LUT looks & pure-C++17 RIFF MJPEG AVI muxer",
+      "milestone": "M7",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/cinema.hpp",
+        "src/engines/media/cinema_engine.cpp",
+        "src/ui/canvas.cpp",
+        "docs/upstream-research.md",
+        "tests/test_cinema.cpp"
+      ],
+      "verified_by": [
+        "test_cinema (3 tests): JPEG encode, RIFF AVI1/MJPG muxer headers, 12 camera presets, 6 LUT looks, Keyframe A->B morph, CLI cinema smoke run",
+        "devkitA64 NRO link"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Render a Cinema .avi + .gif clip offline on a physical Switch."
+    },
+    {
+      "id": "MULTI-FORMAT-RENDERERS-VKB",
+      "title": "10-format native file viewer, UI visual overhaul & controller/touch pop-up VirtualKeyboard",
+      "milestone": "M6",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/renderers.hpp",
+        "src/ui/file_renderers.cpp",
+        "include/tn/vkb.hpp",
+        "src/ui/virtual_keyboard.cpp",
+        "src/ui/ui.cpp",
+        "src/ui/screens.cpp",
+        "switch/app/source/main.cpp",
+        "tests/test_renderers.cpp",
+        "tests/test_vkb.cpp",
+        "tests/test_ui.cpp"
+      ],
+      "verified_by": [
+        "test_renderers (2 tests), test_vkb (2 tests), test_ui (10 tests) in 160-test host suite (2156 checks, 0 failures)",
+        "Visual inspection of tegranova ui --all screenshots (dashboard, connectors, video, tools, chat, settings, vkb_overlay) and render-file PNG",
+        "devkitA64 NRO link"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Open multi-format files in Tools -> R and type on the built-in DE/EN VirtualKeyboard via touch and Joy-Con on Switch."
     }
   ]
 }

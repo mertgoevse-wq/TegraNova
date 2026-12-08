@@ -7,10 +7,11 @@ file and PROJECT_STATE.md when it is done.
 
 - On a connected Switch, test the new multimodal studios and tools in `TegraNova.nro`:
   - Open **Image** → press **Y** to generate an offline procedural PNG (`aurora`, `circuit`, etc.).
-  - Open **Video** → press **X** for a Stage-A GIF89a + PNG sequence and **A** to toggle live frame playback; try **Y** for Ken Burns on a gallery PNG.
-  - Open **Audio** → press **Y** (or **X**) to synthesize a WAV track and **A** to play it over `audout`.
-  - Open **Tools** → press **X** to create a PDF 1.4 file, **Y** to export chat to PDF, and **A** to persist a memory entry; verify `/calc`, `/pdf`, `/img`, `/audio` in Chat.
-  - Open **Logs → A** (Diagnostics) → press **Y** to run both the FP32 and Q8_0 deko3d parity probes and inspect `diagnostics/gpu-probe.json` before testing `Hybrid (Exp.)` in **Settings**.
+  - Open **Cinema** (`Screen::Video`) → cycle Camera (`ZL`) and Look (`ZR`), press **X** for a Higgsfield-style offline 3D/2.5D `.avi` + `.gif` + PNG clip and **A** to toggle live frame playback; try **Y** to animate a gallery PNG.
+  - Open **Audio** → press **Y** (or **X**) to synthesize a WAV track, view the decoded PCM waveform, and press **A** to play it over `audout`.
+  - Open **Tools** → press **X** to create a PDF 1.4 file, **R** to open the 10-format native Viewer (`PDF`, `MD`, `Code`, `JSON`, `CSV`, `SVG`, `BMP`/`PPM`/`PNG`, `WAV`, `Hex`), **Y** to export chat to PDF, and **A** to persist a memory entry.
+  - Open **MCP Apps** (`Screen::Connectors`) → edit a server URL with **Y** using the built-in Pop-Up Virtual Keyboard (D-Pad/Joy-Con + Touch), toggle with **A**, and sync tools with **X**; test `/mcp`, `/cinema`, `/calc`, `/pdf` in Chat.
+  - Open **Logs → A** (Diagnostics) → press **Y** to run both the FP32 and Q8_0 deko3d parity probes and inspect `diagnostics/gpu-probe.json` before testing `Hybrid (Exp.)` in **Settings** (`< / >` toggles Built-in VKB vs System `swkbd`).
 - On a connected Switch, open Hugging Face through the dashboard. Download a starter model,
   pause and resume the transfer across a restart, then generate a reply in Local Chat.
 - Run Civitai with an authorized token for a file that allows access. Verify its digest and

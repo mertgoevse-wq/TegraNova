@@ -5,9 +5,10 @@ This file is the single-page truth of where the project stands. Update it every 
 ## One-line status
 
 Native Switch homebrew (Atmosphère/libnx) with a CPU GGUF engine, experimental parity-gated
-deko3d Q8_0/F32 hybrid offload, offline PDF 1.4 / procedural image / Stage-A GIF89a video / WAV
-audio + `audout` playback, a unified 15-tool agent runtime, guided setup, model downloads, Lua
-workspace, optional hosted features and integrated diagnostics.
+deko3d Q8_0/F32 hybrid offload, MCP Connector hub (ChatGPT/YouTube/GitHub/Notion/Slack/Brave/LAN),
+Higgsfield-style offline 2.5D Cinema `.avi`/`.gif` engine, 10-format native File Viewer, PDF 1.4,
+procedural Image & WAV Audio + `audout`, unified 16-tool agent runtime, and a controller/touch
+Pop-Up Virtual Keyboard (`VirtualKeyboard`).
 **Host-tested and cross-compiled. Nintendo Switch hardware acceptance is pending.**
 
 ## Artifacts
@@ -17,6 +18,36 @@ The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages one NRO including Di
 and test runner under `build/host/Release`.
 
 ## Current cycle
+
+- Added **MCP Connector System** (`include/tn/mcp.hpp`, `src/tools/mcp_client.cpp`):
+  - JSON-RPC 2.0 Streamable-HTTP & SSE (`text/event-stream`) client with `Mcp-Session-Id` handling,
+    LAN HTTP / remote HTTPS validation, atomic `config/mcp_servers.json` persistence, redacted
+    `Credentials::mcp_tokens` in `config/credentials.json`, and 8 built-in presets (`chatgpt`,
+    `youtube`, `github`, `notion`, `slack`, `brave`, `higgsfield_lan`, `custom`).
+  - Dynamic `ToolRegistry` bridge (`mcp_<server>_<tool>`), `/mcp` slash commands, and dedicated
+    **MCP Connectors** (`Screen::Connectors`) UI screen.
+- Added **Higgsfield-style Offline Cinema Studio & pure-C++17 MJPEG AVI muxer**
+  (`include/tn/cinema.hpp`, `src/engines/media/cinema_engine.cpp`, `Canvas::encode_jpeg`):
+  - 12 virtual camera kinematics presets (`bullet_time`, `dolly_in`, `crash_zoom`, `fpv_drone`,
+    `vertigo_dolly`, `arc_orbit`, `whip_pan`, `keyframe_morph`, etc.), 6 color LUT looks,
+    4 procedural 3D set-pieces, shutter motion blur, anamorphic lens flare, 2.39:1 letterbox,
+    and pure-C++17 RIFF `AVI1`/`MJPG` + `GIF89a` + PNG frame output. Local neural diffusion video
+    does not fit in Switch 4 GB RAM (`docs/upstream-research.md`).
+- Added **10-format Native File Renderer Suite** (`include/tn/renderers.hpp`, `src/ui/file_renderers.cpp`):
+  - Renders Markdown, syntax-highlighted Code, JSON, CSV/TSV tables, SVG vector graphics,
+    PNG/JPG/BMP/PPM images, decoded WAV PCM16 waveforms, PDF 1.4 text preview, Hex dumps, and text
+    directly on canvas (`Tools -> R` overlay, real `Audio Studio` waveform bars, and CLI `render-file`).
+- Upgraded UI visuals & added **Built-in Pop-Up Virtual Keyboard** (`include/tn/vkb.hpp`,
+  `src/ui/virtual_keyboard.cpp`):
+  - Elevated 21-screen UI (`18` expert / `10` simple) with Hero Dashboard + 6 Quick-Launch tiles,
+    chat bubble accent styling, Connectors & Cinema views, plus controller (D-Pad/Stick + A/X/Y/L/R/ZL/ZR/+/B)
+    AND direct-touch Pop-Up `VirtualKeyboard` (DE QWERTZ + umlauts, EN QWERTY, Symbols, suggestion chips)
+    with optional `swkbd` toggle in Settings.
+- Host build: MSVC 2022, zero errors. **160 tests, 2156 checks, 0 failures** (`tn_tests.exe`).
+- Cross-compile: single `TegraNova.nro` (**2,892,942 bytes**) built cleanly with devkitA64 GCC 16.1.0,
+  libnx, deko3d, and UAM (`gpu_probe.dksh` + `gpu_q8_matvec.dksh`) with **zero errors and zero warnings**.
+
+## Earlier multimodal & agentic cycle
 
 - Offline multimodal & agentic toolkit added to the single NRO and host CLI:
   - Pure-C++17 **PDF 1.4 generator** (`src/tools/pdf_writer.cpp`) with Markdown layout, headings,
@@ -30,19 +61,15 @@ and test runner under `build/host/Release`.
   - Offline **16-bit stereo WAV synthesizer** (`src/engines/media/audio_gen.cpp`) supporting MML
     melodies, SFX, ambient soundscapes, and formant speech, plus Switch `audout` playback
     (`switch/app/source/audio_out.cpp`).
-  - **Unified 15-tool sandboxed agent runtime** (`src/tools/tool_registry.cpp`,
+  - **Unified sandboxed agent runtime** (`src/tools/tool_registry.cpp`,
     `src/tools/memory_store.cpp`, `src/tools/agent_chat.cpp`) with persistent `config/memory.json`,
-    6 personas (`agent`, `default`, `coder`, `planner`, `creative`, `fast`), 19 slash commands
-    (`/pdf`, `/pdf-chat`, `/md-chat`, `/img`, `/vid`, `/audio`, `/lua`, `/calc`, `/remember`, ...),
+    6 personas (`agent`, `default`, `coder`, `planner`, `creative`, `fast`), slash commands
+    (`/pdf`, `/pdf-chat`, `/md-chat`, `/img`, `/vid`, `/cinema`, `/audio`, `/mcp`, `/lua`, `/calc`, ...),
     local `<tool_call>` loop, and multi-step `cloud_chat_agent`.
   - **Experimental CPU/GPU/Hybrid execution planner & Q8_0/F32 deko3d shader**
     (`src/backends/cpu/hybrid_planner.cpp`, `switch/app/source/gpu_q8_matvec.comp`,
     `switch/app/source/gpu_probe.cpp`): CPU remains the default (`CpuOnly`), while `Hybrid (Exp.)`
     and `GPU (Exp.)` are opt-in in Settings and gated by an automatic runtime Q8_0 self-parity check.
-  - UI expanded to **20 screens** (adding `Audio Studio` and `Tools & Docs`), 4 themes, EN/DE/TR.
-- Host build: MSVC 2022, zero errors. **150 tests, 1954 checks, 0 failures** (`tn_tests.exe`).
-- Cross-compile: single `TegraNova.nro` (`2,679,950` bytes) built cleanly with devkitA64 GCC 16.1.0,
-  libnx, deko3d, and UAM (`gpu_probe.dksh` + `gpu_q8_matvec.dksh`) with **zero warnings**.
 - Hugging Face offers starter GGUFs sized against current memory and storage, selectable online
   results, and verified downloads. Successful GGUF loads open the chat.
 - The Civitai library installs verified image checkpoints and LoRAs as desktop workflow assets.

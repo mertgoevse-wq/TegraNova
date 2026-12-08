@@ -6,7 +6,34 @@ from tested behaviour.
 
 ## [Unreleased] — 2026-12-08
 
-### Multimodal studios, PDF 1.4, sandboxed tools & experimental hybrid compute
+### MCP connectors, Higgsfield-style offline Cinema AVI, 10-format viewer, UI overhaul & Pop-Up Virtual Keyboard
+
+- Added **MCP Connector client & manager** (`include/tn/mcp.hpp`, `src/tools/mcp_client.cpp`)
+  supporting Streamable-HTTP JSON-RPC 2.0 + `text/event-stream` SSE responses, `Mcp-Session-Id`
+  session tracking, LAN HTTP / HTTPS validation, 8 presets (`chatgpt`, `youtube`, `github`,
+  `notion`, `slack`, `brave`, `higgsfield_lan`, `custom`), `Credentials::mcp_tokens` persistence,
+  `ToolRegistry` dynamic `mcp_*` bridging, `/mcp` slash commands, and `Screen::Connectors`.
+  Evidence: `HOST_TESTED` (`tests/test_mcp.cpp`), `CROSS_COMPILED`.
+- Added **Higgsfield-style Offline Cinema Studio engine & RIFF MJPEG AVI muxer**
+  (`include/tn/cinema.hpp`, `src/engines/media/cinema_engine.cpp`, `Canvas::encode_jpeg` in
+  `src/ui/canvas.cpp`): 12 virtual camera presets, 6 LUT color looks, 4 procedural 3D set-pieces,
+  2.5D keyframe morph/warping, shutter motion blur, anamorphic flare, 2.39:1 letterbox, and
+  `.avi` + `.gif` + PNG + JSON manifest export; documented Higgsfield repo feasibility honestly in
+  `docs/upstream-research.md`. Evidence: `HOST_TESTED` (`tests/test_cinema.cpp`), `CROSS_COMPILED`.
+- Added **10-format Native File Renderer Suite** (`include/tn/renderers.hpp`,
+  `src/ui/file_renderers.cpp`): renders Markdown, syntax-highlighted Code, JSON, CSV/TSV, SVG
+  vector primitives, PNG/JPG/BMP/PPM images, decoded WAV PCM16 waveform envelopes, PDF 1.4 text
+  preview, Hex dumps, and PlainText (`Tools -> R` overlay, real `Audio` waveform bars, CLI
+  `render-file`). Evidence: `HOST_TESTED` (`tests/test_renderers.cpp`), `CROSS_COMPILED`.
+- Overhauled **21-screen UI** (`include/tn/theme.hpp`, `include/tn/ui.hpp`, `src/ui/ui.cpp`,
+  `src/ui/screens.cpp`) and added **Built-in Pop-Up Virtual Keyboard** (`include/tn/vkb.hpp`,
+  `src/ui/virtual_keyboard.cpp`): supports controller (D-Pad/Stick + A/X/Y/L/R/ZL/ZR/+/B) AND
+  direct touchscreen input with DE QWERTZ umlauts, EN QWERTY, Symbols, and slash suggestion chips,
+  plus Settings `< / >` toggle to system `swkbd`. Evidence: `HOST_TESTED` (`tests/test_vkb.cpp`,
+  `tests/test_ui.cpp`; **160 tests, 2156 checks, 0 failures**), `CROSS_COMPILED` (`TegraNova.nro`
+  `2,892,942` bytes, 0 errors, 0 warnings).
+
+### Earlier multimodal studios, PDF 1.4, sandboxed tools & experimental hybrid compute
 
 - Added a pure-C++17 **PDF 1.4 generator** (`include/tn/pdf.hpp`, `src/tools/pdf_writer.cpp`) with
   Markdown layout, shaded fenced code blocks, WinAnsi German umlaut encoding, page numbers, and

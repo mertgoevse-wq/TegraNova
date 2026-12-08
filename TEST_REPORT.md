@@ -3,6 +3,39 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
+## 2026-12-08 MCP connectors, offline Cinema AVI studio, 10-format renderers, UI overhaul & Pop-Up VirtualKeyboard
+
+- MSVC Release passed **160 tests, 2156 checks, 0 failures** (`tn_tests.exe`).
+  - `tests/test_mcp.cpp` (3 tests): 8 MCP presets, YouTube URL extraction, HTTPS/LAN URL validation,
+    atomic `mcp_servers.json` & `mcp_tokens` persistence without log leakage, `MockTransport`
+    JSON-RPC 2.0 `initialize`/`Mcp-Session-Id`/`tools/list`/`tools/call` across plain JSON and
+    `text/event-stream` SSE framing, dynamic `ToolRegistry` `mcp_*` bridging, and `/mcp` slash commands.
+  - `tests/test_cinema.cpp` (3 tests): `Canvas::encode_jpeg` SOI/EOI check, spec-compliant RIFF
+    `AVI1`/`MJPG` (`hdrl`/`avih`/`strh`/`MJPG`/`movi`/`00dc`/`idx1`) encoding, all 12 camera
+    presets + 6 LUT looks + Keyframe A->B `keyframe_morph`, `.avi`/`.gif`/PNG/`.json` generation,
+    `generate_cinema_video` tool, and `/cinema` slash command.
+  - `tests/test_renderers.cpp` (2 tests): detection & rendering across all 10 formats (Markdown,
+    Code, JSON, CSV/TSV, SVG vector shapes, PNG/BMP/PPM images, decoded WAV PCM16 waveform peaks,
+    PDF 1.4 text preview, Hex dump, PlainText).
+  - `tests/test_vkb.cpp` (2 tests): `VirtualKeyboard` controller navigation/typing, DE QWERTZ
+    UTF-8 umlaut single-press backspace, `Lower`/`Upper`/`Symbols` cycling, touch keycaps and
+    suggestion chips, submit/cancel, and non-blank dock rendering.
+  - `tests/test_ui.cpp`: updated screen table (`Screen::Count == 21`, 18 expert / 10 simple) plus
+    `Connectors` screen, `Cinema` screen, `Tools` multi-format viewer overlay, and `VirtualKeyboard`
+    input interception coverage.
+- Host CLI smoke checks (`tegranova.exe`):
+  - `cinema --camera bullet_time --look cyberpunk --title "TEGRANOVA" --frames 8 --fps 12`:
+    generated `.avi` (`104,274` bytes), `.gif` (`71,773` bytes), and 8 PNG frames.
+  - `mcp list`: listed 5 seeded MCP presets; `render-file`: rendered `smoke.pdf` (`PDF 1.4`) to PNG.
+  - `ui --all --lang de`: generated all 21 screens + `vkb_overlay.png`; visually inspected
+    `dashboard.png`, `connectors.png`, `video.png`, `tools.png`, `chat.png`, `settings.png`,
+    `vkb_overlay.png`, and `render_pdf.png`.
+- Clean WSL2 devkitA64 GCC 16.1.0 cross-compile (`make clean` + `make -j4` in `/root/tnbuild/switch/app`):
+  - Built `TegraNova.nro` (**2,892,942 bytes**) with **0 errors and 0 warnings**, including
+    UAM compilation of `gpu_probe.dksh` + `gpu_q8_matvec.dksh` and `audout` support.
+- Packaged `dist/TegraNova-Switch-v0.1.0.zip` (**1,596,462 bytes**) via `scripts/package_switch.sh` and verified
+  `dist/SHA256SUMS` via `sha256sum -c`. Physical Nintendo Switch hardware tests remain pending.
+
 ## 2026-12-08 multimodal studio, agentic tools & hybrid GPU shader update
 
 - MSVC Release passed **150 tests, 1954 checks, 0 failures** (`tn_tests.exe`).
