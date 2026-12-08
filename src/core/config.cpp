@@ -15,6 +15,7 @@ Json Settings::to_json() const {
     j["language"] = language;
     j["theme"] = theme;
     j["simple_mode"] = simple_mode;
+    j["setup_seen"] = setup_seen;
     j["threads"] = static_cast<int64_t>(threads);
     j["context"] = static_cast<int64_t>(context);
     j["profile"] = profile_name(profile);
@@ -43,6 +44,7 @@ Settings Settings::from_json(const Json& j) {
     s.language = j["language"].as_string("de");
     s.theme = j["theme"].as_string("midnight");
     s.simple_mode = j["simple_mode"].as_bool(true);
+    s.setup_seen = j["setup_seen"].as_bool(false);
     s.threads = static_cast<uint32_t>(j["threads"].as_uint(0));
     s.context = static_cast<uint32_t>(j["context"].as_uint(1024));
     const std::string prof = j["profile"].as_string("balanced");
@@ -121,6 +123,9 @@ Status Credentials::load(const std::string& path) {
     hf_token = (*parsed)["hf_token"].as_string("");
     civitai_token = (*parsed)["civitai_token"].as_string("");
     api_token = (*parsed)["api_token"].as_string("");
+    gemini_api_key = (*parsed)["gemini_api_key"].as_string();
+    const Json& keys = (*parsed)["cloud_keys"];
+    cloud_keys = keys.is_object() ? keys : Json::object();
     return Status::success();
 }
 
@@ -129,6 +134,8 @@ Status Credentials::save(const std::string& path) const {
     j["hf_token"] = hf_token;
     j["civitai_token"] = civitai_token;
     j["api_token"] = api_token;
+    j["gemini_api_key"] = gemini_api_key;
+    j["cloud_keys"] = cloud_keys;
     j["warning"] = "plain text on SD card; not encrypted";
     return j.write_file(path, 2);
 }
@@ -137,6 +144,8 @@ void Credentials::clear() {
     hf_token.clear();
     civitai_token.clear();
     api_token.clear();
+    gemini_api_key.clear();
+    cloud_keys = Json::object();
 }
 
 Paths Paths::from_root(const std::string& root) {

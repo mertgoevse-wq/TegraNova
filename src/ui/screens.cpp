@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "tn/ui.hpp"
+#include "tn/studio_image.hpp"
 
 namespace tn {
 namespace {
@@ -19,6 +20,22 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
     width_ = width;
     height_ = height;
     scale_ = std::clamp(height_ / 720.0f, 0.75f, 1.75f);
+    if (state_.screen == Screen::Dashboard && in.x) {
+        state_.screen = Screen::Setup;
+        state_.setup_page = 0;
+        return true;
+    }
+    if (state_.screen == Screen::Setup) {
+        if (in.b) state_.screen = Screen::Dashboard;
+        else if (in.a) {
+            const Screen destinations[] = {Screen::Models, state_.model_loaded ? Screen::Chat : Screen::Models,
+                                           Screen::Cloud, Screen::Image};
+            state_.screen = destinations[state_.setup_page];
+        } else if (in.left || in.right || in.l || in.r) {
+            state_.setup_page = std::clamp(state_.setup_page + (in.left || in.l ? -1 : 1), 0, 3);
+        }
+        if (in.a || in.b || in.left || in.right || in.l || in.r) return true;
+    }
     const std::vector<Screen> screens = visible_screens(state_);
     int focus = 0;
     for (size_t i = 0; i < screens.size(); ++i)
@@ -52,8 +69,8 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
     }
     if (in.minus) {
         state_.simple_mode = !state_.simple_mode;
-        if (state_.simple_mode && state_.screen != Screen::Dashboard && state_.screen != Screen::Chat &&
-            state_.screen != Screen::Models && state_.screen != Screen::Downloads && state_.screen != Screen::Settings) {
+        const auto available = visible_screens(state_);
+        if (std::find(available.begin(), available.end(), state_.screen) == available.end()) {
             state_.screen = Screen::Dashboard;
         }
         changed = true;
@@ -76,7 +93,7 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
             const int groups = state_.simple_mode ? 2 : 3;
             for (int g = 0; g < groups && index < screens.size(); ++g) {
                 y += S(18.0f);  // section label
-                const int per_group = state_.simple_mode ? (g == 0 ? 4 : 1) : (g == 0 ? 4 : (g == 1 ? 6 : 4));
+                const int per_group = state_.simple_mode ? (g == 0 ? 6 : 1) : (g == 0 ? 5 : (g == 1 ? 6 : 4));
                 for (int i = 0; i < per_group && index < screens.size(); ++i, ++index) {
                     const Rect r{S(14.0f), y, sidebar_w - S(26.0f), S(32.0f)};
                     if (in.touch_y >= r.y && in.touch_y < r.bottom()) {
@@ -100,99 +117,110 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
 
 // ---------------------------------------------------------------- image
 
-void UiRenderer::draw_image(Canvas& c) {
+void UiRenderer::draw_setup(Canvas& c) {
     const Rect area = content_area();
-    const float gap = S(16.0f);
-    const float form_w = S(420.0f);
-    const Rect form{area.x, area.y, form_w, area.h};
-    const Rect preview{form.right() + gap, area.y, area.w - form_w - gap, area.h};
+    const Rect hero{area.x, area.y, area.w, S(160.0f)};
+    paint_chat_background(c, hero);
+    c.gradient_rect_h(hero, Color::rgb(0x0b1020, 245), Color::rgb(0x0b1020, 36));
+    c.text(font_, T("Set up TegraNova", "TegraNova einrichten"), hero.x + S(28.0f), hero.y + S(51.0f),
+           S(31.0f), Color::rgb(0xffffff));
+    c.text(font_, T("Step ", "Schritt ") + std::to_string(state_.setup_page + 1) + " / 4",
+           hero.x + S(30.0f), hero.y + S(105.0f), S(15.0f), Color::rgb(0xe0ebff));
 
-    card(c, form);
-    section_label(c, Rect{form.x + S(18.0f), form.y + S(16.0f), form.w, S(12.0f)}, "PROMPT");
-    const Rect prompt{form.x + S(18.0f), form.y + S(32.0f), form.w - S(36.0f), S(72.0f)};
-    c.fill_round_rect(prompt, S(9.0f), theme_.bg);
-    c.stroke_round_rect(prompt, S(9.0f), 1.0f, theme_.border);
-    c.text(font_, T("a lighthouse on a cliff at dusk, soft light", "ein Leuchtturm auf einer Klippe, weiches Licht"),
-           prompt.x + S(12.0f), prompt.y + S(12.0f), S(11.5f), theme_.text);
-    c.text(font_, T("TXT2IMG", "TXT2IMG"), prompt.x + S(12.0f), prompt.bottom() - S(24.0f), S(9.0f), theme_.faint);
-
-    section_label(c, Rect{form.x + S(18.0f), prompt.bottom() + S(14.0f), form.w, S(12.0f)}, "NEGATIVE PROMPT");
-    const Rect neg{form.x + S(18.0f), prompt.bottom() + S(30.0f), form.w - S(36.0f), S(38.0f)};
-    c.fill_round_rect(neg, S(9.0f), theme_.bg);
-    c.stroke_round_rect(neg, S(9.0f), 1.0f, theme_.border);
-    c.text(font_, "blurry, low quality, watermark", neg.x + S(12.0f), neg.y + S(11.0f), S(11.0f), theme_.faint);
-
-    float y = neg.bottom() + S(16.0f);
-    section_label(c, Rect{form.x + S(18.0f), y, form.w, S(12.0f)}, T("RESOLUTION", "AUFLÖSUNG"));
-    y += S(16.0f);
-    const char* sizes[] = {"128", "256", "384", "512"};
-    for (int i = 0; i < 4; ++i) {
-        chip(c, Rect{form.x + S(18.0f) + static_cast<float>(i) * S(68.0f), y, S(60.0f), S(26.0f)},
-             std::string(sizes[i]) + "²", i == 0);
+    const Rect panel{area.x, hero.bottom() + S(18.0f), area.w, area.bottom() - hero.bottom() - S(18.0f)};
+    card(c, panel);
+    const auto heading = Rect{panel.x + S(26.0f), panel.y + S(27.0f), panel.w - S(52.0f), S(44.0f)};
+    const auto text_box = Rect{heading.x, heading.bottom() + S(14.0f), heading.w, S(200.0f)};
+    std::string action;
+    switch (state_.setup_page) {
+        case 0:
+            title(c, heading, T("Copy a local model to SD", "Lokales Modell auf die SD-Karte kopieren"), 24.0f);
+            paragraph(c, text_box,
+                T("Start with a small GGUF, for example Qwen2.5 0.5B Q4 or SmolLM2 135M Q8. Copy it to "
+                  "switch/TegraNova/models/llm on your SD card. In Models, press X to rescan, L/R to select and A to load.",
+                  "Starte mit einem kleinen GGUF, etwa Qwen2.5 0.5B Q4 oder SmolLM2 135M Q8. Kopiere es auf der "
+                  "SD-Karte nach switch/TegraNova/models/llm. In Modelle aktualisierst du mit X, wählst mit L/R und lädst mit A."),
+                theme_.muted, S(17.0f));
+            action = T("A  Open models", "A  Modelle öffnen");
+            break;
+        case 1:
+            title(c, heading, T("Write your first offline message", "Erste Nachricht offline schreiben"), 24.0f);
+            paragraph(c, text_box,
+                T("Once a model has passed its load test, press X in Local chat and write a question. B cancels "
+                  "generation. Browse GGUF adapters under LoRA and text prompts under Extensions in the full menu (−).",
+                  "Nach dem Ladetest öffnest du mit X im lokalen Chat die Tastatur. B stoppt die Generierung. "
+                  "GGUF-Adapter findest du unter LoRA, Textvorlagen unter Erweiterungen im vollständigen Menü (−)."),
+                theme_.muted, S(17.0f));
+            action = state_.model_loaded ? T("A  Open local chat", "A  Lokalen Chat öffnen")
+                                         : T("A  Open models", "A  Modelle öffnen");
+            break;
+        case 2:
+            title(c, heading, T("Connect an optional provider", "Online-Anbieter verbinden"), 24.0f);
+            paragraph(c, text_box,
+                T("Cloud Chat starts with Kilo Auto Free. Use L/R to switch providers. NVIDIA NIM and other providers "
+                  "read their keys from cloud_keys in config/credentials.json on the SD card. Cloud sessions send prompts "
+                  "to the selected provider. The local chat stays separate.",
+                  "Cloud Chat startet mit Kilo Auto Free. Mit L/R wechselst du den Anbieter. NVIDIA NIM und andere "
+                  "Anbieter lesen ihre Schlüssel aus cloud_keys in config/credentials.json auf der SD-Karte. "
+                  "Cloud-Nachrichten gehen an den gewählten Anbieter. Der lokale Chat bleibt getrennt."),
+                theme_.muted, S(17.0f));
+            action = T("A  Open Cloud Chat", "A  Cloud Chat öffnen");
+            break;
+        default:
+            title(c, heading, T("Bring your images into the studio", "Bilder im Studio ansehen"), 24.0f);
+            paragraph(c, text_box,
+                T("Copy PNG or JPEG files to outputs/images. Browse them offline with L/R. To generate through "
+                  "Google Nano Banana online, add gemini_api_key to credentials.json, then press X in Images.",
+                  "Kopiere PNG- oder JPEG-Dateien nach outputs/images. Blättere offline mit L/R. Für Bilder mit "
+                  "Google Nano Banana hinterlegst du gemini_api_key in credentials.json und drückst X unter Bilder."),
+                theme_.muted, S(17.0f));
+            action = T("A  Open image studio", "A  Bildstudio öffnen");
+            break;
     }
-    y += S(42.0f);
-
-    const auto slider = [&](const std::string& label, const std::string& value, float t) {
-        c.text(font_, label, form.x + S(18.0f), y, S(11.0f), theme_.muted);
-        c.text_right(font_, value, Rect{form.x, y, form.w - S(18.0f), S(14.0f)}, S(11.0f), theme_.text);
-        y += S(20.0f);
-        progress(c, Rect{form.x + S(18.0f), y, form.w - S(36.0f), S(4.0f)}, t, theme_.accent.with_alpha(200));
-        c.fill_circle(form.x + S(18.0f) + (form.w - S(36.0f)) * t, y + S(2.0f), S(5.0f), theme_.text);
-        y += S(26.0f);
-    };
-    slider(T("Steps", "Schritte"), "20", 0.2f);
-    slider("CFG", "7.0", 0.35f);
-    slider(T("Batch", "Batch"), "1", 0.02f);
-
-    c.text(font_, "Seed", form.x + S(18.0f), y, S(11.0f), theme_.muted);
-    c.fill_round_rect(Rect{form.x + S(70.0f), y - S(4.0f), form.w - S(88.0f), S(26.0f)}, S(7.0f), theme_.bg);
-    c.text(font_, "random (-1)", form.x + S(80.0f), y, S(10.5f), theme_.faint);
-    y += S(40.0f);
-
-    button(c, Rect{form.x + S(18.0f), y, form.w - S(36.0f), S(38.0f)},
-           T("Generate (engine not implemented)", "Generieren (Engine nicht implementiert)"), true, false);
-    c.text(font_, T("M7 · native diffusion is not available in this build", "M7 · native Diffusion in diesem Build nicht verfügbar"),
-           form.x + S(18.0f), y + S(46.0f), S(9.5f), theme_.faint);
-
-    // Preview
-    card(c, preview);
-    section_label(c, Rect{preview.x + S(18.0f), preview.y + S(16.0f), preview.w, S(12.0f)}, "OUTPUT");
-    badge(c, Rect{preview.right() - S(122.0f), preview.y + S(12.0f), S(104.0f), S(20.0f)}, T("NOT IMPLEMENTED", "NICHT IMPLEMENTIERT"),
-          3);
-    const float side = std::min(preview.w - S(48.0f), preview.h - S(118.0f));
-    const Rect frame{preview.cx() - side * 0.5f, preview.y + S(46.0f), side, side};
-    c.fill_round_rect(frame, S(10.0f), theme_.bg);
-    // Dashed border
-    const int dashes = 28;
-    for (int i = 0; i < dashes; ++i) {
-        if (i % 2) continue;
-        const float t0 = static_cast<float>(i) / dashes;
-        const float t1 = static_cast<float>(i + 1) / dashes;
-        const float per = 2.0f * (frame.w + frame.h);
-        for (int k = 0; k < 2; ++k) {
-            const float a0 = (t0 + static_cast<float>(k) * 0.5f) * per;
-            const float a1 = (t1 + static_cast<float>(k) * 0.5f) * per;
-            auto point = [&](float d, float* px, float* py) {
-                if (d < frame.w) { *px = frame.x + d; *py = frame.y; }
-                else if (d < frame.w + frame.h) { *px = frame.right(); *py = frame.y + (d - frame.w); }
-                else if (d < 2 * frame.w + frame.h) { *px = frame.right() - (d - frame.w - frame.h); *py = frame.bottom(); }
-                else { *px = frame.x; *py = frame.bottom() - (d - 2 * frame.w - frame.h); }
-            };
-            float x0, y0, x1, y1;
-            point(a0, &x0, &y0);
-            point(a1, &x1, &y1);
-            c.line(x0, y0, x1, y1, 1.0f, theme_.border);
-        }
-    }
-    empty_state(c, frame, T("No image engine", "Keine Bild-Engine"),
-                T("Diffusion requires M7. This screen never renders a fake image.",
-                  "Diffusion erfordert M7. Dieser Bildschirm zeigt nie ein fake Bild."));
-    c.text(font_, T("Planned path: stable-diffusion.cpp components → quantized UNet → 256×256 first",
-                    "Geplanter Pfad: stable-diffusion.cpp Komponenten → quantisierter UNet → zuerst 256×256"),
-           preview.x + S(18.0f), preview.bottom() - S(26.0f), S(9.5f), theme_.faint);
+    const float y = panel.bottom() - S(70.0f);
+    button(c, Rect{heading.x, y, S(244.0f), S(42.0f)}, action, true);
+    c.text(font_, T("L / R   Change step     B   Back", "L / R   Schritt wechseln     B   Zurück"),
+           heading.x + S(270.0f), y + S(12.0f), S(14.0f), theme_.muted);
 }
 
-// ---------------------------------------------------------------- video
+void UiRenderer::draw_image(Canvas& c) {
+    const Rect area = content_area();
+    const Rect controls{area.x, area.y, S(300.0f), area.h};
+    const Rect gallery{controls.right() + S(16.0f), area.y, area.w - controls.w - S(16.0f), area.h};
+    card(c, controls);
+    card(c, gallery);
+    const Rect heading{controls.x + S(18.0f), controls.y + S(24.0f), controls.w - S(36.0f), S(28.0f)};
+    title(c, heading, T("Image gallery", "Bildergalerie"), 20.0f);
+    paragraph(c, Rect{heading.x, heading.bottom() + S(14.0f), heading.w, S(120.0f)},
+              T("PNG and JPEG on the SD card\nL / R   Browse images\nA   Rescan outputs/images",
+                "PNG und JPEG auf der SD-Karte\nL / R   Bilder wechseln\nA   outputs/images neu einlesen"),
+              theme_.muted, S(13.0f));
+
+    const Rect button_box{heading.x, controls.y + S(191.0f), heading.w, S(40.0f)};
+    button(c, button_box, T("X  Generate with Nano Banana", "X  Mit Nano Banana generieren"), true);
+    paragraph(c, Rect{heading.x, button_box.bottom() + S(13.0f), heading.w, S(138.0f)},
+              T("Uses the Google Gemini API. Requires a key and internet access. Google may charge for generation.",
+                "Nutzt die Google Gemini API. Erfordert einen Schlüssel und Internetzugang. Google kann die Generierung berechnen."),
+              theme_.muted, S(13.0f));
+
+    const Rect preview = gallery.inset(S(18.0f));
+    const Rect media{preview.x, preview.y, preview.w, preview.h - S(49.0f)};
+    c.fill_round_rect(media, S(10.0f), theme_.bg);
+    if (state_.image_preview) {
+        draw_studio_image(c, *state_.image_preview, media.inset(S(5.0f)));
+    } else {
+        empty_state(c, media, T("Image preview", "Bildvorschau"),
+                    T("Copy locally generated images to outputs/images or create one with Google.",
+                      "Kopiere lokal erzeugte Bilder nach outputs/images oder erstelle eines mit Google."));
+    }
+    if (state_.image_count > 0) {
+        const std::string index = std::to_string(state_.image_index + 1) + " / " + std::to_string(state_.image_count);
+        c.text(font_, font_.ellipsize(state_.image_filename, S(13.0f), preview.w - S(74.0f)),
+               preview.x, preview.bottom() - S(31.0f), S(13.0f), theme_.text);
+        c.text_right(font_, index, Rect{preview.x, preview.bottom() - S(32.0f), preview.w, S(18.0f)},
+                     S(12.0f), theme_.muted);
+    }
+}
 
 void UiRenderer::draw_video(Canvas& c) {
     const Rect area = content_area();

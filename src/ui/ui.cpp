@@ -30,6 +30,20 @@ constexpr int kIconChevron = 16;
 constexpr int kIconCheck = 17;
 constexpr int kIconSpark = 18;
 
+std::string display_message(const UiChatMessage& message) {
+    const auto& text = message.text;
+    constexpr char open[] = "<think>";
+    constexpr char close[] = "</think>";
+    if (message.role == "assistant" && text.compare(0, sizeof(open) - 1, open) == 0) {
+        const auto first_content = text.find_first_not_of(" \t\r\n", sizeof(open) - 1);
+        if (first_content != std::string::npos && text.compare(first_content, sizeof(close) - 1, close) == 0) {
+            const auto answer = text.find_first_not_of(" \t\r\n", first_content + sizeof(close) - 1);
+            return answer == std::string::npos ? std::string() : text.substr(answer);
+        }
+    }
+    return text;
+}
+
 [[maybe_unused]] std::string format_bytes(uint64_t bytes) {
     char buf[64];
     if (bytes >= 1024ull * 1024 * 1024) {
@@ -48,11 +62,11 @@ constexpr int kIconSpark = 18;
 
 std::vector<Screen> visible_screens(const UiState& state) {
     if (state.simple_mode) {
-        return {Screen::Dashboard, Screen::Chat, Screen::Models, Screen::Downloads, Screen::Settings};
+        return {Screen::Dashboard, Screen::Chat, Screen::Cloud, Screen::Image,
+                Screen::Models, Screen::Downloads, Screen::Settings};
     }
-    // Diagnostics is reached from Logs (mission screen list has 14 entries); it
-    // stays a real screen and is still rendered on demand.
-    return {Screen::Dashboard, Screen::Chat,     Screen::Image,     Screen::Video,
+    // Setup opens from the dashboard. Diagnostics can render on demand.
+    return {Screen::Dashboard, Screen::Chat, Screen::Cloud, Screen::Image, Screen::Video,
             Screen::HuggingFace, Screen::Civitai, Screen::Models,    Screen::Downloads,
             Screen::Lora,        Screen::Extensions, Screen::Hardware, Screen::Benchmarks,
             Screen::Settings,    Screen::Logs};
@@ -75,6 +89,8 @@ const char* screen_slug(Screen s) {
         case Screen::Settings: return "settings";
         case Screen::Logs: return "logs";
         case Screen::Diagnostics: return "diagnostics";
+        case Screen::Setup: return "setup";
+        case Screen::Cloud: return "cloud";
         default: return "dashboard";
     }
 }
@@ -93,7 +109,9 @@ const char* screen_title(Screen s, Lang lang) {
     const bool de = lang == Lang::De;
     switch (s) {
         case Screen::Dashboard: return de ? "Übersicht" : "Dashboard";
-        case Screen::Chat: return de ? "Chat Studio" : "Chat Studio";
+        case Screen::Chat: return de ? "Lokaler Chat" : "Local chat";
+        case Screen::Cloud: return "Cloud Chat";
+        case Screen::Setup: return de ? "Einrichtung" : "Setup";
         case Screen::Image: return de ? "Bild Studio" : "Image Studio";
         case Screen::Video: return de ? "Video Studio" : "Video Studio";
         case Screen::HuggingFace: return "Hugging Face";
@@ -140,6 +158,18 @@ void UiRenderer::render(Canvas& canvas) {
     draw_sidebar(canvas);
     draw_topbar(canvas);
     draw_screen(canvas);
+    if (!state_.notice.empty()) {
+        const Rect area = content_area();
+        const Rect notice{area.x + S(16.0f), area.bottom() - S(54.0f), area.w - S(32.0f), S(44.0f)};
+        const Color tone = state_.notice_tone == "danger" ? theme_.danger :
+                           state_.notice_tone == "warn" ? theme_.warn :
+                           state_.notice_tone == "success" ? theme_.success : theme_.accent;
+        canvas.fill_round_rect(notice, S(10.0f), theme_.surface_hi);
+        canvas.stroke_round_rect(notice, S(10.0f), 1.0f, tone);
+        status_dot(canvas, notice.x + S(16.0f), notice.cy(), tone);
+        canvas.text(font_, font_.ellipsize(state_.notice, S(13.0f), notice.w - S(42.0f)),
+                    notice.x + S(30.0f), notice.y + S(13.0f), S(13.0f), theme_.text);
+    }
 }
 
 Rect UiRenderer::content_area() const {
@@ -197,6 +227,8 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
         section("START", "START");
         item(Screen::Dashboard, T("Dashboard", "Übersicht").c_str(), nullptr, kIconDashboard);
         item(Screen::Chat, T("Chat", "Chat").c_str(), nullptr, kIconChat);
+        item(Screen::Cloud, "Cloud Chat", nullptr, kIconCloud);
+        item(Screen::Image, T("Images", "Bilder").c_str(), nullptr, kIconImage);
         item(Screen::Models, T("Models", "Modelle").c_str(), nullptr, kIconBox);
         item(Screen::Downloads, T("Downloads", "Downloads").c_str(), nullptr, kIconDownload);
         section("SYSTEM", "SYSTEM");
@@ -205,6 +237,7 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
         section("STUDIO", "STUDIO");
         item(Screen::Dashboard, T("Dashboard", "Übersicht").c_str(), nullptr, kIconDashboard);
         item(Screen::Chat, T("Chat", "Chat").c_str(), nullptr, kIconChat);
+        item(Screen::Cloud, "Cloud Chat", nullptr, kIconCloud);
         item(Screen::Image, T("Image", "Bild").c_str(), nullptr, kIconImage);
         item(Screen::Video, T("Video", "Video").c_str(), nullptr, kIconVideo);
         section("LIBRARY", "BIBLIOTHEK");
@@ -251,7 +284,7 @@ void UiRenderer::draw_topbar(Canvas& canvas) {
     switch (state_.screen) {
         case Screen::Dashboard: subtitle = T("local inference runtime", "lokale Inferenz-Laufzeit"); break;
         case Screen::Chat: subtitle = T("streaming GGUF chat", "streaming GGUF-Chat"); break;
-        case Screen::Image: subtitle = T("diffusion studio (M7)", "Diffusions-Studio (M7)"); break;
+        case Screen::Image: subtitle = T("SD gallery and Nano Banana", "SD-Galerie und Nano Banana"); break;
         case Screen::Video: subtitle = T("frame pipeline research", "Frame-Pipeline-Recherche"); break;
         case Screen::HuggingFace: subtitle = T("model hub", "Modell-Hub"); break;
         case Screen::Civitai: subtitle = T("checkpoints and LoRAs", "Checkpoints und LoRAs"); break;
@@ -285,8 +318,9 @@ void UiRenderer::draw_topbar(Canvas& canvas) {
     chip_right(state_.mode_label, theme_.muted, theme_.surface, 1.0f);
     if (state_.model_loaded) chip_right(state_.backend_name, theme_.teal, theme_.teal.with_alpha(18), 1.0f);
     chip_right(std::string("RAM ") + state_.ram_text, theme_.muted, theme_.surface, 1.0f);
-    if (state_.online) chip_right(T("online", "online"), theme_.success, theme_.success.with_alpha(16), 1.0f);
-    else chip_right(T("offline", "offline"), theme_.faint, theme_.surface, 1.0f);
+    if (state_.screen == Screen::Cloud) chip_right("HTTPS", theme_.accent, theme_.surface, 1.0f);
+    else if (state_.screen == Screen::Chat || state_.screen == Screen::Setup)
+        chip_right("Offline", theme_.success, theme_.success.with_alpha(16), 1.0f);
 }
 
 void UiRenderer::draw_screen(Canvas& canvas) {
@@ -294,6 +328,8 @@ void UiRenderer::draw_screen(Canvas& canvas) {
     switch (state_.screen) {
         case Screen::Dashboard: draw_dashboard(canvas); break;
         case Screen::Chat: draw_chat(canvas); break;
+        case Screen::Cloud: draw_chat(canvas); break;
+        case Screen::Setup: draw_setup(canvas); break;
         case Screen::Image: draw_image(canvas); break;
         case Screen::Video: draw_video(canvas); break;
         case Screen::HuggingFace: draw_hub(canvas, false); break;
@@ -618,9 +654,7 @@ void UiRenderer::draw_dashboard(Canvas& c) {
         }
 
         const Rect actions{hero.x + S(20.0f), hero.bottom() - S(56.0f), hero.w - S(40.0f), S(36.0f)};
-        button(c, Rect{actions.x, actions.y, S(132.0f), actions.h}, T("Open chat", "Chat öffnen"), true);
-        button(c, Rect{actions.x + S(140.0f), actions.y, S(116.0f), actions.h}, T("Benchmark", "Benchmark"), false);
-        button(c, Rect{actions.x + S(264.0f), actions.y, S(104.0f), actions.h}, T("Unload", "Entladen"), false);
+        button(c, Rect{actions.x, actions.y, S(164.0f), actions.h}, T("X  Setup guide", "X  Einrichtung"), true);
     } else {
         const auto lines = font_.wrap(
             T("Pick a GGUF model from the SD card or download one in the Hub. TegraNova validates memory before loading.",
@@ -631,10 +665,8 @@ void UiRenderer::draw_dashboard(Canvas& c) {
             c.text(font_, line, hero.x + S(20.0f), y, S(12.5f), theme_.muted);
             y += S(19.0f);
         }
-        button(c, Rect{hero.x + S(20.0f), hero.bottom() - S(56.0f), S(150.0f), S(36.0f)},
-               T("Choose model", "Modell wählen"), true);
-        button(c, Rect{hero.x + S(158.0f), hero.bottom() - S(56.0f), S(150.0f), S(36.0f)},
-               T("Open Hub", "Hub öffnen"), false);
+        button(c, Rect{hero.x + S(20.0f), hero.bottom() - S(56.0f), S(164.0f), S(36.0f)},
+               T("X  Setup guide", "X  Einrichtung"), true);
         const Rect hint = Rect{hero.right() - S(220.0f), hero.bottom() - S(38.0f), S(200.0f), S(18.0f)};
         c.text_right(font_, "sdmc:/switch/TegraNova/models/llm", hint, S(9.5f), theme_.faint);
     }
@@ -734,6 +766,9 @@ void UiRenderer::draw_dashboard(Canvas& c) {
 // ---------------------------------------------------------------- chat
 
 void UiRenderer::draw_chat(Canvas& c) {
+    const bool cloud = state_.screen == Screen::Cloud;
+    const auto& messages = cloud ? state_.cloud_chat : state_.chat;
+    float& scroll = cloud ? state_.cloud_scroll : state_.chat_scroll;
     const Rect area = content_area();
     const float gap = S(16.0f);
     const float left_w = S(248.0f);
@@ -745,8 +780,14 @@ void UiRenderer::draw_chat(Canvas& c) {
     button(c, Rect{left.x + S(14.0f), left.y + S(32.0f), left.w - S(28.0f), S(32.0f)}, T("Y  New chat", "Y  Neuer Chat"),
            false);
     float y = left.y + S(76.0f);
-    const bool has_history = !state_.chat.empty();
-    if (!has_history) {
+    if (cloud) {
+        paragraph(c, Rect{left.x + S(16.0f), y, left.w - S(32.0f), S(190.0f)},
+                  T("L/R  Choose provider\nA  Change model\nX  Write and send\n\n"
+                    "This session is sent to the selected provider. Switching resets the conversation.",
+                    "L/R  Anbieter wählen\nA  Modell ändern\nX  Schreiben und senden\n\n"
+                    "Der gewählte Anbieter erhält diesen Chat. Beim Wechsel beginnt ein neuer Chat."),
+                  theme_.muted, S(13.0f));
+    } else if (messages.empty()) {
         c.text(font_, T("No saved chats", "Keine gespeicherten Chats"), left.x + S(16.0f), y, S(11.5f), theme_.faint);
     } else {
         const Rect row{left.x + S(10.0f), y, left.w - S(20.0f), S(46.0f)};
@@ -757,49 +798,55 @@ void UiRenderer::draw_chat(Canvas& c) {
         c.text(font_, std::to_string(state_.chat.size()) + T(" messages", " Nachrichten"), row.x + S(12.0f), row.y + S(26.0f),
                S(10.0f), theme_.faint);
     }
-    c.text(font_, "L / R   " + T("Switch chat", "Chat wechseln") + " (" + std::to_string(state_.chat_archived) + ")",
-           left.x + S(16.0f), y + S(62.0f), S(10.0f), theme_.muted);
-    const Rect note{left.x + S(14.0f), left.bottom() - S(64.0f), left.w - S(28.0f), S(50.0f)};
-    c.fill_round_rect(note, S(8.0f), theme_.bg.with_alpha(120));
-    c.text(font_, T("Chats are stored as JSON on SD.", "Chats werden als JSON auf SD gespeichert."), note.x + S(10.0f),
-           note.y + S(8.0f), S(9.5f), theme_.faint);
-    c.text(font_, "sdmc:/switch/TegraNova/chats", note.x + S(10.0f), note.y + S(24.0f), S(9.0f), theme_.faint);
+    if (!cloud) {
+        c.text(font_, "L / R   " + T("Switch chat", "Chat wechseln") + " (" + std::to_string(state_.chat_archived) + ")",
+               left.x + S(16.0f), y + S(62.0f), S(10.0f), theme_.muted);
+        const Rect note{left.x + S(14.0f), left.bottom() - S(64.0f), left.w - S(28.0f), S(50.0f)};
+        c.fill_round_rect(note, S(8.0f), theme_.bg.with_alpha(120));
+        c.text(font_, T("Chats are stored as JSON on SD.", "Chats werden als JSON auf SD gespeichert."), note.x + S(10.0f),
+               note.y + S(8.0f), S(9.5f), theme_.faint);
+        c.text(font_, "sdmc:/switch/TegraNova/chats", note.x + S(10.0f), note.y + S(24.0f), S(9.0f), theme_.faint);
+    }
 
     // Right panel
     card(c, right);
     const float header_h = S(44.0f);
     c.fill_round_rect(Rect{right.x + S(1.0f), right.y + S(1.0f), right.w - S(2.0f), header_h}, S(theme_.radius),
                       theme_.surface_hi.with_alpha(120));
-    c.text(font_, state_.model_loaded ? state_.model_name : T("No model loaded", "Kein Modell geladen"),
+    c.text(font_, cloud ? state_.cloud_provider : state_.model_loaded ? state_.model_name :
+                          T("No model loaded", "Kein Modell geladen"),
            right.x + S(16.0f), right.y + S(12.0f), S(12.5f), theme_.text);
-    const std::string meta = state_.model_loaded
+    const std::string meta = cloud ? state_.cloud_model : state_.model_loaded
                                  ? state_.model_quant + "  ·  temp 0.7  ·  top-p 0.95  ·  ctx " + std::to_string(state_.context)
                                  : T("Load a model to start", "Lade ein Modell zum Starten");
-    c.text(font_, meta, right.x + S(16.0f), right.y + S(28.0f), S(9.5f), theme_.faint);
-    badge(c, Rect{right.right() - S(88.0f), right.y + S(12.0f), S(72.0f), S(20.0f)}, "CPU", 1);
+    c.text(font_, font_.ellipsize(meta, S(9.5f), right.w - S(112.0f)), right.x + S(16.0f),
+           right.y + S(28.0f), S(9.5f), theme_.faint);
+    badge(c, Rect{right.right() - S(88.0f), right.y + S(12.0f), S(72.0f), S(20.0f)}, cloud ? "HTTPS" : "CPU", 1);
 
     const Rect transcript{right.x + S(16.0f), right.y + header_h + S(12.0f), right.w - S(32.0f),
                           right.h - header_h - S(112.0f)};
     c.push_clip(transcript);
     float ty = transcript.y + S(4.0f);
-    if (state_.chat.empty()) {
+    if (messages.empty()) {
         paint_chat_background(c, transcript);
         empty_state(c, transcript, T("Start a conversation", "Starte eine Unterhaltung"),
+                    cloud ? T("Kilo Auto Free can connect without a key.",
+                              "Kilo Auto Free kann sich ohne Schlüssel verbinden.") :
                     T("Tokens stream from the local GGUF model. Nothing leaves the console.",
                       "Tokens streamen aus dem lokalen GGUF-Modell. Nichts verlässt die Konsole."));
     }
     const float max_w = transcript.w * 0.78f;
     std::vector<std::vector<std::string>> wrapped;
     float total_height = 0.0f;
-    for (const auto& message : state_.chat) {
-        wrapped.push_back(font_.wrap(message.text, S(12.5f), max_w - S(24.0f)));
+    for (const auto& message : messages) {
+        wrapped.push_back(font_.wrap(display_message(message), S(12.5f), max_w - S(24.0f)));
         total_height += wrapped.back().size() * S(18.5f) + S(message.meta.empty() ? 38.0f : 42.0f);
     }
     const float overflow = std::max(0.0f, total_height - transcript.h + S(4.0f));
-    state_.chat_scroll = std::min(state_.chat_scroll, overflow);
-    ty -= overflow - state_.chat_scroll;
+    scroll = std::clamp(scroll, 0.0f, overflow);
+    ty -= overflow - scroll;
     size_t index = 0;
-    for (const auto& msg : state_.chat) {
+    for (const auto& msg : messages) {
         const bool user = msg.role == "user";
         const auto& lines = wrapped[index++];
         float text_h = 0;
@@ -842,15 +889,17 @@ void UiRenderer::draw_chat(Canvas& c) {
     const Rect composer{right.x + S(16.0f), right.bottom() - S(84.0f), right.w - S(32.0f), S(48.0f)};
     c.fill_round_rect(composer, S(12.0f), theme_.bg);
     c.stroke_round_rect(composer, S(12.0f), 1.0f, theme_.border);
-    c.text(font_, font_.ellipsize(state_.composer, S(12.0f), composer.w - S(64.0f)), composer.x + S(14.0f),
+    const auto composer_hint = cloud ? T("X  Write a message", "X  Nachricht schreiben") : state_.composer;
+    c.text(font_, font_.ellipsize(composer_hint, S(12.0f), composer.w - S(64.0f)), composer.x + S(14.0f),
            composer.y + S(14.0f), S(12.0f), theme_.faint);
     const Rect send{composer.right() - S(38.0f), composer.y + S(7.0f), S(34.0f), S(34.0f)};
-    c.fill_round_rect(send, S(9.0f), state_.model_loaded ? theme_.accent : theme_.surface_hi);
+    c.fill_round_rect(send, S(9.0f), cloud || state_.model_loaded ? theme_.accent : theme_.surface_hi);
     c.fill_triangle(send.x + S(12.0f), send.y + S(10.0f), send.x + S(12.0f), send.y + S(24.0f), send.x + S(24.0f),
-                    send.y + S(17.0f), state_.model_loaded ? theme_.on_accent : theme_.faint);
-    c.text(font_, T("X: Message   B: Stop   ZL/ZR: Scroll", "X: Nachricht   B: Stopp   ZL/ZR: Scrollen"),
+                    send.y + S(17.0f), cloud || state_.model_loaded ? theme_.on_accent : theme_.faint);
+    c.text(font_, cloud ? T("ZL/ZR: Scroll", "ZL/ZR: Scrollen") :
+                          T("X: Message   B: Stop   ZL/ZR: Scroll", "X: Nachricht   B: Stopp   ZL/ZR: Scrollen"),
            composer.x + S(2.0f), composer.bottom() + S(6.0f), S(9.0f), theme_.faint);
-    if (state_.last_generation_s > 0) {
+    if (!cloud && state_.last_generation_s > 0) {
         c.text_right(font_,
                      std::to_string(state_.generated_tokens) + " tok  ·  " +
                          std::to_string(static_cast<int>(state_.tg_tps * 10) / 10.0).substr(0, 4) + " tok/s",

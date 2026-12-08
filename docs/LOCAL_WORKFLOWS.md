@@ -1,5 +1,29 @@
 # Local workflows
 
+## Nintendo Switch without internet
+
+On first launch the app opens its setup guide. From the dashboard, press **X**
+to reopen it. The guide covers the SD-card layout, installing the first
+model, submitting a prompt, connecting optional providers and using the image
+gallery. Use **L/R** to change steps and **A** to open the current feature.
+
+Copy a compatible dense GGUF to `switch/TegraNova/models/llm`. In **Models**
+press **X** to rescan, **L/R** to select, and **A** to load and run the first
+inference check. In **Local Chat** press **X** and type a prompt. Title override
+gives the app access to more memory than album/applet mode.
+
+The native engine supports dense GGUF architectures `llama`, `qwen2` and
+`qwen3` subject to tensor types, model layout and available memory. Qwen4
+MoE and other unimplemented architectures need their own compatible runtime.
+In the full menu (**−**), **LoRA** applies compatible text GGUF adapters from
+`loras/llm` and **Extensions** opens editable `.txt` prompt templates from
+`extensions`. Each adapter must match its base model.
+
+To display a PC-generated image, copy the PNG or JPEG to
+`switch/TegraNova/outputs/images`. **A** rescans the directory and **L/R**
+browse it. Images up to 2048 × 2048 and 10 MiB open without an internet
+connection. There is currently no on-console diffusion or video engine.
+
 ## Windows chat with CPU and GPU
 
 Use a Vulkan-enabled [llama.cpp server build](https://github.com/ggml-org/llama.cpp/releases).

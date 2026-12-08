@@ -76,11 +76,11 @@ inline std::vector<std::string> tm_byte_level_tokens() {
 
 // qk_norm adds per-head Q/K RMSNorm tensors (the Qwen3 layout).
 inline bool write_tiny_llama_model(const std::string& path, const std::string& arch = "llama",
-                                   bool qk_norm = false) {
+                                   bool qk_norm = false, uint32_t head_dim = 4) {
     constexpr uint32_t kVocab = 256;
     constexpr uint32_t kEmbd = 8;
     constexpr uint32_t kHead = 2;
-    constexpr uint32_t kHeadDim = 4;
+    const uint32_t attention_width = kHead * head_dim;
     constexpr uint32_t kFF = 16;
     constexpr uint32_t kCtx = 32;
 
@@ -100,17 +100,17 @@ inline bool write_tiny_llama_model(const std::string& path, const std::string& a
     add("token_embd.weight", {kEmbd, kVocab}, 0.2f);
     add("output_norm.weight", {kEmbd}, 1.0f);
     add("blk.0.attn_norm.weight", {kEmbd}, 1.0f);
-    add("blk.0.attn_q.weight", {kEmbd, kEmbd}, 0.2f);
-    add("blk.0.attn_k.weight", {kEmbd, kEmbd}, 0.2f);
-    add("blk.0.attn_v.weight", {kEmbd, kEmbd}, 0.2f);
-    add("blk.0.attn_output.weight", {kEmbd, kEmbd}, 0.2f);
+    add("blk.0.attn_q.weight", {kEmbd, attention_width}, 0.2f);
+    add("blk.0.attn_k.weight", {kEmbd, attention_width}, 0.2f);
+    add("blk.0.attn_v.weight", {kEmbd, attention_width}, 0.2f);
+    add("blk.0.attn_output.weight", {attention_width, kEmbd}, 0.2f);
     add("blk.0.ffn_norm.weight", {kEmbd}, 1.0f);
     add("blk.0.ffn_gate.weight", {kEmbd, kFF}, 0.2f);
     add("blk.0.ffn_up.weight", {kEmbd, kFF}, 0.2f);
     add("blk.0.ffn_down.weight", {kFF, kEmbd}, 0.2f);
     if (qk_norm) {
-        add("blk.0.attn_q_norm.weight", {kHeadDim}, 1.0f);
-        add("blk.0.attn_k_norm.weight", {kHeadDim}, 1.0f);
+        add("blk.0.attn_q_norm.weight", {head_dim}, 1.0f);
+        add("blk.0.attn_k_norm.weight", {head_dim}, 1.0f);
     }
 
     std::string meta;
@@ -133,7 +133,8 @@ inline bool write_tiny_llama_model(const std::string& path, const std::string& a
     akey("feed_forward_length", 4); tm_u32(meta, kFF);
     akey("context_length", 4); tm_u32(meta, kCtx);
     akey("vocab_size", 4); tm_u32(meta, kVocab);
-    akey("rope.dimension_count", 4); tm_u32(meta, kHeadDim);
+    akey("attention.key_length", 4); tm_u32(meta, head_dim);
+    akey("rope.dimension_count", 4); tm_u32(meta, head_dim);
     akey("attention.layer_norm_rms_epsilon", 6); tm_f32(meta, 1e-5f);
     key("tokenizer.ggml.model"); tm_u32(meta, 8); tm_str(meta, "gpt2");
     std::vector<std::string> tokens = tm_byte_level_tokens();

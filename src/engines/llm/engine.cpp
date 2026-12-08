@@ -167,10 +167,17 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
         return Result<std::unique_ptr<Engine>>::failure(Code::ParseError,
                                                         "gguf: head_count not divisible by head_count_kv");
     }
-    if (info.n_embd != info.n_head * info.head_dim) {
+    uint64_t explicit_head_dim = 0;
+    const bool explicit_width = engine->file_.get_uint(arch + ".attention.key_length", explicit_head_dim);
+    const uint64_t attention_width = static_cast<uint64_t>(info.n_head) * info.head_dim;
+    if (info.head_dim == 0 || info.head_dim > info.n_embd || attention_width > UINT32_MAX ||
+        (explicit_width ? explicit_head_dim != info.head_dim : attention_width != info.n_embd)) {
         return Result<std::unique_ptr<Engine>>::failure(Code::ParseError,
-                                                        "gguf: embedding_length does not match head dimensions");
+                                                        "gguf: invalid attention head dimensions");
     }
+    if (get_u32("attention.value_length", info.head_dim) != info.head_dim)
+        return Result<std::unique_ptr<Engine>>::failure(Code::Unsupported,
+                                                        "gguf: differing key/value head widths are unsupported");
     if (info.n_rot > info.head_dim || (info.n_rot % 2) != 0) {
         return Result<std::unique_ptr<Engine>>::failure(Code::ParseError, "gguf: invalid rope.dimension_count");
     }
@@ -285,9 +292,8 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     // KV cache: [layer][pos][kv_head][head_dim] for K and V, fp32.
     const uint64_t kv_per_token = static_cast<uint64_t>(info.n_layer) * 2ull * info.n_head_kv * info.head_dim * 4ull;
     info.kv_bytes = kv_per_token * ctx;
-    const uint64_t scratch = static_cast<uint64_t>(info.n_embd * 4 + info.n_ff * 4 + info.head_dim * info.n_head * 8 +
-                                                   info.n_vocab * 4 + ctx * 4) +
-                             4ull * 1024 * 1024;
+    const uint64_t scratch = info.n_embd * 4ull + info.n_ff * 4ull + attention_width * 8ull +
+                             info.n_vocab * 4ull + ctx * 4ull + 4ull * 1024 * 1024;
     info.scratch_bytes = scratch;
 
     engine->pool_.set_concurrency(options.n_threads);

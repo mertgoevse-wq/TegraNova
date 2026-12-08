@@ -3,6 +3,15 @@
 Ordered, executable. Each item has an acceptance check. Do the first unblocked item; update this
 file and PROJECT_STATE.md when it is done.
 
+## Studio integration acceptance
+
+- Open the first-run guide on hardware, follow its model link, load Qwen3 and send a local prompt
+  with networking disabled. Record the answer and benchmark. Repeat with a compatible LoRA.
+- Open Images and read a PC-generated PNG and JPEG from SD. Use a configured Gemini project to
+  send a Nano Banana prompt, verify the saved file, then reopen it with networking disabled.
+- Verify Kilo Auto Free and a configured NVIDIA NIM model over Horizon TLS. Switch providers
+  and verify that the previous session clears while local chat history remains available.
+
 ## Emulator and SD-log follow-up
 
 The app reached its dashboard and model list in Eden 0.2.1. Inspect

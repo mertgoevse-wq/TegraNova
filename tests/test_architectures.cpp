@@ -9,6 +9,7 @@
 #include "reference_tiny_logits.hpp"
 #include "tiny_model.hpp"
 #include "tn/engine.hpp"
+#include "tn/compat.hpp"
 #include "tn/fs.hpp"
 
 using namespace tn;
@@ -70,12 +71,41 @@ TEST_CASE(qwen3_without_qk_norm_tensors_is_not_flagged) {
     fs::remove_file(model);
 }
 
+TEST_CASE(qwen3_accepts_attention_width_different_from_embedding_width) {
+    const std::string model = "tn_arch_qwen3_wide.gguf";
+    CHECK(tn_test::write_tiny_llama_model(model, "qwen3", true, 6));
+    const auto facts = ModelFacts::inspect(model);
+    CHECK(facts.ok());
+    if (facts.ok()) CHECK_EQ(facts->head_dim, 6u);
+    {
+        auto engine = Engine::load(model, tiny_options());
+        CHECK(engine.ok());
+        if (engine.ok()) {
+            const auto logits = (**engine).logits_for({1, 2, 3});
+            CHECK(logits.ok());
+            if (logits.ok()) {
+                CHECK_EQ(logits->size(), size_t{256});
+                for (const float logit : *logits) CHECK(std::isfinite(logit));
+            }
+        }
+    }
+    fs::remove_file(model);
+}
+
 TEST_CASE(unknown_architecture_is_rejected_not_thrown) {
     const std::string model = "tn_arch_unknown.gguf";
     CHECK(tn_test::write_tiny_llama_model(model, "mamba", false));
     auto engine = Engine::load(model, tiny_options());
     CHECK(!engine.ok());
     fs::remove_file(model);
+}
+
+TEST_CASE(tinyllama_selects_zephyr_chat_template) {
+    const auto chat = ChatTemplate::detect(Tokenizer{}, "<|user|> <|assistant|> eos_token");
+    CHECK_EQ(chat.name, std::string("zephyr"));
+    CHECK_EQ(chat.format({{"system", "Be brief."}, {"user", "Hi"}, {"assistant", "Hello"}, {"user", "Bye"}}),
+             std::string("<|system|>\nBe brief.</s>\n<|user|>\nHi</s>\n<|assistant|>\nHello</s>\n"
+                         "<|user|>\nBye</s>\n<|assistant|>\n"));
 }
 
 // Compares the engine's last-position logits with the float64 reference in

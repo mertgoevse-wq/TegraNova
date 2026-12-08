@@ -18,6 +18,7 @@
 #include "tn/benchmark.hpp"
 #include "tn/chat.hpp"
 #include "tn/chat_history.hpp"
+#include "tn/cloud_chat.hpp"
 #include "tn/compat.hpp"
 #include "tn/config.hpp"
 #include "tn/diag.hpp"
@@ -29,6 +30,7 @@
 #include "tn/log.hpp"
 #include "tn/platform.hpp"
 #include "tn/smoke_test.hpp"
+#include "tn/studio_image.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
 
@@ -59,6 +61,13 @@ float g_chat_scroll = 0;
 std::vector<std::string> g_templates;
 size_t g_template_selection = 0;
 bool g_generating = false;
+size_t g_cloud_selection = 0;
+std::string g_cloud_model = studio_cloud_provider(0).default_model;
+std::vector<UiChatMessage> g_cloud_messages;
+float g_cloud_scroll = 0;
+std::vector<std::string> g_images;
+size_t g_image_selection = 0;
+std::unique_ptr<StudioRaster> g_image_preview;
 const HardwareProfile* g_hw = nullptr;
 const Paths* g_paths = nullptr;
 const Settings* g_settings = nullptr;
@@ -89,6 +98,7 @@ void draw_frame(Canvas& canvas) {
     g_state.screen = g_screen;
     render_ui_canvas(g_state, g_font, canvas);
     if (g_screen == Screen::Chat) g_chat_scroll = g_state.chat_scroll;
+    if (g_screen == Screen::Cloud) g_cloud_scroll = g_state.cloud_scroll;
     u32 stride = 0;
     blit(canvas, stride);
 }
@@ -159,12 +169,22 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     const std::string tone_before = g_state.notice_tone;
     const std::string notice_seen_before = g_state.notice_seen;
     const uint64_t notice_since_before = g_state.notice_since_ns;
+    const int setup_page = g_state.setup_page;
     g_state = build_ui_state(in);
     g_state.can_exit = true;
     g_state.hf_results = g_hf_rows;
     g_state.civitai_results = g_civitai_rows;
     g_state.hub_query = g_hub_query;
     g_state.online = g_hub_online;
+    g_state.setup_page = setup_page;
+    g_state.cloud_provider = studio_cloud_provider(g_cloud_selection).id;
+    g_state.cloud_model = g_cloud_model;
+    g_state.cloud_chat = g_cloud_messages;
+    g_state.cloud_scroll = g_cloud_scroll;
+    g_state.image_preview = g_image_preview.get();
+    g_state.image_count = g_images.size();
+    g_state.image_index = g_image_selection;
+    if (!g_images.empty()) g_state.image_filename = g_images[g_image_selection];
     g_models_scanned = true;
     if (!notice_before.empty()) {
         g_state.notice = notice_before;
@@ -618,6 +638,116 @@ void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings) {
     draw_frame(canvas);
 }
 
+void show_error(const Status& status) {
+    g_state.notice = status.message;
+    g_state.notice_tone = "danger";
+}
+
+void select_cloud_provider(bool next) {
+    const size_t delta = next ? 1 : kStudioCloudProviders - 1;
+    g_cloud_selection = (g_cloud_selection + delta) % kStudioCloudProviders;
+    g_cloud_model = studio_cloud_provider(g_cloud_selection).default_model;
+    g_cloud_messages.clear();
+    g_cloud_scroll = 0;
+}
+
+void send_cloud_message(Canvas& canvas, const Paths& paths) {
+    const auto& provider = studio_cloud_provider(g_cloud_selection);
+    Credentials creds;
+    const auto loaded = creds.load(fs::join(paths.config, "credentials.json"));
+    if (!loaded.ok()) return show_error(loaded);
+    const auto& key = static_cast<const Json&>(creds.cloud_keys)[provider.id].as_string();
+    const bool kilo = std::strcmp(provider.id, "kilo") == 0;
+    if (key.empty() && !kilo)
+        return show_error(Status(Code::Auth, std::string("config/credentials.json → cloud_keys → ") + provider.id));
+
+    const std::string text = ask_text(std::string("Send to ") + provider.id + " (online)");
+    if (text.empty()) return;
+    std::vector<ChatMessage> messages;
+    size_t bytes = text.size();
+    for (size_t i = g_cloud_messages.size(); i >= 2 && messages.size() < 30; i -= 2) {
+        const auto& answer = g_cloud_messages[i - 1];
+        const auto& question = g_cloud_messages[i - 2];
+        const size_t turn_size = answer.text.size() + question.text.size();
+        if (turn_size > 65536 - bytes) break;
+        bytes += turn_size;
+        messages.push_back({answer.role, answer.text});
+        messages.push_back({question.role, question.text});
+    }
+    std::reverse(messages.begin(), messages.end());
+    messages.push_back({"user", text});
+    g_state.notice = std::string("HTTPS → ") + provider.id + " …";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    auto transport = make_http_transport();
+    auto answer = cloud_chat(*transport, provider, g_cloud_model, key, messages, 512);
+    if (!answer.ok()) return show_error(answer.status);
+    if (g_cloud_messages.size() >= 32) g_cloud_messages.erase(g_cloud_messages.begin(), g_cloud_messages.begin() + 2);
+    g_cloud_messages.push_back({"user", text, ""});
+    g_cloud_messages.push_back({"assistant", std::move(*answer), g_cloud_model});
+    g_cloud_scroll = 0;
+    g_state.notice.clear();
+}
+
+void open_gallery_image(const Paths& paths) {
+    g_image_preview.reset();
+    if (g_images.empty()) return;
+    auto image = load_studio_image(fs::join(fs::join(paths.outputs, "images"), g_images[g_image_selection]));
+    if (!image.ok()) return show_error(image.status);
+    g_image_preview = std::make_unique<StudioRaster>(std::move(*image));
+}
+
+void scan_gallery(const Paths& paths, const std::string& selected = "") {
+    const std::string dir = fs::join(paths.outputs, "images");
+    const auto entries = fs::list_dir(dir);
+    if (!entries.ok()) return show_error(entries.status);
+    g_images.clear();
+    g_image_selection = 0;
+    for (const auto& entry : *entries) {
+        const auto extension = fs::extension(entry);
+        if ((extension == "jpg" || extension == "jpeg" || extension == "png") && !fs::is_dir(fs::join(dir, entry))) {
+            if (entry == selected) g_image_selection = g_images.size();
+            g_images.push_back(entry);
+        }
+    }
+    open_gallery_image(paths);
+}
+
+void request_gallery_image(Canvas& canvas, const Paths& paths) {
+    Credentials creds;
+    const auto loaded = creds.load(fs::join(paths.config, "credentials.json"));
+    if (!loaded.ok()) return show_error(loaded);
+    if (creds.gemini_api_key.empty())
+        return show_error(Status(Code::Auth, "config/credentials.json → gemini_api_key"));
+    const auto prompt = ask_text("Send to Google Nano Banana (online, may cost)");
+    if (prompt.empty()) return;
+    g_state.notice = "HTTPS → Google Nano Banana …";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    auto transport = make_http_transport();
+    const auto image = generate_studio_image(*transport, creds.gemini_api_key, prompt);
+    if (!image.ok()) return show_error(image.status);
+    auto preview = decode_studio_image(image->bytes);
+    if (!preview.ok()) return show_error(preview.status);
+    const auto dir = fs::join(paths.outputs, "images");
+    std::string filename;
+    std::string path;
+    const std::string prefix = "nano-banana-" + std::to_string(Clock::monotonic_ns());
+    unsigned suffix = 0;
+    do {
+        filename = prefix + "-" + std::to_string(suffix++) + "." + image->extension;
+        path = fs::join(dir, filename);
+    } while (fs::exists(path));
+    const auto saved = fs::write_file_atomic(path, image->bytes);
+    if (!saved.ok()) return show_error(saved);
+    g_images.push_back(filename);
+    std::sort(g_images.begin(), g_images.end());
+    g_image_selection = static_cast<size_t>(std::find(g_images.begin(), g_images.end(), filename) - g_images.begin());
+    g_image_preview = std::make_unique<StudioRaster>(std::move(*preview));
+    g_state.notice = filename;
+    g_state.notice_tone = "success";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -655,6 +785,7 @@ int main(int argc, char** argv) {
     Settings settings;
     load_settings(&settings, paths);
     settings.validate();
+    if (!settings.setup_seen) g_screen = Screen::Setup;
     g_hw = &hw;
     g_paths = &paths;
     g_settings = &settings;
@@ -705,8 +836,6 @@ int main(int argc, char** argv) {
 
     Canvas canvas(kWidth, kHeight);
     refresh_state(hw, paths, settings);
-    g_state.notice = "A: select/load  B: back  X: keyboard  Y: benchmark  -: simple mode";
-    g_state.notice_tone = "info";
     if (!api_boot_error.empty()) {
         g_state.notice = "API not started: " + api_boot_error;
         g_state.notice_tone = "warn";
@@ -743,6 +872,7 @@ int main(int argc, char** argv) {
         in.right = (down & HidNpadButton_Right) != 0;
         in.l = (down & HidNpadButton_L) != 0;
         in.r = (down & HidNpadButton_R) != 0;
+        in.x = (down & HidNpadButton_X) != 0;
         HidTouchScreenState touch = {0};
         if (hidGetTouchScreenStates(&touch, 1) > 0 && touch.count > 0) {
             in.touch_down = true;
@@ -750,6 +880,7 @@ int main(int argc, char** argv) {
             in.touch_y = static_cast<float>(touch.touches[0].y);
         }
 
+        const Screen previous_screen = g_screen;
         UiRenderer renderer(g_state, g_font);
         if (renderer.handle_input(in, kWidth, kHeight)) {
             if (g_state.exit_requested) {
@@ -759,6 +890,11 @@ int main(int argc, char** argv) {
             if (g_screen != g_state.screen)
                 TN_DEBUG("ui", "Screen %s -> %s", screen_slug(g_screen), screen_slug(g_state.screen));
             g_screen = g_state.screen;
+            if (previous_screen == Screen::Setup && g_screen != Screen::Setup && !settings.setup_seen) {
+                settings.setup_seen = true;
+                save_settings(settings, paths);
+            }
+            if (g_screen == Screen::Image && previous_screen != Screen::Image) scan_gallery(paths);
             dirty = true;
         }
 
@@ -769,7 +905,41 @@ int main(int argc, char** argv) {
             dirty = true;
         }
 
-        if (g_screen == Screen::Chat) {
+        if (previous_screen == g_screen && g_screen == Screen::Cloud) {
+            if (down & (HidNpadButton_L | HidNpadButton_R)) select_cloud_provider(in.r);
+            if (down & HidNpadButton_Y) {
+                g_cloud_messages.clear();
+                g_cloud_scroll = 0;
+            }
+            if (down & HidNpadButton_A) {
+                const auto model = ask_text("Model ID", g_cloud_model);
+                if (!model.empty() && model != g_cloud_model) {
+                    if (g_cloud_selection == 0 && !is_kilo_free_model(model)) {
+                        show_error(Status(Code::InvalidArgument, "Kilo requires kilo-auto/free or a :free model."));
+                    } else {
+                        g_cloud_model = model;
+                        g_cloud_messages.clear();
+                        g_cloud_scroll = 0;
+                    }
+                }
+            }
+            if (in.x) send_cloud_message(canvas, paths);
+            if (down & (HidNpadButton_ZL | HidNpadButton_ZR))
+                g_cloud_scroll = std::max(0.0f, g_cloud_scroll + ((down & HidNpadButton_ZL) ? 250.0f : -250.0f));
+            if (down != 0) dirty = true;
+        }
+
+        if (previous_screen == g_screen && g_screen == Screen::Image) {
+            if (in.a) scan_gallery(paths, g_state.image_filename);
+            if ((in.l || in.r) && !g_images.empty()) {
+                g_image_selection = (g_image_selection + (in.r ? 1 : g_images.size() - 1)) % g_images.size();
+                open_gallery_image(paths);
+            }
+            if (in.x) request_gallery_image(canvas, paths);
+            if (down != 0) dirty = true;
+        }
+
+        if (previous_screen == g_screen && g_screen == Screen::Chat) {
             if (down & HidNpadButton_Y) {
                 show_chat(ChatSession::create(""));
                 save_chat(paths);
@@ -856,7 +1026,7 @@ int main(int argc, char** argv) {
             dirty = true;
         }
 
-        if (g_screen == Screen::Models && (down & HidNpadButton_A)) {
+        if (previous_screen == g_screen && g_screen == Screen::Models && (down & HidNpadButton_A)) {
             if (g_model_paths.empty()) {
                 g_state.notice = "No GGUF model found in models/llm";
                 g_state.notice_tone = "danger";
@@ -911,7 +1081,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (g_screen != Screen::Chat && (down & HidNpadButton_Y)) {
+        if ((g_screen == Screen::Dashboard || g_screen == Screen::Benchmarks) && (down & HidNpadButton_Y)) {
             // Never load a second engine while one is resident: that doubles the
             // memory footprint and is the fastest way to OOM an applet.
             Engine* engine = g_engine.get();

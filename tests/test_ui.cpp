@@ -11,7 +11,7 @@
 using namespace tn;
 
 TEST_CASE(ui_screen_table_is_complete_and_roundtrips) {
-    CHECK_EQ(static_cast<int>(Screen::Count), 15);
+    CHECK_EQ(static_cast<int>(Screen::Count), 17);
     std::set<std::string> slugs;
     for (int i = 0; i < static_cast<int>(Screen::Count); ++i) {
         const Screen s = static_cast<Screen>(i);
@@ -33,7 +33,7 @@ TEST_CASE(ui_visible_screens_simple_and_expert) {
     UiState expert;
     expert.simple_mode = false;
     auto full = visible_screens(expert);
-    CHECK_EQ(full.size(), static_cast<size_t>(14));
+    CHECK_EQ(full.size(), static_cast<size_t>(15));
     CHECK_EQ(static_cast<int>(full.front()), static_cast<int>(Screen::Dashboard));
     CHECK_EQ(static_cast<int>(full.back()), static_cast<int>(Screen::Logs));
     bool has_diagnostics = false;
@@ -43,7 +43,7 @@ TEST_CASE(ui_visible_screens_simple_and_expert) {
     UiState simple;
     simple.simple_mode = true;
     auto reduced = visible_screens(simple);
-    CHECK_EQ(reduced.size(), static_cast<size_t>(5));
+    CHECK_EQ(reduced.size(), static_cast<size_t>(7));
     CHECK_EQ(static_cast<int>(reduced[1]), static_cast<int>(Screen::Chat));
     CHECK_EQ(static_cast<int>(reduced.back()), static_cast<int>(Screen::Settings));
 }

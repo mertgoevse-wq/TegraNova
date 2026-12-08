@@ -123,6 +123,11 @@ Result<ModelFacts> ModelFacts::inspect(const std::string& path) {
     if (file->get_uint(f.arch + ".context_length", u)) f.n_ctx_train = static_cast<uint32_t>(u);
     if (file->get_uint(f.arch + ".vocab_size", u)) f.n_vocab = static_cast<uint32_t>(u);
     f.head_dim = f.n_head ? f.n_embd / f.n_head : 0;
+    if (file->get_uint(f.arch + ".attention.key_length", u)) {
+        if (u == 0 || u > f.n_embd)
+            return Result<ModelFacts>::failure(Code::ParseError, "gguf: invalid attention.key_length");
+        f.head_dim = static_cast<uint32_t>(u);
+    }
     f.family = arch_diffusion(f.arch) ? "diffusion" : (f.arch.empty() ? "unknown" : f.arch);
     f.weight_bytes = file->total_tensor_bytes();
     uint64_t elements = 0;

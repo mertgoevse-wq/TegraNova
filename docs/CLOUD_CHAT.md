@@ -29,3 +29,34 @@ free model IDs above to request free routing.
 [OpenRouter catalog API](https://openrouter.ai/api/v1/models)
 
 The native Switch chat runs locally. Hosted TLS chat uses the Windows companion.
+## Nintendo Switch
+
+Open **Cloud Chat** from the sidebar. Use **L/R** to cycle between Kilo, NVIDIA NIM,
+Groq, TryFlama and OpenRouter. **A** edits the selected model ID and **X** opens the
+keyboard to send a message. **ZL/ZR** scroll, and **Y** clears the current session.
+Cloud history lives in memory and is separate from the local GGUF chat archive.
+Switching provider or model clears that history. Each send shares recent turns
+with the active provider. Kilo accepts `kilo-auto/free` and model IDs ending in
+`:free` in the Switch UI.
+
+Copy this structure into `switch/TegraNova/config/credentials.json` on your SD
+card. If the file exists, add the relevant fields to the existing JSON object.
+Only fill entries for providers you use. Keys are stored in plaintext on the SD card.
+
+~~~json
+{
+  "cloud_keys": {
+    "nim": "YOUR_NVIDIA_API_KEY",
+    "groq": "YOUR_GROQ_API_KEY",
+    "tryflama": "YOUR_TRYFLAMA_API_KEY",
+    "openrouter": "YOUR_OPENROUTER_API_KEY"
+  },
+  "gemini_api_key": "YOUR_GEMINI_API_KEY"
+}
+~~~
+
+Kilo Auto Free can connect without a key. Other endpoints use their own
+accounts, limits and pricing. **Images → X** sends an image prompt to Google
+Nano Banana 2.1 using the Gemini key above. The app saves the returned PNG or
+JPEG under `outputs/images` for later offline viewing. Google may charge for
+generation. [Gemini API documentation](https://ai.google.dev/gemini-api/docs/image-generation)

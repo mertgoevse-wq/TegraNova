@@ -1,4 +1,4 @@
-stb_truetype.h and stb_image_write.h are dual-licensed by their author
+stb_truetype.h, stb_image_write.h and stb_image.h are dual-licensed by their author
 (Sean Barrett, nothings/stb): choose either the MIT licence or the public
 domain dedication below.
 

@@ -81,7 +81,7 @@ private:
     std::string chat_template_source_;
 };
 
-enum class ChatFormat { Plain, ChatML, Llama3, Llama2, Gemma, Phi3, Qwen };
+enum class ChatFormat { Plain, ChatML, Llama3, Llama2, Gemma, Phi3, Qwen, Zephyr };
 
 struct ChatMessage {
     std::string role;     // "system", "user", "assistant"

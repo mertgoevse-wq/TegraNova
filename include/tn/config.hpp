@@ -21,6 +21,7 @@ struct Settings {
     std::string language = "de";  // "de" | "en"
     std::string theme = "midnight";
     bool simple_mode = false;  // expert layout on first run; one toggle switches
+    bool setup_seen = false;
     uint32_t threads = 0;  // 0 = use the runtime's detected CPU capacity
     uint32_t context = 1024;
     PerformanceProfile profile = PerformanceProfile::Balanced;
@@ -56,6 +57,8 @@ struct Credentials {
     std::string hf_token;
     std::string civitai_token;
     std::string api_token;  // bearer token for the local API; generated on first enable
+    std::string gemini_api_key;
+    Json cloud_keys = Json::object();  // provider ID to API key
     bool hf_token_set() const { return !hf_token.empty(); }
     bool civitai_token_set() const { return !civitai_token.empty(); }
     Status load(const std::string& path);

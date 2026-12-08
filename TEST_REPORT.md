@@ -3,7 +3,43 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
-## 2026-12-08 acceptance run
+## 2026-12-08 studio and model acceptance
+
+- Windows MSVC Release completed **1392 checks in 116 tests with zero failures**. The Qwen3
+  width regression failed before the engine change. Coverage includes KV metadata, Zephyr
+  formatting, setup navigation and settings migration, provider selection, PNG decode and
+  preview pixel output, invalid image encoding, credential persistence and rendered notices.
+  The compiler still reports its pre-existing float conversion warning in the tokenizer.
+- Real Windows CPU generation in TegraNova used local GGUF files and temperature 0.
+
+  | Model | Answer | Generated tokens |
+  | --- | --- | ---: |
+  | Qwen2.5 0.5B Instruct Q4_0 | The capital of Germany is Berlin. | 7 |
+  | Qwen3 0.6B Q4_K_M | The capital of Italy is Rome. | 11 |
+  | SmolLM2 135M Instruct Q8_0 (`llama` architecture) | The capital of France is Paris. | 7 |
+  | TinyLlama 1.1B Chat Q4_K_M | The capital of France is Paris. | 7 |
+
+- Applying a synthetic rank-one GGUF LoRA to the real TinyLlama output projection changed the
+  same deterministic prompt from Paris to repeated Tokyo and Berlin tokens. This fixture was
+  deliberately constructed to change logits and is not a trained adapter.
+- Kilo Auto Free answered a live prompt without a key through the Windows HTTPS client.
+  NVIDIA NIM and Gemini live generation were not run because no project keys were configured.
+  The Google test used an Interactions API fixture with a decodable PNG.
+- Windows stable-diffusion.cpp generated a fresh 256×256 lighthouse PNG with Tiny SD, 20
+  steps and seed 42. CPU ran the text encoder and VAE, and Vulkan ran diffusion on Intel
+  Iris Xe. The shared gallery renderer displayed the decoded file at 1280×720. FFprobe
+  confirmed its video export is 1280×720 H.264 with 96 frames. The video regression script
+  passed its fixture and existing-file checks. The host also rendered the
+  actual Qwen3 reply in the local chat and generated EN and DE captures of all 17 screens.
+- devkitA64 and libnx built both NROs without compiler warnings or errors. The application
+  is 1,913,998 bytes and diagnostics is 540,705 bytes. `sha256sum -c dist/SHA256SUMS`
+  verified the archive and both NROs. The isolated Eden instance stopped at emulator
+  initialization before launching this build. No new Horizon runtime evidence was recorded.
+- Native offline image/video generation, legacy Qwen and Qwen4 execution and additional Llama
+  architectures remain unverified or unsupported. Image generation through Nano Banana
+  requires online access.
+
+## 2026-12-08 earlier acceptance run
 
 - Windows MSVC Release: 1077 checks in 108 tests, 0 failures. New checks cover log redaction in
   every sink, preserved sessions, the bounded exit touch target, embedded raster clipping,

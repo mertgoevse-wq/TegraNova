@@ -27,6 +27,17 @@ const CloudProvider* find_cloud_provider(const std::string& id) {
     return nullptr;
 }
 
+const CloudProvider& studio_cloud_provider(size_t selection) {
+    constexpr size_t hosted[] = {0, 1, 2, 3, 7};
+    static_assert(sizeof(hosted) / sizeof(hosted[0]) == kStudioCloudProviders);
+    return providers[hosted[selection % kStudioCloudProviders]];
+}
+
+bool is_kilo_free_model(const std::string& model) {
+    return model == "kilo-auto/free" ||
+           (model.size() > 5 && model.compare(model.size() - 5, 5, ":free") == 0);
+}
+
 Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& provider, const std::string& model,
                                const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens,
                                bool enable_tools) {
@@ -39,8 +50,7 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
         return Reply::failure(Code::InvalidArgument, "Specify a model, a prompt and a limit of 1-8192 output tokens.");
     if (std::any_of(key.begin(), key.end(), [](unsigned char ch) { return ch <= 32 || ch >= 127; }))
         return Reply::failure(Code::InvalidArgument, "The provider key contains invalid characters.");
-    const bool kilo_free = std::string(provider.id) == "kilo" &&
-        (model == "kilo-auto/free" || (model.size() > 5 && model.compare(model.size() - 5, 5, ":free") == 0));
+    const bool kilo_free = std::string(provider.id) == "kilo" && is_kilo_free_model(model);
     if (key.empty() && !kilo_free && !ollama && !llamacpp)
         return Reply::failure(Code::Auth, std::string("Set ") + provider.key_env + " for this provider and model.");
 

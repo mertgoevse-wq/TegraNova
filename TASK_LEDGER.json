@@ -551,6 +551,47 @@
       "dependencies": [
         "M1-APP"
       ]
+    },
+    {
+      "id": "STUDIO-SETUP-AND-MEDIA",
+      "title": "Guided setup, isolated hosted chat, SD image gallery and Gemini image requests",
+      "milestone": "M1",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "src/ui/screens.cpp",
+        "src/ui/image_preview.cpp",
+        "src/providers/studio_image.cpp",
+        "switch/app/source/main.cpp",
+        "tests/test_studio.cpp",
+        "TEST_REPORT.md"
+      ],
+      "verified_by": [
+        "Windows tests and PNG gallery render with a real Tiny SD output",
+        "Kilo Auto Free live on Windows and Gemini with mock HTTPS",
+        "Both devkitA64 NRO builds and release checksum validation"
+      ],
+      "blocked_by": [
+        "Switch hardware unavailable",
+        "Gemini and NVIDIA keys unavailable"
+      ],
+      "acceptance": "Run the guided setup, open an offline image and verify live hosted requests on a Switch.",
+      "dependencies": ["M1-APP"]
+    },
+    {
+      "id": "LLM-QWEN3-WIDTH-AND-ZEPHYR",
+      "title": "Qwen3 attention projections and Zephyr chat formatting",
+      "milestone": "M2",
+      "status": "HOST_TESTED",
+      "evidence": [
+        "src/engines/llm/engine.cpp",
+        "src/engines/llm/tokenizer.cpp",
+        "tests/test_architectures.cpp",
+        "TEST_REPORT.md"
+      ],
+      "verified_by": ["Native Windows CPU generation with Qwen3 0.6B and TinyLlama 1.1B"],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Generate a readable answer with a real Qwen3 and TinyLlama GGUF.",
+      "dependencies": ["M1-APP"]
     }
   ]
 }

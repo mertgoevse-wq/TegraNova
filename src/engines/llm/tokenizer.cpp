@@ -521,6 +521,12 @@ std::string ChatTemplate::format(const std::vector<ChatMessage>& messages) const
             }
             out += "<|assistant|>\n";
             break;
+        case ChatFormat::Zephyr:
+            for (const auto& m : messages) {
+                out += "<|" + m.role + "|>\n" + m.content + "</s>\n";
+            }
+            out += "<|assistant|>\n";
+            break;
         case ChatFormat::Qwen:
             for (const auto& m : messages) {
                 out += "<|im_start|>" + m.role + "\n" + m.content + "<|im_end|>\n";
@@ -570,6 +576,10 @@ ChatTemplate ChatTemplate::detect(const Tokenizer& tokenizer, const std::string&
         t.kind = ChatFormat::Phi3;
         t.name = "phi3";
         add_stop("<|end|>");
+    } else if (contains("<|user|>") && contains("<|assistant|>") && contains("eos_token")) {
+        t.kind = ChatFormat::Zephyr;
+        t.name = "zephyr";
+        add_stop("</s>");
     } else if (contains("[INST]")) {
         t.kind = ChatFormat::Llama2;
         t.name = "llama2";

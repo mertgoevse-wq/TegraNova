@@ -4,9 +4,21 @@ All notable changes to TegraNova AI Studio. Format loosely follows Keep a Change
 semantic. Evidence levels are stated per entry because this project distinguishes compiled code
 from tested behaviour.
 
-## [Unreleased] — 2026-12-07
+## [Unreleased] — 2026-12-08
 
 ### Added
+
+- Guided first launch and a reopenable setup walkthrough for models, local chat, providers and the gallery.
+- Separate Switch Cloud Chat with Kilo Auto Free, NVIDIA NIM, Groq, TryFlama and OpenRouter.
+- Offline PNG/JPEG gallery and optional Google Nano Banana 2.1 image generation with SD export.
+- Feedback notices now render for requests, validation failures and saved output.
+
+### Fixed
+
+- Use the explicit GGUF attention head width for Qwen3 inference and model memory estimates.
+  Verified with a real Qwen3 0.6B checkpoint on the Windows CPU. See TEST_REPORT.md for evidence.
+
+### Earlier additions
 
 - Switch session logs capture startup, the first presented frame, navigation, model loading,
   generation and graceful shutdown. The Logs screen shows the SD log status and recent events.

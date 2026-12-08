@@ -34,6 +34,8 @@ enum class Screen : int {
     Settings,
     Logs,
     Diagnostics,
+    Setup,
+    Cloud,
     Count
 };
 
@@ -145,6 +147,15 @@ struct UiState {
     std::string profile = "Balanced";
 
     // Content
+    int setup_page = 0;
+    std::string cloud_provider;
+    std::string cloud_model;
+    std::vector<UiChatMessage> cloud_chat;
+    float cloud_scroll = 0;
+    const struct StudioRaster* image_preview = nullptr;
+    std::string image_filename;
+    size_t image_index = 0;
+    size_t image_count = 0;
     std::vector<UiChatMessage> chat;
     std::string chat_title;
     size_t chat_archived = 0;
@@ -194,6 +205,7 @@ struct InputState {
     bool touch_down = false, touch_up = false;
     float touch_x = 0.0f, touch_y = 0.0f;
     bool l = false, r = false;
+    bool x = false;
 };
 
 class UiRenderer {
@@ -213,6 +225,7 @@ private:
     void draw_screen(Canvas& c);
 
     void draw_dashboard(Canvas& c);
+    void draw_setup(Canvas& c);
     void draw_chat(Canvas& c);
     void draw_image(Canvas& c);
     void draw_video(Canvas& c);

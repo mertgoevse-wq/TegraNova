@@ -4,15 +4,22 @@ This file is the single-page truth of where the project stands. Update it every 
 
 ## One-line status
 
-Native Switch homebrew (Atmosphère/libnx) with a real CPU GGUF engine, 15-screen native UI,
-Ollama-shaped local API, Hugging Face/Civitai clients and a diagnostics NRO — **host-tested and
-cross-compiled, with an Eden UI smoke test. Nintendo Switch hardware acceptance is pending.**
+Native Switch homebrew (Atmosphère/libnx) with a CPU GGUF engine, guided setup, offline chat and
+image gallery, optional hosted chat and image generation, local API and diagnostics NRO.
+**Host-tested and cross-compiled. Nintendo Switch hardware acceptance is pending.**
 
 ## Artifacts
 
 The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages the two NROs. [SHA256SUMS](dist/SHA256SUMS) records the current checksums. The Windows build produces the CLI and test runner under `build/host/Release`.
 
 ## Verified in this cycle
+
+- The Windows CPU engine generated answers from Qwen2.5 0.5B, Qwen3 0.6B, SmolLM2 135M and
+  TinyLlama 1.1B. Qwen3 now uses its actual attention head width for loading and KV estimates.
+  TinyLlama selects the Zephyr conversation format.
+- Windows generated a new Tiny SD image and displayed it in the gallery renderer. Both studio
+  screens and the setup guide cross-compiled with the app. Kilo Auto Free answered live on
+  Windows. Nano Banana response handling was tested with mock HTTPS and real PNG decoding.
 
 - Eden 0.2.1 displayed the freshly built app via OpenGL. The virtual SD trace contains a startup
   and first frame marker, lists SmolLM2, and records navigation to Models and Chat.
@@ -22,7 +29,7 @@ The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages the two NROs. [SHA25
   The clip animates a still image.
 
 - Host build: MSVC 2022, CMake VS17 generator, zero errors.
-- Tests: **108 tests, 1077 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
+- Tests: **116 tests, 1392 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
   resume/hash/atomic, API routing/auth **over a real socket**, chat trimming, UI state/input and
   JSON/SHA/fs core.
 - Cross-compile: both NROs link against libnx with devkitA64 GCC 16.1.0 (WSL Ubuntu, devkitPro).

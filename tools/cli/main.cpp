@@ -31,6 +31,7 @@
 #include "tn/quant.hpp"
 #include "tn/sha256.hpp"
 #include "tn/smoke_test.hpp"
+#include "tn/studio_image.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
 
@@ -163,7 +164,7 @@ void usage() {
         "  bench -m FILE               prompt/generation throughput benchmark\n"
         "  serve -m FILE [--port N]    local Ollama-compatible API (loopback, opt-in)\n"
         "  hash FILE                   SHA-256 of a file\n"
-        "  ui --out FILE [--screen S]  render a UI screenshot of the native shell\n"
+        "  ui --out FILE [--screen S]  render a UI screenshot (--screen image --file PNG_OR_JPEG)\n"
         "  selftest                    run internal kernel checks\n\n"
         "Common options:\n"
         "  -n/--max-tokens N, -c/--ctx N, -t/--threads N, --temp T, --top-p P,\n"
@@ -722,6 +723,20 @@ int cmd_ui(const Args& a) {
         return 2;
     }
     UiState state = build_ui_state(in);
+    state.cloud_provider = studio_cloud_provider(0).id;
+    state.cloud_model = studio_cloud_provider(0).default_model;
+    StudioRaster preview;
+    if (!a.file.empty() && (state.screen == Screen::Image || a.all_screens)) {
+        auto image = load_studio_image(a.file);
+        if (!image.ok()) {
+            std::fprintf(stderr, "error: %s\n", image.status.message.c_str());
+            return 1;
+        }
+        preview = std::move(*image);
+        state.image_preview = &preview;
+        state.image_filename = fs::basename(a.file);
+        state.image_count = 1;
+    }
 
     if (a.online) {
         auto transport = make_http_transport();
@@ -754,6 +769,7 @@ int cmd_ui(const Args& a) {
     if (a.all_screens) {
         fs::ensure_dirs(out);
         auto screens = visible_screens(state);
+        screens.push_back(Screen::Setup);
         screens.push_back(Screen::Diagnostics);
         for (Screen sc : screens) {
             UiState frame = state;

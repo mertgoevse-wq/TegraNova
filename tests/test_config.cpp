@@ -48,12 +48,16 @@ TEST_CASE(credentials_keep_api_token_across_save_and_load) {
     Credentials out;
     out.hf_token = "hf_test_value";
     out.api_token = "0123456789abcdef";
+    out.gemini_api_key = "gemini-test";
+    out.cloud_keys["nim"] = "nim-test";
     CHECK(out.save(sandbox.path()).ok());
 
     Credentials in;
     CHECK(in.load(sandbox.path()).ok());
     CHECK_EQ(in.hf_token, std::string("hf_test_value"));
     CHECK_EQ(in.api_token, std::string("0123456789abcdef"));
+    CHECK_EQ(in.gemini_api_key, std::string("gemini-test"));
+    CHECK_EQ(in.cloud_keys["nim"].as_string(), std::string("nim-test"));
     CHECK(in.civitai_token.empty());
 }
 
