@@ -13,12 +13,14 @@ SOURCES     :=  source \
                 ../../src/core \
                 ../../src/engines \
                 ../../src/engines/llm \
+                ../../src/engines/media \
                 ../../src/backends/cpu \
                 ../../src/runtime \
                 ../../src/memory \
                 ../../src/modelhub \
                 ../../src/providers \
                 ../../src/api \
+                ../../src/tools \
                 ../../src/ui \
                 ../../src/diag \
                 ../../src/platform/horizon \
@@ -72,7 +74,9 @@ $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp $(APP_ICON)
 $(OUTPUT).elf: $(OFILES)
 gpu_probe.dksh: $(TOPDIR)/source/gpu_probe.comp
 	uam -s comp -o $@ $<
-gpu_shader.o: $(TOPDIR)/source/gpu_shader.S gpu_probe.dksh
+gpu_q8_matvec.dksh: $(TOPDIR)/source/gpu_q8_matvec.comp
+	uam -s comp -o $@ $<
+gpu_shader.o: $(TOPDIR)/source/gpu_shader.S gpu_probe.dksh gpu_q8_matvec.dksh
 	$(CC) $(ARCH) -c -o $@ $<
 $(OFILES_SRC): $(HFILES_BIN)
 endif

@@ -6,12 +6,13 @@
 #include "test_framework.hpp"
 #include "tn/ui.hpp"
 #include "tn/config.hpp"
+#include "tn/fs.hpp"
 #include "tn/platform.hpp"
 
 using namespace tn;
 
 TEST_CASE(ui_screen_table_is_complete_and_roundtrips) {
-    CHECK_EQ(static_cast<int>(Screen::Count), 18);
+    CHECK_EQ(static_cast<int>(Screen::Count), 20);
     std::set<std::string> slugs;
     for (int i = 0; i < static_cast<int>(Screen::Count); ++i) {
         const Screen s = static_cast<Screen>(i);
@@ -33,7 +34,7 @@ TEST_CASE(ui_visible_screens_simple_and_expert) {
     UiState expert;
     expert.simple_mode = false;
     auto full = visible_screens(expert);
-    CHECK_EQ(full.size(), static_cast<size_t>(15));
+    CHECK_EQ(full.size(), static_cast<size_t>(17));
     CHECK_EQ(static_cast<int>(full.front()), static_cast<int>(Screen::Dashboard));
     CHECK_EQ(static_cast<int>(full.back()), static_cast<int>(Screen::Logs));
     bool has_diagnostics = false;
@@ -43,7 +44,7 @@ TEST_CASE(ui_visible_screens_simple_and_expert) {
     UiState simple;
     simple.simple_mode = true;
     auto reduced = visible_screens(simple);
-    CHECK_EQ(reduced.size(), static_cast<size_t>(7));
+    CHECK_EQ(reduced.size(), static_cast<size_t>(9));
     CHECK_EQ(static_cast<int>(reduced[1]), static_cast<int>(Screen::Chat));
     CHECK_EQ(static_cast<int>(reduced.back()), static_cast<int>(Screen::Settings));
 }
@@ -249,4 +250,33 @@ TEST_CASE(ui_brand_raster_respects_canvas_clip) {
     const auto offset = [](int x, int y) { return (y * 24 + x) * 4; };
     CHECK_EQ(pixels[offset(6, 12) + 2], 3);
     CHECK(pixels[offset(12, 12) + 2] > 30);
+}
+
+TEST_CASE(ui_renders_audio_tools_video_and_settings_screens) {
+    auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
+    CHECK(font.ok());
+    if (!font.ok()) return;
+    UiState state;
+    state.audio_files = {"track_1.wav"};
+    state.video_clips = {"clip_aurora"};
+    state.doc_files = {"report.pdf"};
+    state.memory_items = {"console: Switch V1"};
+    state.compute_mode = "Hybrid (Exp.)";
+    state.persona = "coder";
+
+    Canvas canvas(1280, 720);
+    UiRenderer renderer(state, *font);
+    for (Screen scr : {Screen::Audio, Screen::Tools, Screen::Video, Screen::Settings}) {
+        state.screen = scr;
+        canvas.clear(Color{0, 0, 0, 255});
+        renderer.render(canvas);
+        bool non_zero = false;
+        for (size_t i = 0; i < canvas.pixels().size(); i += 17) {
+            if (canvas.pixels()[i] != 0) {
+                non_zero = true;
+                break;
+            }
+        }
+        CHECK(non_zero);
+    }
 }

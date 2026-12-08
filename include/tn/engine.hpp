@@ -96,6 +96,10 @@ struct GenerationStats {
 // Called for every generated token; return false to stop generation.
 using TokenCallback = std::function<bool(int32_t id, const std::string& text)>;
 using CancelFn = std::function<bool()>;
+// Optional per-operator accelerator hook (returns true if handled; false falls back to CPU).
+using MatvecAccelerator = std::function<bool(uint32_t layer_index, const char* op_name, gguf::TensorType type,
+                                             const uint8_t* weights, uint64_t rows, uint64_t cols, const float* x,
+                                             float* y)>;
 
 class Engine {
 public:
@@ -107,6 +111,9 @@ public:
         // CPU LoRA application; empty path = no adapter.
         std::string lora_path;
         float lora_strength = 1.0f;
+        // Optional hybrid/GPU matvec offload (0 = pure CPU).
+        uint32_t gpu_layers = 0;
+        MatvecAccelerator matvec_accelerator;
     };
 
     ~Engine();
@@ -168,7 +175,8 @@ private:
     void rmsnorm(const float* x, const float* w, float* out, uint32_t n) const;
     void rope(float* q, float* k, uint32_t pos) const;
     void attention(uint32_t layer, const float* q, float* out, uint32_t n_past) const;
-    void matvec(const TensorRef& w, const float* x, float* y, const char* what) const;
+    void matvec(const TensorRef& w, const float* x, float* y, const char* what,
+                uint32_t layer_index = UINT32_MAX) const;
     int32_t select_token(const GenerationParams& params, const std::vector<int32_t>& recent) const;
 
     gguf::File file_;
@@ -195,6 +203,8 @@ private:
     mutable std::mt19937_64 rng_{std::random_device{}()};
     bool bind_error_ = false;
     std::string bind_error_message_;
+    uint32_t gpu_layers_ = 0;
+    MatvecAccelerator matvec_accelerator_;
 };
 
 }  // namespace tn

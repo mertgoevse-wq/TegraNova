@@ -27,6 +27,8 @@ enum class Screen : int {
     Chat,
     Image,
     Video,
+    Audio,
+    Tools,
     HuggingFace,
     Civitai,
     Models,
@@ -164,6 +166,24 @@ struct UiState {
     std::string image_filename;
     size_t image_index = 0;
     size_t image_count = 0;
+    std::vector<std::string> video_clips;
+    size_t video_selection = 0;
+    const struct StudioRaster* video_preview = nullptr;
+    size_t video_frame_index = 0;
+    size_t video_frame_count = 0;
+    bool video_playing = false;
+    std::vector<std::string> audio_files;
+    size_t audio_selection = 0;
+    bool audio_playing = false;
+    std::vector<std::string> doc_files;
+    size_t doc_selection = 0;
+    std::vector<std::string> artifact_files;
+    std::vector<std::string> memory_items;
+    std::string persona = "agent";
+    std::string compute_mode = "CPU";
+    bool tools_enabled = true;
+    bool memory_enabled = true;
+    bool show_thinking = false;
     std::vector<UiChatMessage> chat;
     std::string chat_title;
     size_t chat_archived = 0;
@@ -243,6 +263,8 @@ private:
     void draw_chat(Canvas& c);
     void draw_image(Canvas& c);
     void draw_video(Canvas& c);
+    void draw_audio(Canvas& c);
+    void draw_tools(Canvas& c);
     void draw_hub(Canvas& c, bool civitai);
     void draw_models(Canvas& c);
     void draw_downloads(Canvas& c);

@@ -29,6 +29,8 @@ constexpr int kIconSearch = 15;
 constexpr int kIconChevron = 16;
 constexpr int kIconCheck = 17;
 constexpr int kIconSpark = 18;
+constexpr int kIconAudio = 19;
+constexpr int kIconTools = 20;
 
 std::string display_message(const UiChatMessage& message) {
     const auto& text = message.text;
@@ -63,13 +65,13 @@ std::string display_message(const UiChatMessage& message) {
 std::vector<Screen> visible_screens(const UiState& state) {
     if (state.simple_mode) {
         return {Screen::Dashboard, Screen::Chat, Screen::Cloud, Screen::Image,
-                Screen::Models, Screen::Downloads, Screen::Settings};
+                Screen::Audio, Screen::Tools, Screen::Models, Screen::Downloads, Screen::Settings};
     }
     // Setup opens from the dashboard. Diagnostics can render on demand.
     return {Screen::Dashboard, Screen::Chat, Screen::Cloud, Screen::Image, Screen::Video,
-            Screen::HuggingFace, Screen::Civitai, Screen::Models,    Screen::Downloads,
-            Screen::Lora,        Screen::Extensions, Screen::Hardware, Screen::Benchmarks,
-            Screen::Settings,    Screen::Logs};
+            Screen::Audio,     Screen::Tools, Screen::HuggingFace, Screen::Civitai, Screen::Models,
+            Screen::Downloads, Screen::Lora,  Screen::Extensions,  Screen::Hardware, Screen::Benchmarks,
+            Screen::Settings,  Screen::Logs};
 }
 
 const char* screen_slug(Screen s) {
@@ -78,6 +80,8 @@ const char* screen_slug(Screen s) {
         case Screen::Chat: return "chat";
         case Screen::Image: return "image";
         case Screen::Video: return "video";
+        case Screen::Audio: return "audio";
+        case Screen::Tools: return "tools";
         case Screen::HuggingFace: return "huggingface";
         case Screen::Civitai: return "civitai";
         case Screen::Models: return "models";
@@ -116,6 +120,8 @@ const char* screen_title(Screen s, Lang lang) {
         case Screen::Setup: return translate_ui(lang, "Setup", "Einrichtung");
         case Screen::Image: return translate_ui(lang, "Image Studio", "Bildstudio");
         case Screen::Video: return translate_ui(lang, "Video Studio", "Videostudio");
+        case Screen::Audio: return translate_ui(lang, "Audio Studio", "Audiostudio");
+        case Screen::Tools: return translate_ui(lang, "Tools & Docs", "Tools & Docs");
         case Screen::HuggingFace: return "Hugging Face";
         case Screen::Civitai: return "Civitai";
         case Screen::Models: return translate_ui(lang, "Installed Models", "Installierte Modelle");
@@ -215,14 +221,17 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
     canvas.text(font_, "AI STUDIO", logo.right() + S(11.0f), logo.y + S(22.0f), S(8.5f), theme_.faint);
 
     float y = S(74.0f);
+    const float sec_step = S(16.0f);
+    const float item_h = state_.simple_mode ? S(30.0f) : S(26.0f);
+    const float item_step = state_.simple_mode ? S(32.0f) : S(28.0f);
     const auto section = [&](const char* en, const char* de) {
-        canvas.text(font_, T(en, de), S(28.0f), y, S(9.0f), theme_.faint);
-        y += S(18.0f);
+        canvas.text(font_, T(en, de), S(28.0f), y, S(8.5f), theme_.faint);
+        y += sec_step;
     };
     const auto item = [&](Screen s, const char* en, const char* de, int icon_id) {
-        const Rect r{S(14.0f), y, w - S(26.0f), S(32.0f)};
+        const Rect r{S(14.0f), y, w - S(26.0f), item_h};
         draw_sidebar_item(canvas, r, static_cast<int>(s), en, de, icon_id);
-        y += S(34.0f);
+        y += item_step;
     };
 
     if (state_.simple_mode) {
@@ -231,6 +240,8 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
         item(Screen::Chat, T("Chat", "Chat").c_str(), nullptr, kIconChat);
         item(Screen::Cloud, T("Cloud Chat", "Cloud Chat").c_str(), nullptr, kIconCloud);
         item(Screen::Image, T("Images", "Bilder").c_str(), nullptr, kIconImage);
+        item(Screen::Audio, T("Audio", "Audio").c_str(), nullptr, kIconAudio);
+        item(Screen::Tools, T("Tools", "Tools").c_str(), nullptr, kIconTools);
         item(Screen::Models, T("Models", "Modelle").c_str(), nullptr, kIconBox);
         item(Screen::Downloads, T("Downloads", "Downloads").c_str(), nullptr, kIconDownload);
         section("SYSTEM", "SYSTEM");
@@ -242,6 +253,8 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
         item(Screen::Cloud, T("Cloud Chat", "Cloud Chat").c_str(), nullptr, kIconCloud);
         item(Screen::Image, T("Image", "Bild").c_str(), nullptr, kIconImage);
         item(Screen::Video, T("Video", "Video").c_str(), nullptr, kIconVideo);
+        item(Screen::Audio, T("Audio", "Audio").c_str(), nullptr, kIconAudio);
+        item(Screen::Tools, T("Tools", "Tools").c_str(), nullptr, kIconTools);
         section("LIBRARY", "BIBLIOTHEK");
         item(Screen::HuggingFace, "Hugging Face", "Hugging Face", kIconCloud);
         item(Screen::Civitai, "Civitai", "Civitai", kIconFlame);
@@ -286,8 +299,10 @@ void UiRenderer::draw_topbar(Canvas& canvas) {
     switch (state_.screen) {
         case Screen::Dashboard: subtitle = T("local inference runtime", "lokale Inferenz-Laufzeit"); break;
         case Screen::Chat: subtitle = T("streaming GGUF chat", "streaming GGUF-Chat"); break;
-        case Screen::Image: subtitle = T("SD gallery and Nano Banana", "SD-Galerie und Nano Banana"); break;
-        case Screen::Video: subtitle = T("frame pipeline research", "Frame-Pipeline-Recherche"); break;
+        case Screen::Image: subtitle = T("procedural & Nano Banana", "prozedural & Nano Banana"); break;
+        case Screen::Video: subtitle = T("Stage-A GIF89a & PNG frames", "Stage-A GIF89a & PNG-Frames"); break;
+        case Screen::Audio: subtitle = T("WAV synth & audout playback", "WAV-Synthese & Switch-Audio"); break;
+        case Screen::Tools: subtitle = T("PDF, memory & artifacts", "PDF, Speicher & Artefakte"); break;
         case Screen::HuggingFace: subtitle = T("model hub", "Modell-Hub"); break;
         case Screen::Civitai: subtitle = T("checkpoints and LoRAs", "Checkpoints und LoRAs"); break;
         case Screen::Models: subtitle = T("on SD storage", "auf der SD-Karte"); break;
@@ -335,6 +350,8 @@ void UiRenderer::draw_screen(Canvas& canvas) {
         case Screen::Sandbox: draw_sandbox(canvas); break;
         case Screen::Image: draw_image(canvas); break;
         case Screen::Video: draw_video(canvas); break;
+        case Screen::Audio: draw_audio(canvas); break;
+        case Screen::Tools: draw_tools(canvas); break;
         case Screen::HuggingFace: draw_hub(canvas, false); break;
         case Screen::Civitai: draw_hub(canvas, true); break;
         case Screen::Models: draw_models(canvas); break;
@@ -595,6 +612,19 @@ void UiRenderer::icon(Canvas& c, int id, Rect r, Color color) {
             c.fill_triangle(x + 8 * u, y + 14 * u, x + 6.4f * u, y + 9.0f * u, x + 2 * u, y + 8 * u, color);
             c.fill_triangle(x + 2 * u, y + 8 * u, x + 6.4f * u, y + 7.0f * u, x + 8 * u, y + 2 * u, color);
             break;
+        case kIconAudio:
+            ln(2.5f, 9.5f, 2.5f, 12.5f, 1.8f);
+            ln(5.5f, 6.0f, 5.5f, 13.5f, 1.8f);
+            ln(8.5f, 3.0f, 8.5f, 14.0f, 1.8f);
+            ln(11.5f, 5.0f, 11.5f, 12.5f, 1.8f);
+            ln(14.0f, 8.0f, 14.0f, 11.5f, 1.8f);
+            break;
+        case kIconTools:
+            c.stroke_round_rect(Rect{x + 2.5f * u, y + 2.0f * u, 11 * u, 12.0f * u}, 2.0f * u, 1.5f * u, color);
+            ln(5.0f, 5.5f, 11.0f, 5.5f, 1.4f);
+            ln(5.0f, 8.5f, 11.0f, 8.5f, 1.4f);
+            ln(5.0f, 11.5f, 9.0f, 11.5f, 1.4f);
+            break;
         default:
             c.fill_circle(r.cx(), r.cy(), r.w * 0.4f, color);
             break;
@@ -686,9 +716,12 @@ void UiRenderer::draw_chat(Canvas& c) {
     const std::string meta = cloud ? state_.cloud_model : state_.model_loaded
                                  ? state_.model_quant + "  ·  temp 0.7  ·  top-p 0.95  ·  ctx " + std::to_string(state_.context)
                                  : T("Load a model to start", "Lade ein Modell zum Starten");
-    c.text(font_, font_.ellipsize(meta, S(9.5f), right.w - S(112.0f)), right.x + S(16.0f),
+    c.text(font_, font_.ellipsize(meta, S(9.5f), right.w - S(160.0f)), right.x + S(16.0f),
            right.y + S(28.0f), S(9.5f), theme_.faint);
-    badge(c, Rect{right.right() - S(88.0f), right.y + S(12.0f), S(72.0f), S(20.0f)}, cloud ? "HTTPS" : "CPU", 1);
+    const std::string right_badge =
+        cloud ? (state_.tools_enabled ? "HTTPS+Tools" : "HTTPS")
+              : (state_.compute_mode + " · " + state_.persona);
+    badge(c, Rect{right.right() - S(142.0f), right.y + S(12.0f), S(126.0f), S(20.0f)}, right_badge, 1);
 
     const Rect transcript{right.x + S(16.0f), right.y + header_h + S(12.0f), right.w - S(32.0f),
                           right.h - header_h - S(112.0f)};

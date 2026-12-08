@@ -34,8 +34,8 @@ for d in \
     config \
     models models/llm models/diffusion models/video models/vision models/embeddings \
     loras loras/llm loras/image loras/video \
-    vae controlnet upscalers extensions workflows chats \
-    outputs outputs/images outputs/videos outputs/frames \
+    vae controlnet upscalers extensions workflows workspace chats \
+    outputs outputs/images outputs/videos outputs/frames outputs/audio outputs/documents outputs/artifacts \
     cache downloads benchmarks logs diagnostics; do
     mkdir -p "$STAGE/switch/TegraNova/$d"
     : > "$STAGE/switch/TegraNova/$d/.gitkeep"

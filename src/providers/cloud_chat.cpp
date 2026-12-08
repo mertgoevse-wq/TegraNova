@@ -157,4 +157,114 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
     return Reply::success(content);
 }
 
+Result<std::string> cloud_chat_agent(HttpTransport& transport, const CloudProvider& provider, const std::string& model,
+                                     const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens,
+                                     ToolRegistry& registry, std::vector<ToolExecution>* log_out, int max_steps) {
+    using Reply = Result<std::string>;
+    const bool ollama = std::string(provider.id) == "ollama";
+    const bool llamacpp = std::string(provider.id) == "llamacpp";
+    const bool local = ollama || llamacpp || std::string(provider.id) == "local-api";
+    if (!local && !transport.supports_tls())
+        return Reply::failure(Code::Unsupported, "Hosted chat requires a TLS-enabled build.");
+    if (model.empty() || messages.empty() || max_tokens < 1 || max_tokens > 8192)
+        return Reply::failure(Code::InvalidArgument, "Specify a model, a prompt and a limit of 1-8192 output tokens.");
+    if (std::any_of(key.begin(), key.end(), [](unsigned char ch) { return ch <= 32 || ch >= 127; }))
+        return Reply::failure(Code::InvalidArgument, "The provider key contains invalid characters.");
+    const bool kilo_free = std::string(provider.id) == "kilo" && is_kilo_free_model(model);
+    if (key.empty() && !kilo_free && !ollama && !llamacpp)
+        return Reply::failure(Code::Auth, std::string("Set ") + provider.key_env + " for this provider and model.");
+
+    Json payload = Json::object();
+    payload["model"] = model;
+    payload["max_tokens"] = max_tokens;
+    payload["stream"] = false;
+    Json history = Json::array();
+    size_t input_bytes = 0;
+    for (const auto& message : messages) {
+        if (message.role != "user" && message.role != "assistant" && message.role != "system")
+            return Reply::failure(Code::InvalidArgument, "Invalid hosted chat role.");
+        if (message.content.size() > 65536 - input_bytes)
+            return Reply::failure(Code::Exhausted, "Hosted chat history exceeds 64 KiB.");
+        input_bytes += message.content.size();
+        Json entry = Json::object();
+        entry["role"] = message.role;
+        entry["content"] = message.content;
+        history.push_back(std::move(entry));
+    }
+    payload["messages"] = std::move(history);
+    payload["tools"] = registry.openai_tools_schema();
+    payload["tool_choice"] = "auto";
+
+    HttpRequest req;
+    req.method = "POST";
+    req.url = provider.endpoint;
+    req.content_type = "application/json";
+    if (!ollama && !key.empty()) req.headers.emplace_back("Authorization", "Bearer " + key);
+    HttpOptions options;
+    options.follow_redirects = false;
+    options.timeout_ms = 90000;
+    options.max_body_bytes = 1024 * 1024;
+
+    const int steps = std::clamp(max_steps, 1, 6);
+    for (int step = 0; step <= steps; ++step) {
+        if (step == steps) payload["tool_choice"] = "none";
+        req.body = payload.dump();
+        auto response = transport.request(req, options);
+        if (!response.ok()) {
+            return Reply::failure(response.status.code, local ? "The inference server is unavailable on localhost."
+                                                               : "Could not complete the HTTPS request.");
+        }
+        if (!response->ok()) {
+            const int status = response->status;
+            const auto code = status == 401 || status == 403 ? Code::Auth :
+                              status == 429 || status == 402 ? Code::Exhausted : Code::Network;
+            return Reply::failure(code, std::string(provider.id) + " returned HTTP " + std::to_string(status) + ".");
+        }
+        if (response->truncated) return Reply::failure(Code::Exhausted, "Hosted chat response exceeded 1 MiB.");
+        const auto parsed = Json::parse(response->body);
+        if (!parsed.ok()) return Reply::failure(Code::ParseError, "Provider response was invalid JSON.");
+        const auto& message = (*parsed)["choices"][size_t{0}]["message"];
+        if (!message.is_object())
+            return Reply::failure(Code::ParseError, "Provider response contained no assistant message.");
+
+        const auto& calls = message["tool_calls"];
+        if (!calls.is_array() || calls.size() == 0) {
+            const auto content = message["content"].as_string();
+            if (content.empty())
+                return Reply::failure(Code::ParseError, "Provider response contained no assistant text.");
+            return Reply::success(content);
+        }
+        if (step == steps)
+            return Reply::failure(Code::Unsupported, "Provider exceeded maximum tool execution steps.");
+
+        Json assistant = Json::object();
+        assistant["role"] = "assistant";
+        assistant["content"] = message["content"].as_string();
+        assistant["tool_calls"] = calls;
+        payload["messages"].push_back(std::move(assistant));
+
+        for (size_t ci = 0; ci < calls.size() && ci < 4; ++ci) {
+            const auto& call = calls[ci];
+            const std::string call_id = call["id"].as_string();
+            const std::string fn_name = call["function"]["name"].as_string();
+            const std::string raw_args = call["function"]["arguments"].as_string("{}");
+            if (call_id.empty() || call_id.size() > 128 || call["type"].as_string() != "function" ||
+                !registry.has_tool(fn_name)) {
+                return Reply::failure(Code::Unsupported, "Provider returned an unknown or invalid tool call.");
+            }
+            const auto parsed_args = Json::parse(raw_args.empty() ? std::string("{}") : raw_args);
+            const Json tool_args = (parsed_args.ok() && parsed_args->is_object()) ? *parsed_args : Json::object();
+            ToolExecution exec = registry.execute(fn_name, tool_args, messages.size());
+            if (log_out) log_out->push_back(exec);
+
+            Json tool_msg = Json::object();
+            tool_msg["role"] = "tool";
+            tool_msg["tool_call_id"] = call_id;
+            tool_msg["content"] = exec.ok ? exec.output : ("Error: " + exec.output);
+            payload["messages"].push_back(std::move(tool_msg));
+        }
+    }
+    return Reply::failure(Code::Internal, "Tool loop finished without response.");
+}
+
 }  // namespace tn

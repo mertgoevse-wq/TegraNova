@@ -297,6 +297,8 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     info.scratch_bytes = scratch;
 
     engine->pool_.set_concurrency(options.n_threads);
+    engine->gpu_layers_ = options.gpu_layers;
+    engine->matvec_accelerator_ = options.matvec_accelerator;
     info.warnings.push_back("cpu threads: " + std::to_string(engine->pool_.concurrency()));
 
     if (!options.verbose) { /* loading logs at debug level only */ }
@@ -511,10 +513,15 @@ void Engine::reset() {
 
 void Engine::cancel() { cancel_.store(true); }
 
-void Engine::matvec(const TensorRef& w, const float* x, float* y, const char* what) const {
+void Engine::matvec(const TensorRef& w, const float* x, float* y, const char* what, uint32_t layer_index) const {
     if (!w.present()) {
         std::fill(y, y + w.rows, 0.0f);
         return;
+    }
+    if (matvec_accelerator_ && layer_index < gpu_layers_) {
+        if (matvec_accelerator_(layer_index, what, w.type, w.data, w.rows, w.cols, x, y)) {
+            return;
+        }
     }
     if (!quant::matvec_parallel(pool_, w.type, w.data, x, y, w.rows, w.cols)) {
         TN_ERROR("engine", "matvec failed for %s (type %s)", what, gguf::tensor_type_name(w.type));
@@ -607,9 +614,9 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
             const Layer& layer = layers_[l];
             // --- attention block
             rmsnorm(x_.data(), reinterpret_cast<const float*>(layer.attn_norm.data), hb_.data(), n_embd);
-            matvec(layer.attn_q, hb_.data(), q_.data(), "attn_q");
-            matvec(layer.attn_k, hb_.data(), k_.data(), "attn_k");
-            matvec(layer.attn_v, hb_.data(), v_.data(), "attn_v");
+            matvec(layer.attn_q, hb_.data(), q_.data(), "attn_q", l);
+            matvec(layer.attn_k, hb_.data(), k_.data(), "attn_k", l);
+            matvec(layer.attn_v, hb_.data(), v_.data(), "attn_v", l);
             if (layer.attn_q_bias.present()) {
                 const float* b = reinterpret_cast<const float*>(layer.attn_q_bias.data);
                 for (uint32_t i = 0; i < info_.n_head * hd; ++i) q_[i] += b[i];
@@ -641,15 +648,15 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
             std::memcpy(vdest, v_.data(), sizeof(float) * info_.n_head_kv * hd);
 
             attention(l, q_.data(), attn_out_.data(), pos);
-            matvec(layer.attn_out, attn_out_.data(), hb2_.data(), "attn_output");
+            matvec(layer.attn_out, attn_out_.data(), hb2_.data(), "attn_output", l);
             for (uint32_t i = 0; i < n_embd; ++i) x_[i] += hb2_[i];
 
             // --- feed forward (SwiGLU)
             rmsnorm(x_.data(), reinterpret_cast<const float*>(layer.ffn_norm.data), hb_.data(), n_embd);
-            matvec(layer.ffn_gate, hb_.data(), gate_.data(), "ffn_gate");
-            matvec(layer.ffn_up, hb_.data(), up_.data(), "ffn_up");
+            matvec(layer.ffn_gate, hb_.data(), gate_.data(), "ffn_gate", l);
+            matvec(layer.ffn_up, hb_.data(), up_.data(), "ffn_up", l);
             for (uint32_t i = 0; i < info_.n_ff; ++i) ff_[i] = silu(gate_[i]) * up_[i];
-            matvec(layer.ffn_down, ff_.data(), hb2_.data(), "ffn_down");
+            matvec(layer.ffn_down, ff_.data(), hb2_.data(), "ffn_down", l);
             for (uint32_t i = 0; i < n_embd; ++i) x_[i] += hb2_[i];
         }
         // --- final norm + output projection (only for the last token of a batch)

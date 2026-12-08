@@ -3,6 +3,7 @@
 
 #include "tn/http.hpp"
 #include "tn/tokenizer.hpp"
+#include "tn/tools.hpp"
 
 namespace tn {
 
@@ -19,5 +20,9 @@ const CloudProvider& studio_cloud_provider(size_t selection);
 bool is_kilo_free_model(const std::string& model);
 Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& provider, const std::string& model,
                                const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens, bool enable_tools = false);
+Result<std::string> cloud_chat_agent(HttpTransport& transport, const CloudProvider& provider, const std::string& model,
+                                     const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens,
+                                     ToolRegistry& registry, std::vector<ToolExecution>* log_out = nullptr,
+                                     int max_steps = 4);
 
 }  // namespace tn

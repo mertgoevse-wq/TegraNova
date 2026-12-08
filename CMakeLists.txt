@@ -26,6 +26,7 @@ file(GLOB_RECURSE TN_CORE_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/providers/*.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/modelhub/*.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/api/*.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/*.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/diag/*.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/desktop/*.cpp"

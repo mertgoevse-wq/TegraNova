@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 430
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) readonly buffer Weights { uint raw_u32[]; };
+layout(std430, binding = 1) readonly buffer InputVector { float input_vector[]; };
+layout(std430, binding = 2) writeonly buffer OutputVector { float output_vector[]; };
+layout(std430, binding = 3) readonly buffer Params {
+    uint rows;
+    uint cols;
+    uint mode; // 0 = Q8_0 (34 bytes per 32 elements), 1 = F32
+    uint pad;
+};
+
+uint read_u8(uint byte_off) {
+    uint w = raw_u32[byte_off >> 2u];
+    return (w >> ((byte_off & 3u) * 8u)) & 0xFFu;
+}
+
+uint read_u16(uint byte_off) {
+    return read_u8(byte_off) | (read_u8(byte_off + 1u) << 8u);
+}
+
+float read_i8(uint byte_off) {
+    uint b = read_u8(byte_off);
+    int s = (b >= 128u) ? (int(b) - 256) : int(b);
+    return float(s);
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= rows) return;
+
+    float sum = 0.0;
+    if (mode == 0u) {
+        uint blocks = cols >> 5u;
+        uint row_base = row * blocks * 34u;
+        for (uint b = 0u; b < blocks; ++b) {
+            uint b_off = row_base + b * 34u;
+            float d = unpackHalf2x16(read_u16(b_off)).x;
+            uint x_base = b * 32u;
+            float s = 0.0;
+            for (uint j = 0u; j < 32u; ++j) {
+                s += read_i8(b_off + 2u + j) * input_vector[x_base + j];
+            }
+            sum += d * s;
+        }
+    } else {
+        uint row_base = row * cols;
+        for (uint c = 0u; c < cols; ++c) {
+            sum += uintBitsToFloat(raw_u32[row_base + c]) * input_vector[c];
+        }
+    }
+    output_vector[row] = sum;
+}

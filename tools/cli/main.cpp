@@ -27,13 +27,17 @@
 #include "tn/json.hpp"
 #include "tn/library.hpp"
 #include "tn/log.hpp"
+#include "tn/media.hpp"
 #include "tn/memory.hpp"
+#include "tn/memory_store.hpp"
+#include "tn/pdf.hpp"
 #include "tn/platform.hpp"
 #include "tn/quant.hpp"
 #include "tn/sha256.hpp"
 #include "tn/sandbox.hpp"
 #include "tn/smoke_test.hpp"
 #include "tn/studio_image.hpp"
+#include "tn/tools.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
 
@@ -82,6 +86,9 @@ struct Args {
     std::string theme;
     std::string lang;
     std::string query;
+    std::string preset;
+    std::string mode;
+    std::string title;
     bool register_ref = false;
     double timeout_s = 30.0;
 
@@ -136,6 +143,9 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--switch") a.switch_profile = true;
         else if (s == "--tools") a.tools = true;
         else if (s == "--query") a.query = a.next(i, argc, argv, ok);
+        else if (s == "--preset") a.preset = a.next(i, argc, argv, ok);
+        else if (s == "--mode") a.mode = a.next(i, argc, argv, ok);
+        else if (s == "--title") a.title = a.next(i, argc, argv, ok);
         else if (s == "--register") a.register_ref = true;
         else if (s == "--timeout") a.timeout_s = std::atof(a.next(i, argc, argv, ok).c_str());
         else if (s == "--no-chat") a.chat = false;
@@ -172,6 +182,11 @@ void usage() {
         "  serve -m FILE [--port N]    local Ollama-compatible API (loopback, opt-in)\n"
         "  hash FILE                   SHA-256 of a file\n"
         "  ui --out FILE [--screen S]  render a UI screenshot (--screen image --file PNG_OR_JPEG)\n"
+        "  pdf --out FILE [-p TEXT] [--file MD] [--title T]  generate PDF 1.4 offline\n"
+        "  image-local [-p PROMPT] [--preset P] [--root DIR] generate procedural PNG\n"
+        "  video-local [--preset P] [--file PNG] [--root DIR] generate Stage-A GIF89a + PNGs\n"
+        "  audio-local [--mode M] [-p CONTENT] [--root DIR]  synthesize 16-bit WAV\n"
+        "  tool <name> [-p JSON_ARGS] [--root DIR]           execute sandboxed agent tool\n"
         "  selftest                    run internal kernel checks\n\n"
         "Common options:\n"
         "  -n/--max-tokens N, -c/--ctx N, -t/--threads N, --temp T, --top-p P,\n"
@@ -1003,6 +1018,109 @@ int cmd_selftest(const Args&) {
     return failures == 0 ? 0 : 1;
 }
 
+int cmd_pdf(const Args& a) {
+    std::string markdown = a.prompt;
+    if (markdown.empty() && !a.file.empty()) {
+        auto txt = fs::read_file(a.file);
+        if (!txt.ok()) {
+            std::fprintf(stderr, "error: %s\n", txt.status.message.c_str());
+            return 1;
+        }
+        markdown = std::move(*txt);
+    }
+    if (markdown.empty()) markdown = "# TegraNova Report\n\nGenerated offline by TegraNova AI Studio.";
+    PdfOptions opts;
+    opts.title = a.title.empty() ? std::string("TegraNova Document") : a.title;
+    const std::string out = a.out.empty() ? "tegranova.pdf" : a.out;
+    auto res = write_pdf_file(out, markdown, opts);
+    if (!res.ok()) {
+        std::fprintf(stderr, "error: %s\n", res.status.message.c_str());
+        return 1;
+    }
+    std::printf("wrote %s (%u pages, %llu bytes)\n", res->path.c_str(), res->pages,
+                static_cast<unsigned long long>(res->bytes));
+    return 0;
+}
+
+int cmd_image_local(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    ImageGenRequest req;
+    req.prompt = a.prompt.empty() ? std::string("aurora") : a.prompt;
+    req.preset = a.preset.empty() ? std::string("auto") : a.preset;
+    if (a.width != 1280) req.width = a.width;
+    if (a.height != 720) req.height = a.height;
+    req.seed = a.seed;
+    auto res = generate_local_image(paths, req);
+    if (!res.ok()) {
+        std::fprintf(stderr, "error: %s\n", res.status.message.c_str());
+        return 1;
+    }
+    std::printf("wrote %s (%s %dx%d, %llu bytes)\n", res->path.c_str(), res->preset.c_str(), res->width, res->height,
+                static_cast<unsigned long long>(res->bytes));
+    return 0;
+}
+
+int cmd_video_local(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    VideoGenRequest req;
+    req.preset = a.preset.empty() ? std::string("aurora") : a.preset;
+    req.title = a.title.empty() ? a.prompt : a.title;
+    req.source_image = a.file;
+    req.seed = a.seed;
+    auto res = generate_local_video(paths, req);
+    if (!res.ok()) {
+        std::fprintf(stderr, "error: %s\n", res.status.message.c_str());
+        return 1;
+    }
+    std::printf("wrote %s (%d frames, frames dir %s, %llu bytes)\n", res->gif_path.c_str(), res->frames,
+                res->frames_dir.c_str(), static_cast<unsigned long long>(res->gif_bytes));
+    return 0;
+}
+
+int cmd_audio_local(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    AudioGenRequest req;
+    req.mode = a.mode.empty() ? std::string("melody") : a.mode;
+    if (!a.prompt.empty()) req.content = a.prompt;
+    req.seed = a.seed;
+    auto res = generate_local_audio(paths, req);
+    if (!res.ok()) {
+        std::fprintf(stderr, "error: %s\n", res.status.message.c_str());
+        return 1;
+    }
+    std::printf("wrote %s (mode=%s, %.2fs, %llu bytes)\n", res->path.c_str(), res->mode.c_str(), res->duration_s,
+                static_cast<unsigned long long>(res->bytes));
+    return 0;
+}
+
+int cmd_tool(const Args& a) {
+    if (a.positional.empty()) {
+        std::fprintf(stderr, "usage: tegranova tool <name> [-p JSON_ARGS] [--root DIR]\n");
+        return 1;
+    }
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    paths.ensure_all();
+    MemoryStore memory;
+    memory.load(fs::join(paths.config, "memory.json"));
+    ToolRegistry registry(paths, &memory);
+    Json args = Json::object();
+    if (!a.prompt.empty()) {
+        auto parsed = Json::parse(a.prompt);
+        if (!parsed.ok() || !parsed->is_object()) {
+            std::fprintf(stderr, "error: -p must be a JSON object\n");
+            return 1;
+        }
+        args = std::move(*parsed);
+    }
+    const auto exec = registry.execute(a.positional.front(), args);
+    std::printf("%s\n", exec.output.c_str());
+    return exec.ok ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1057,6 +1175,11 @@ int main(int argc, char** argv) {
     if (cmd == "compat") return cmd_compat(a);
     if (cmd == "diag") return cmd_diag(a);
     if (cmd == "ui") return cmd_ui(a);
+    if (cmd == "pdf") return cmd_pdf(a);
+    if (cmd == "image-local") return cmd_image_local(a);
+    if (cmd == "video-local") return cmd_video_local(a);
+    if (cmd == "audio-local") return cmd_audio_local(a);
+    if (cmd == "tool") return cmd_tool(a);
     if (cmd == "serve") return cmd_serve(a);
     if (cmd == "selftest") return cmd_selftest(a);
     std::fprintf(stderr, "unknown command '%s'\n\n", cmd.c_str());

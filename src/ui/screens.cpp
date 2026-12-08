@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "tn/fs.hpp"
 #include "tn/ui.hpp"
 #include "tn/studio_image.hpp"
 
@@ -122,16 +123,19 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
         }
         // Sidebar hit test mirrors draw_sidebar().
         const float sidebar_w = S(216.0f);
-        if (in.touch_x < sidebar_w && in.touch_y > S(78.0f)) {
+        if (in.touch_x < sidebar_w && in.touch_y > S(74.0f)) {
             float y = S(74.0f);
             size_t index = 0;
             // Section labels precede each group; the per-group counts mirror draw_sidebar().
             const int groups = state_.simple_mode ? 2 : 3;
+            const float sec_step = S(16.0f);
+            const float item_h = state_.simple_mode ? S(30.0f) : S(26.0f);
+            const float item_step = state_.simple_mode ? S(32.0f) : S(28.0f);
             for (int g = 0; g < groups && index < screens.size(); ++g) {
-                y += S(18.0f);  // section label
-                const int per_group = state_.simple_mode ? (g == 0 ? 6 : 1) : (g == 0 ? 5 : (g == 1 ? 6 : 4));
+                y += sec_step;  // section label
+                const int per_group = state_.simple_mode ? (g == 0 ? 8 : 1) : (g == 0 ? 7 : (g == 1 ? 6 : 4));
                 for (int i = 0; i < per_group && index < screens.size(); ++i, ++index) {
-                    const Rect r{S(14.0f), y, sidebar_w - S(26.0f), S(32.0f)};
+                    const Rect r{S(14.0f), y, sidebar_w - S(26.0f), item_h};
                     if (in.touch_y >= r.y && in.touch_y < r.bottom()) {
                         if (state_.screen != screens[index]) {
                             state_.screen = screens[index];
@@ -140,7 +144,7 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
                         }
                         return changed;
                     }
-                    y += S(34.0f);
+                    y += item_step;
                 }
             }
         }
@@ -227,17 +231,19 @@ void UiRenderer::draw_image(Canvas& c) {
     card(c, gallery);
     const Rect heading{controls.x + S(18.0f), controls.y + S(24.0f), controls.w - S(36.0f), S(28.0f)};
     title(c, heading, T("Image gallery", "Bildergalerie"), 20.0f);
-    paragraph(c, Rect{heading.x, heading.bottom() + S(14.0f), heading.w, S(120.0f)},
+    paragraph(c, Rect{heading.x, heading.bottom() + S(12.0f), heading.w, S(100.0f)},
               T("PNG and JPEG on the SD card\nL / R   Browse images\nA   Rescan outputs/images",
                 "PNG und JPEG auf der SD-Karte\nL / R   Bilder wechseln\nA   outputs/images neu einlesen"),
               theme_.muted, S(13.0f));
 
-    const Rect button_box{heading.x, controls.y + S(191.0f), heading.w, S(40.0f)};
-    button(c, button_box, T("X  Generate with Nano Banana", "X  Mit Nano Banana generieren"), true);
-    paragraph(c, Rect{heading.x, button_box.bottom() + S(13.0f), heading.w, S(138.0f)},
-              T("Uses the Google Gemini API. Requires a key and internet access. Google may charge for generation.",
-                "Nutzt die Google Gemini API. Erfordert einen Schlüssel und Internetzugang. Google kann die Generierung berechnen."),
-              theme_.muted, S(13.0f));
+    const Rect local_btn{heading.x, controls.y + S(156.0f), heading.w, S(38.0f)};
+    button(c, local_btn, T("Y  Offline procedural art", "Y  Offline Prozedurales Bild"), true);
+    const Rect button_box{heading.x, local_btn.bottom() + S(12.0f), heading.w, S(38.0f)};
+    button(c, button_box, T("X  Generate with Nano Banana", "X  Mit Nano Banana generieren"), false);
+    paragraph(c, Rect{heading.x, button_box.bottom() + S(14.0f), heading.w, S(140.0f)},
+              T("Y runs offline on Switch (aurora, sunset, fractal, circuit, poster, chart). X calls Google Gemini API (key + internet required).",
+                "Y läuft offline auf der Switch (Aurora, Sunset, Fraktal, Schaltkreis, Poster, Diagramm). X nutzt die Google Gemini API (Key + Internet nötig)."),
+              theme_.muted, S(12.0f));
 
     const Rect preview = gallery.inset(S(18.0f));
     const Rect media{preview.x, preview.y, preview.w, preview.h - S(49.0f)};
@@ -260,60 +266,212 @@ void UiRenderer::draw_image(Canvas& c) {
 
 void UiRenderer::draw_video(Canvas& c) {
     const Rect area = content_area();
-    const float gap = S(16.0f);
-    const float stage_h = S(122.0f);
-    const float w = (area.w - gap * 2.0f) / 3.0f;
-    const std::vector<std::string> titles = {T("Procedural frames", "Prozedurale Frames"),
-                                             T("Temporal motion", "Temporale Bewegung"),
-                                             T("Video models", "Videomodelle")};
-    const std::vector<std::string> descs = {
-        T("PNG frame sequences, timeline, seed-controlled images, pan and zoom.",
-          "PNG-Frames, Timeline, Seed-kontrollierte Bilder, Pan und Zoom."),
-        T("AnimateDiff-compatible motion modules and short temporal diffusion tests.",
-          "AnimateDiff-kompatible Bewegungsmodule und kurze temporale Diffusionstests."),
-        T("Quantized Wan / LTX-Video research; 4 GB RAM bounds realistic sizes.",
-          "Quantisierte Wan / LTX-Video Recherche; 4 GB RAM begrenzen realistische Größen.")};
-    for (int i = 0; i < 3; ++i) {
-        const Rect r{area.x + static_cast<float>(i) * (w + gap), area.y, w, stage_h};
-        card(c, r);
-        section_label(c, Rect{r.x + S(16.0f), r.y + S(14.0f), r.w, S(12.0f)}, std::string("STAGE ") + static_cast<char>('A' + i));
-        c.text(font_, titles[i], r.x + S(16.0f), r.y + S(30.0f), S(12.5f), theme_.text);
-        c.push_clip(Rect{r.x + S(16.0f), r.y + S(50.0f), r.w - S(32.0f), r.h - S(60.0f)});
-        const auto lines = font_.wrap(descs[i], S(10.5f), r.w - S(32.0f));
-        float y = r.y + S(50.0f);
-        for (const auto& line : lines) {
-            c.text(font_, line, r.x + S(16.0f), y, S(10.5f), theme_.muted);
-            y += S(15.0f);
+    const Rect controls{area.x, area.y, S(310.0f), area.h};
+    const Rect stage{controls.right() + S(16.0f), area.y, area.w - controls.w - S(16.0f), area.h};
+    card(c, controls);
+    card(c, stage);
+
+    const Rect heading{controls.x + S(18.0f), controls.y + S(20.0f), controls.w - S(36.0f), S(28.0f)};
+    title(c, heading, T("Video Studio", "Videostudio"), 20.0f);
+    badge(c, Rect{controls.right() - S(116.0f), controls.y + S(20.0f), S(98.0f), S(20.0f)}, "STAGE A", 1);
+    paragraph(c, Rect{heading.x, heading.bottom() + S(10.0f), heading.w, S(72.0f)},
+              T("Generates looping GIF89a + PNG frame sequences offline under outputs/videos & outputs/frames.",
+                "Erzeugt offline GIF89a-Loops & PNG-Frame-Sequenzen unter outputs/videos & outputs/frames."),
+              theme_.muted, S(11.5f));
+
+    const Rect btn_gen{heading.x, controls.y + S(124.0f), heading.w, S(36.0f)};
+    button(c, btn_gen, T("X  Generate animation (GIF)", "X  Animation erzeugen (GIF)"), true);
+    const Rect btn_kb{heading.x, btn_gen.bottom() + S(10.0f), heading.w, S(36.0f)};
+    button(c, btn_kb, T("Y  Ken Burns from image", "Y  Ken Burns aus Bild"), false);
+    const Rect btn_play{heading.x, btn_kb.bottom() + S(10.0f), heading.w, S(36.0f)};
+    button(c, btn_play,
+           state_.video_playing ? T("A  Pause preview", "A  Vorschau pausieren")
+                                : T("A  Play preview", "A  Vorschau abspielen"),
+           false, !state_.video_clips.empty());
+
+    section_label(c, Rect{heading.x, btn_play.bottom() + S(18.0f), heading.w, S(12.0f)},
+                  T("CLIPS (L / R)", "CLIPS (L / R)"));
+    float ly = btn_play.bottom() + S(36.0f);
+    if (state_.video_clips.empty()) {
+        c.text(font_, T("No clips generated yet.", "Noch keine Clips erstellt."), heading.x, ly, S(11.0f),
+               theme_.faint);
+    } else {
+        const size_t page = std::max<size_t>(1, static_cast<size_t>((controls.bottom() - S(16.0f) - ly) / S(28.0f)));
+        const size_t first = (state_.video_selection / page) * page;
+        for (size_t i = first; i < std::min(state_.video_clips.size(), first + page); ++i) {
+            const Rect r{heading.x - S(4.0f), ly, heading.w + S(8.0f), S(24.0f)};
+            if (i == state_.video_selection) c.fill_round_rect(r, S(6.0f), theme_.surface_hi);
+            c.text(font_, font_.ellipsize(state_.video_clips[i], S(11.0f), r.w - S(12.0f)), r.x + S(8.0f),
+                   r.y + S(5.0f), S(11.0f), i == state_.video_selection ? theme_.text : theme_.muted);
+            ly += S(28.0f);
         }
-        c.pop_clip();
-        badge(c, Rect{r.right() - S(96.0f), r.y + S(12.0f), S(80.0f), S(18.0f)},
-              i == 0 ? T("planned", "geplant") : T("research", "Recherche"), i == 0 ? 1 : 3);
     }
 
-    const float timeline_y = area.y + stage_h + gap;
-    const Rect timeline{area.x, timeline_y, area.w, area.h - stage_h - gap};
-    card(c, timeline);
-    section_label(c, Rect{timeline.x + S(18.0f), timeline.y + S(16.0f), timeline.w, S(12.0f)}, "TIMELINE");
-    badge(c, Rect{timeline.right() - S(150.0f), timeline.y + S(12.0f), S(132.0f), S(20.0f)},
-          T("No renderer yet", "Noch kein Renderer"), 3);
-    const float strip_y = timeline.y + S(44.0f);
-    const float thumb_w = (timeline.w - S(36.0f) - S(8.0f) * 7.0f) / 8.0f;
-    for (int i = 0; i < 8; ++i) {
-        const Rect f{timeline.x + S(18.0f) + static_cast<float>(i) * (thumb_w + S(8.0f)), strip_y, thumb_w, S(74.0f)};
-        c.fill_round_rect(f, S(7.0f), theme_.bg);
-        c.stroke_round_rect(f, S(7.0f), 1.0f, i == 0 ? theme_.accent.with_alpha(120) : theme_.border);
-        c.fill_circle(f.cx(), f.cy(), S(9.0f), theme_.surface_hi);
-        c.fill_triangle(f.cx() - S(3.0f), f.cy() - S(5.0f), f.cx() - S(3.0f), f.cy() + S(5.0f), f.cx() + S(5.0f), f.cy(),
-                        theme_.faint);
-        char label[16];
-        std::snprintf(label, sizeof(label), "F%02d", i + 1);
-        c.text(font_, label, f.x + S(6.0f), f.bottom() - S(16.0f), S(9.0f), theme_.faint);
+    const Rect preview = stage.inset(S(18.0f));
+    const Rect media{preview.x, preview.y, preview.w, preview.h - S(52.0f)};
+    c.fill_round_rect(media, S(10.0f), theme_.bg);
+    if (state_.video_preview) {
+        draw_studio_image(c, *state_.video_preview, media.inset(S(6.0f)));
+    } else {
+        empty_state(c, media, T("Stage-A Frame Preview", "Stage-A Frame-Vorschau"),
+                    T("Press X to generate a procedural animation or Y to animate an image from your gallery.",
+                      "Drücke X für eine prozedurale Animation oder Y für Ken-Burns auf einem Galeriebild."));
     }
-    const float after = strip_y + S(90.0f);
-    c.text(font_,
-           T("Frames are written to sdmc:/switch/TegraNova/outputs/frames. Video encoding stays host-side until a native encoder is verified.",
-             "Frames werden nach sdmc:/switch/TegraNova/outputs/frames geschrieben. Video-Encoding bleibt hostseitig, bis ein nativer Encoder verifiziert ist."),
-           timeline.x + S(18.0f), after, S(10.5f), theme_.faint);
+    const std::string clip_label =
+        state_.video_clips.empty()
+            ? T("No clip selected", "Kein Clip gewählt")
+            : state_.video_clips[std::min(state_.video_selection, state_.video_clips.size() - 1)];
+    c.text(font_, font_.ellipsize(clip_label, S(13.0f), preview.w - S(180.0f)), preview.x,
+           preview.bottom() - S(32.0f), S(13.0f), theme_.text);
+    const std::string frame_info =
+        state_.video_frame_count > 0
+            ? ("Frame " + std::to_string(state_.video_frame_index + 1) + " / " + std::to_string(state_.video_frame_count))
+            : "0 frames";
+    badge(c, Rect{preview.right() - S(168.0f), preview.bottom() - S(34.0f), S(168.0f), S(24.0f)}, frame_info,
+          state_.video_playing ? 2 : 1);
+}
+
+void UiRenderer::draw_audio(Canvas& c) {
+    const Rect area = content_area();
+    const Rect controls{area.x, area.y, S(310.0f), area.h};
+    const Rect tracks{controls.right() + S(16.0f), area.y, area.w - controls.w - S(16.0f), area.h};
+    card(c, controls);
+    card(c, tracks);
+
+    const Rect heading{controls.x + S(18.0f), controls.y + S(20.0f), controls.w - S(36.0f), S(28.0f)};
+    title(c, heading, T("Audio Studio", "Audiostudio"), 20.0f);
+    badge(c, Rect{controls.right() - S(110.0f), controls.y + S(20.0f), S(92.0f), S(20.0f)}, "WAV PCM", 5);
+    paragraph(c, Rect{heading.x, heading.bottom() + S(10.0f), heading.w, S(82.0f)},
+              T("Offline DSP synthesizer (melody, SFX, ambient, formant speech) + Switch audout playback.",
+                "Offline DSP-Synthesizer (Melodie, SFX, Ambient, Formant-Sprache) + Switch-Audio-Wiedergabe."),
+              theme_.muted, S(11.5f));
+
+    const Rect btn_compose{heading.x, controls.y + S(128.0f), heading.w, S(36.0f)};
+    button(c, btn_compose, T("X  Compose / Synth WAV", "X  WAV komponieren"), true);
+    const Rect btn_quick{heading.x, btn_compose.bottom() + S(10.0f), heading.w, S(36.0f)};
+    button(c, btn_quick, T("Y  Quick preset WAV", "Y  Schnell-Preset WAV"), false);
+    const Rect btn_play{heading.x, btn_quick.bottom() + S(10.0f), heading.w, S(36.0f)};
+    button(c, btn_play,
+           state_.audio_playing ? T("A  Playing on Switch...", "A  Spielt auf Switch...")
+                                : T("A  Play on Switch (audout)", "A  Auf Switch abspielen"),
+           false, !state_.audio_files.empty());
+
+    paragraph(c, Rect{heading.x, btn_play.bottom() + S(18.0f), heading.w, S(160.0f)},
+              T("Inputs:\n- melody: C4 E4 G4 C5\n- sfx: coin | laser | jump | chime\n- ambient: rain | cyber_drone\n- speech: hello tegranova\n\nL / R  Select WAV track",
+                "Eingaben:\n- melody: C4 E4 G4 C5\n- sfx: coin | laser | jump | chime\n- ambient: rain | cyber_drone\n- speech: hallo tegranova\n\nL / R  WAV-Track wählen"),
+              theme_.faint, S(11.0f));
+
+    section_label(c, Rect{tracks.x + S(18.0f), tracks.y + S(18.0f), tracks.w, S(12.0f)},
+                  T("GENERATED AUDIO (outputs/audio/)", "ERZEUGTE AUDIODATEIEN (outputs/audio/)"));
+    const Rect wave_box{tracks.x + S(18.0f), tracks.bottom() - S(96.0f), tracks.w - S(36.0f), S(74.0f)};
+    c.fill_round_rect(wave_box, S(10.0f), theme_.bg);
+    const int bars = 32;
+    const float bw = (wave_box.w - S(24.0f)) / static_cast<float>(bars);
+    for (int i = 0; i < bars; ++i) {
+        const float phase = static_cast<float>(i + state_.audio_selection * 5) * 0.45f;
+        const float h_frac = state_.audio_files.empty() ? 0.15f : (0.25f + 0.65f * std::fabs(std::sin(phase)));
+        const float bh = (wave_box.h - S(18.0f)) * h_frac;
+        const Rect bar{wave_box.x + S(12.0f) + static_cast<float>(i) * bw + bw * 0.2f,
+                       wave_box.cy() - bh * 0.5f, std::max(S(3.0f), bw * 0.6f), bh};
+        c.fill_round_rect(bar, S(2.0f), state_.audio_playing ? theme_.teal : theme_.accent.with_alpha(170));
+    }
+
+    const Rect list_box{tracks.x + S(18.0f), tracks.y + S(42.0f), tracks.w - S(36.0f), wave_box.y - tracks.y - S(54.0f)};
+    if (state_.audio_files.empty()) {
+        empty_state(c, list_box, T("No audio tracks yet", "Noch keine Audiodateien"),
+                    T("Press X to synthesize a melody, SFX, ambient soundscape or formant speech.",
+                      "Drücke X für Melodie, SFX, Ambient oder Formant-Sprache."));
+        return;
+    }
+    float y = list_box.y;
+    const size_t page = std::max<size_t>(1, static_cast<size_t>(list_box.h / S(36.0f)));
+    const size_t first = (state_.audio_selection / page) * page;
+    for (size_t i = first; i < std::min(state_.audio_files.size(), first + page); ++i) {
+        const Rect r{list_box.x, y, list_box.w, S(32.0f)};
+        if (i == state_.audio_selection) {
+            c.fill_round_rect(r, S(8.0f), theme_.surface_hi);
+            c.fill_rect(Rect{r.x + S(2.0f), r.y + S(6.0f), S(3.0f), r.h - S(12.0f)}, theme_.teal);
+        }
+        c.text(font_, font_.ellipsize(state_.audio_files[i], S(12.0f), r.w - S(100.0f)), r.x + S(14.0f), r.y + S(8.0f),
+               S(12.0f), theme_.text);
+        badge(c, Rect{r.right() - S(72.0f), r.y + S(6.0f), S(60.0f), S(20.0f)}, "44.1k", 5);
+        y += S(36.0f);
+    }
+}
+
+void UiRenderer::draw_tools(Canvas& c) {
+    const Rect area = content_area();
+    const float gap = S(16.0f);
+    const Rect actions{area.x, area.y, S(310.0f), area.h};
+    const float right_w = area.w - actions.w - gap;
+    const Rect docs{actions.right() + gap, area.y, right_w, area.h * 0.54f - gap * 0.5f};
+    const Rect mem{actions.right() + gap, docs.bottom() + gap, right_w, area.bottom() - docs.bottom() - gap};
+    card(c, actions);
+    card(c, docs);
+    card(c, mem);
+
+    const Rect heading{actions.x + S(18.0f), actions.y + S(20.0f), actions.w - S(36.0f), S(28.0f)};
+    title(c, heading, T("Tools & Docs", "Tools & Docs"), 20.0f);
+    paragraph(c, Rect{heading.x, heading.bottom() + S(8.0f), heading.w, S(54.0f)},
+              T("Offline PDF 1.4, chat export, persistent memory, sandbox & workspace.",
+                "Offline PDF 1.4, Chat-Export, Dauerspeicher, Sandbox & Workspace."),
+              theme_.muted, S(11.5f));
+
+    float by = actions.y + S(114.0f);
+    const float bh = S(36.0f);
+    const float bstep = S(46.0f);
+    button(c, Rect{heading.x, by, heading.w, bh}, T("X  Create PDF document", "X  PDF-Dokument erstellen"), true);
+    by += bstep;
+    button(c, Rect{heading.x, by, heading.w, bh}, T("Y  Export chat to PDF", "Y  Chat als PDF exportieren"), false);
+    by += bstep;
+    button(c, Rect{heading.x, by, heading.w, bh}, T("A  Add persistent memory", "A  Erinnerung speichern"), false);
+    by += bstep;
+    button(c, Rect{heading.x, by, heading.w, bh}, T("ZL  Open Lua sandbox", "ZL  Lua-Sandbox öffnen"), false);
+    by += bstep;
+    button(c, Rect{heading.x, by, heading.w, bh}, T("ZR  Write workspace note", "ZR  Workspace-Notiz"), false);
+
+    c.text(font_, T("Slash commands in Chat: /pdf /img /vid /audio /calc /lua /plan",
+                    "Slash-Befehle im Chat: /pdf /img /vid /audio /calc /lua /plan"),
+           heading.x, actions.bottom() - S(28.0f), S(9.5f), theme_.faint);
+
+    section_label(c, Rect{docs.x + S(18.0f), docs.y + S(16.0f), docs.w, S(12.0f)},
+                  T("DOCUMENTS & ARTIFACTS (outputs/documents)", "DOKUMENTE & ARTEFAKTE (outputs/documents)"));
+    badge(c, Rect{docs.right() - S(130.0f), docs.y + S(12.0f), S(112.0f), S(20.0f)},
+          std::to_string(state_.artifact_files.size()) + T(" artifacts", " Artefakte"), 1);
+    float dy = docs.y + S(42.0f);
+    if (state_.doc_files.empty()) {
+        c.text(font_, T("No PDF or Markdown documents yet. Press X or Y.",
+                        "Noch keine PDF- oder Markdown-Dokumente. Drücke X oder Y."),
+               docs.x + S(18.0f), dy, S(11.5f), theme_.faint);
+    } else {
+        const size_t page = std::max<size_t>(1, static_cast<size_t>((docs.h - S(52.0f)) / S(30.0f)));
+        const size_t first = (state_.doc_selection / page) * page;
+        for (size_t i = first; i < std::min(state_.doc_files.size(), first + page); ++i) {
+            const Rect r{docs.x + S(14.0f), dy, docs.w - S(28.0f), S(26.0f)};
+            if (i == state_.doc_selection) c.fill_round_rect(r, S(6.0f), theme_.surface_hi);
+            c.text(font_, font_.ellipsize(state_.doc_files[i], S(11.5f), r.w - S(70.0f)), r.x + S(10.0f),
+                   r.y + S(5.0f), S(11.5f), theme_.text);
+            badge(c, Rect{r.right() - S(52.0f), r.y + S(3.0f), S(44.0f), S(20.0f)},
+                  fs::extension(state_.doc_files[i]) == "pdf" ? "PDF" : "MD", 2);
+            dy += S(30.0f);
+        }
+    }
+
+    section_label(c, Rect{mem.x + S(18.0f), mem.y + S(16.0f), mem.w, S(12.0f)},
+                  T("PERSISTENT MEMORY (config/memory.json)", "DAUERSPEICHER (config/memory.json)"));
+    float my = mem.y + S(42.0f);
+    if (state_.memory_items.empty()) {
+        c.text(font_, T("No saved memories yet. Press A or use /remember in Chat.",
+                        "Noch keine Erinnerungen. Drücke A oder nutze /remember im Chat."),
+               mem.x + S(18.0f), my, S(11.5f), theme_.faint);
+    } else {
+        for (size_t i = 0; i < state_.memory_items.size() && my + S(24.0f) < mem.bottom() - S(10.0f); ++i) {
+            c.fill_circle(mem.x + S(22.0f), my + S(7.0f), S(2.5f), theme_.teal);
+            c.text(font_, font_.ellipsize(state_.memory_items[i], S(11.0f), mem.w - S(48.0f)),
+                   mem.x + S(34.0f), my, S(11.0f), theme_.muted);
+            my += S(24.0f);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- hub
@@ -712,23 +870,24 @@ void UiRenderer::draw_settings(Canvas& c) {
     const Rect general{area.x, area.y, col_w, S(214.0f)};
     panel(general, T("GENERAL", "ALLGEMEIN"));
     row(general, 0, T("A  Change language", "A  Sprache wechseln"), language_name(state_.lang), 0);
-    row(general, 1, T("Theme", "Design"), state_.theme_name, 0);
-    row(general, 2, T("Simple mode", "Einfacher Modus"), state_.simple_mode ? "on" : "off", 1);
+    row(general, 1, T("Y  Theme", "Y  Design"), state_.theme_name, 0);
+    row(general, 2, T("-  Simple mode", "-  Einfacher Modus"), state_.simple_mode ? "on" : "off", 1);
     row(general, 3, T("Docked layout", "Docked-Layout"), state_.docked ? "on" : "off", 1);
 
     const Rect perf{area.x, general.bottom() + gap, col_w, S(214.0f)};
-    panel(perf, T("PERFORMANCE", "LEISTUNG"));
-    row(perf, 0, T("Profile", "Profil"), state_.profile, 0);
-    row(perf, 1, T("CPU threads", "CPU-Threads"), state_.threads > 0 ? std::to_string(state_.threads) : "auto", 2);
-    row(perf, 2, T("Context", "Kontext"), std::to_string(state_.context), 2);
-    row(perf, 3, T("Backend", "Backend"), state_.backend_name, 2);
+    panel(perf, T("COMPUTE & AGENT", "RECHENWERK & AGENT"));
+    row(perf, 0, T("R  Compute mode", "R  Rechenmodus"), state_.compute_mode, 0);
+    row(perf, 1, T("ZL  Persona", "ZL  Persona"), state_.persona, 0);
+    row(perf, 2, T("ZR  Agent tools", "ZR  Agenten-Tools"), state_.tools_enabled ? "on" : "off", 1);
+    row(perf, 3, T("Ctx / Threads", "Ctx / Threads"),
+        std::to_string(state_.context) + " / " + (state_.threads > 0 ? std::to_string(state_.threads) : "auto"), 2);
 
     // Right column
     const Rect net{area.x + col_w + gap, area.y, col_w, S(214.0f)};
     panel(net, T("LOCAL API", "LOKALE API"));
-    row(net, 0, T("Server", "Server"), state_.api_running ? "on" : "off", 1);
+    row(net, 0, T("X  Server", "X  Server"), state_.api_running ? "on" : "off", 1);
     row(net, 1, "Port", std::to_string(state_.api_port), 2);
-    row(net, 2, T("LAN access", "LAN-Zugriff"), state_.api_lan ? "on" : "off", 1);
+    row(net, 2, T("L  LAN access", "L  LAN-Zugriff"), state_.api_lan ? "on" : "off", 1);
     row(net, 3, T("Bearer token", "Bearer-Token"), state_.api_token_required ? "required" : "off", 0);
 
     const Rect data{area.x + col_w + gap, net.bottom() + gap, col_w, S(214.0f)};

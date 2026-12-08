@@ -10,8 +10,10 @@
 #include "tn/diag.hpp"
 #include "tn/download.hpp"
 #include "tn/fs.hpp"
+#include "tn/hybrid.hpp"
 #include "tn/log.hpp"
 #include "tn/memory.hpp"
+#include "tn/memory_store.hpp"
 #include "tn/sha256.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
@@ -189,6 +191,11 @@ UiState build_ui_state(const UiStateInput& in) {
         s.api_port = in.settings->api_port;
         s.api_lan = in.settings->api_lan;
         s.api_token_required = in.settings->api_token_required || in.settings->api_lan;
+        s.persona = in.settings->persona;
+        s.compute_mode = compute_mode_label(parse_compute_mode(in.settings->compute_mode));
+        s.tools_enabled = in.settings->tools_enabled;
+        s.memory_enabled = in.settings->memory_enabled;
+        s.show_thinking = in.settings->show_thinking;
     }
     s.api_running = in.api_running;
     if (in.hw) {
@@ -319,6 +326,37 @@ UiState build_ui_state(const UiStateInput& in) {
         }
         load_downloads(*in.paths, &s);
         load_benchmarks(*in.paths, &s);
+        if (auto aud = fs::list_dir(fs::join(in.paths->outputs, "audio")); aud.ok()) {
+            for (const auto& f : *aud) {
+                if (fs::extension(f) == "wav") s.audio_files.push_back(f);
+            }
+            std::sort(s.audio_files.begin(), s.audio_files.end());
+        }
+        if (auto vids = fs::list_dir(fs::join(in.paths->outputs, "videos")); vids.ok()) {
+            for (const auto& f : *vids) {
+                if (fs::extension(f) == "gif") s.video_clips.push_back(fs::stem(f));
+            }
+            std::sort(s.video_clips.begin(), s.video_clips.end());
+        }
+        if (auto docs = fs::list_dir(fs::join(in.paths->outputs, "documents")); docs.ok()) {
+            for (const auto& f : *docs) {
+                const auto ext = fs::extension(f);
+                if (ext == "pdf" || ext == "md" || ext == "txt") s.doc_files.push_back(f);
+            }
+            std::sort(s.doc_files.begin(), s.doc_files.end());
+        }
+        if (auto arts = fs::list_dir(fs::join(in.paths->outputs, "artifacts")); arts.ok()) {
+            for (const auto& f : *arts) {
+                if (!f.empty() && f.front() != '.') s.artifact_files.push_back(f);
+            }
+            std::sort(s.artifact_files.begin(), s.artifact_files.end());
+        }
+        MemoryStore mem;
+        if (mem.load(fs::join(in.paths->config, "memory.json")).ok()) {
+            for (const auto& entry : mem.entries()) {
+                s.memory_items.push_back(entry.key + ": " + entry.value);
+            }
+        }
         if (!s.models.empty() && !s.model_loaded) {
             s.activities.push_back(std::to_string(s.models.size()) + " GGUF models on SD");
         }

@@ -1,0 +1,639 @@
+// Sandboxed tool registry, recursive-descent math parser, and workspace tools.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "tn/tools.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "tn/fs.hpp"
+#include "tn/media.hpp"
+#include "tn/pdf.hpp"
+#include "tn/platform.hpp"
+#include "tn/sandbox.hpp"
+
+namespace tn {
+namespace {
+
+std::string to_lower(std::string s) {
+    for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+std::string sanitize_stem(const std::string& raw, const std::string& fallback) {
+    std::string out;
+    for (unsigned char ch : raw) {
+        if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.') out.push_back(static_cast<char>(ch));
+        else if (ch == ' ') out.push_back('_');
+    }
+    while (!out.empty() && out.front() == '.') out.erase(out.begin());
+    if (out.empty()) return fallback;
+    if (out.size() > 64) out.resize(64);
+    return out;
+}
+
+class MathParser {
+public:
+    explicit MathParser(const std::string& s) : src_(s) {}
+
+    Result<double> parse() {
+        auto val = parse_expr();
+        if (!val.ok()) return val;
+        skip_ws();
+        if (pos_ != src_.size()) {
+            return Result<double>::failure(Code::ParseError,
+                                           std::string("Unexpected token near: ") + src_.substr(pos_, 16));
+        }
+        if (!std::isfinite(*val)) return Result<double>::failure(Code::InvalidArgument, "Result is not finite.");
+        return val;
+    }
+
+private:
+    void skip_ws() {
+        while (pos_ < src_.size() && std::isspace(static_cast<unsigned char>(src_[pos_]))) ++pos_;
+    }
+
+    bool consume(char ch) {
+        skip_ws();
+        if (pos_ < src_.size() && src_[pos_] == ch) {
+            ++pos_;
+            return true;
+        }
+        return false;
+    }
+
+    Result<double> parse_expr() {
+        auto lhs = parse_term();
+        if (!lhs.ok()) return lhs;
+        while (true) {
+            if (consume('+')) {
+                auto rhs = parse_term();
+                if (!rhs.ok()) return rhs;
+                *lhs += *rhs;
+            } else if (consume('-')) {
+                auto rhs = parse_term();
+                if (!rhs.ok()) return rhs;
+                *lhs -= *rhs;
+            } else {
+                break;
+            }
+        }
+        return lhs;
+    }
+
+    Result<double> parse_term() {
+        auto lhs = parse_power();
+        if (!lhs.ok()) return lhs;
+        while (true) {
+            if (consume('*')) {
+                auto rhs = parse_power();
+                if (!rhs.ok()) return rhs;
+                *lhs *= *rhs;
+            } else if (consume('/')) {
+                auto rhs = parse_power();
+                if (!rhs.ok()) return rhs;
+                if (*rhs == 0.0) return Result<double>::failure(Code::InvalidArgument, "Division by zero.");
+                *lhs /= *rhs;
+            } else if (consume('%')) {
+                auto rhs = parse_power();
+                if (!rhs.ok()) return rhs;
+                if (*rhs == 0.0) return Result<double>::failure(Code::InvalidArgument, "Modulo by zero.");
+                *lhs = std::fmod(*lhs, *rhs);
+            } else {
+                break;
+            }
+        }
+        return lhs;
+    }
+
+    Result<double> parse_power() {
+        auto base = parse_unary();
+        if (!base.ok()) return base;
+        if (consume('^')) {
+            auto exp = parse_power();
+            if (!exp.ok()) return exp;
+            const double p = std::pow(*base, *exp);
+            if (!std::isfinite(p)) return Result<double>::failure(Code::InvalidArgument, "Power overflow.");
+            return Result<double>::success(p);
+        }
+        return base;
+    }
+
+    Result<double> parse_unary() {
+        if (consume('+')) return parse_unary();
+        if (consume('-')) {
+            auto v = parse_unary();
+            if (!v.ok()) return v;
+            return Result<double>::success(-*v);
+        }
+        return parse_primary();
+    }
+
+    Result<double> parse_primary() {
+        skip_ws();
+        if (pos_ >= src_.size()) return Result<double>::failure(Code::ParseError, "Unexpected end of expression.");
+        if (consume('(')) {
+            auto inner = parse_expr();
+            if (!inner.ok()) return inner;
+            if (!consume(')')) return Result<double>::failure(Code::ParseError, "Missing closing ')'.");
+            return inner;
+        }
+        const unsigned char ch = static_cast<unsigned char>(src_[pos_]);
+        if (std::isdigit(ch) || ch == '.') {
+            char* end = nullptr;
+            const double v = std::strtod(src_.c_str() + pos_, &end);
+            if (!end || end == src_.c_str() + pos_)
+                return Result<double>::failure(Code::ParseError, "Invalid number.");
+            pos_ = static_cast<size_t>(end - src_.c_str());
+            return Result<double>::success(v);
+        }
+        if (std::isalpha(ch) || ch == '_') {
+            const size_t start = pos_;
+            while (pos_ < src_.size() &&
+                   (std::isalnum(static_cast<unsigned char>(src_[pos_])) || src_[pos_] == '_')) {
+                ++pos_;
+            }
+            const std::string ident = to_lower(src_.substr(start, pos_ - start));
+            if (consume('(')) {
+                std::vector<double> args;
+                if (!consume(')')) {
+                    while (true) {
+                        auto arg = parse_expr();
+                        if (!arg.ok()) return arg;
+                        args.push_back(*arg);
+                        if (consume(',')) continue;
+                        if (consume(')')) break;
+                        return Result<double>::failure(Code::ParseError, "Expected ',' or ')' in function call.");
+                    }
+                }
+                return eval_fn(ident, args);
+            }
+            if (ident == "pi") return Result<double>::success(3.14159265358979323846);
+            if (ident == "e") return Result<double>::success(2.71828182845904523536);
+            if (ident == "tau") return Result<double>::success(6.28318530717958647692);
+            return Result<double>::failure(Code::InvalidArgument, "Unknown identifier: " + ident);
+        }
+        return Result<double>::failure(Code::ParseError, "Unexpected character in math expression.");
+    }
+
+    Result<double> eval_fn(const std::string& fn, const std::vector<double>& args) const {
+        auto need1 = [&]() -> bool { return args.size() == 1; };
+        auto need2 = [&]() -> bool { return args.size() == 2; };
+        if (fn == "sin" && need1()) return Result<double>::success(std::sin(args[0]));
+        if (fn == "cos" && need1()) return Result<double>::success(std::cos(args[0]));
+        if (fn == "tan" && need1()) return Result<double>::success(std::tan(args[0]));
+        if (fn == "abs" && need1()) return Result<double>::success(std::fabs(args[0]));
+        if (fn == "floor" && need1()) return Result<double>::success(std::floor(args[0]));
+        if (fn == "ceil" && need1()) return Result<double>::success(std::ceil(args[0]));
+        if (fn == "round" && need1()) return Result<double>::success(std::round(args[0]));
+        if (fn == "sqrt" && need1()) {
+            if (args[0] < 0.0) return Result<double>::failure(Code::InvalidArgument, "sqrt domain error.");
+            return Result<double>::success(std::sqrt(args[0]));
+        }
+        if (fn == "ln" && need1()) {
+            if (args[0] <= 0.0) return Result<double>::failure(Code::InvalidArgument, "ln domain error.");
+            return Result<double>::success(std::log(args[0]));
+        }
+        if (fn == "log" && need1()) {
+            if (args[0] <= 0.0) return Result<double>::failure(Code::InvalidArgument, "log domain error.");
+            return Result<double>::success(std::log10(args[0]));
+        }
+        if (fn == "min" && need2()) return Result<double>::success(std::min(args[0], args[1]));
+        if (fn == "max" && need2()) return Result<double>::success(std::max(args[0], args[1]));
+        if (fn == "pow" && need2()) return Result<double>::success(std::pow(args[0], args[1]));
+        return Result<double>::failure(Code::InvalidArgument, "Unsupported math function or argument count: " + fn);
+    }
+
+    std::string src_;
+    size_t pos_ = 0;
+};
+
+Json make_schema(std::initializer_list<std::pair<const char*, const char*>> props,
+                 std::initializer_list<const char*> req = {}) {
+    Json s = Json::object();
+    s["type"] = "object";
+    Json p = Json::object();
+    for (const auto& kv : props) {
+        Json prop = Json::object();
+        prop["type"] = kv.second;
+        p[kv.first] = std::move(prop);
+    }
+    s["properties"] = std::move(p);
+    if (req.size() > 0) {
+        Json r = Json::array();
+        for (const char* k : req) r.push_back(k);
+        s["required"] = std::move(r);
+    }
+    s["additionalProperties"] = false;
+    return s;
+}
+
+void search_workspace_recursive(const std::string& dir, const std::string& rel_prefix, const std::string& needle_lower,
+                                int depth, std::vector<std::string>& hits) {
+    if (depth > 4 || hits.size() >= 20) return;
+    auto list = fs::list_dir(dir);
+    if (!list.ok()) return;
+    for (const auto& name : *list) {
+        if (hits.size() >= 20) break;
+        const std::string full = fs::join(dir, name);
+        const std::string rel = rel_prefix.empty() ? name : (rel_prefix + "/" + name);
+        if (fs::is_dir(full)) {
+            search_workspace_recursive(full, rel, needle_lower, depth + 1, hits);
+            continue;
+        }
+        if (to_lower(rel).find(needle_lower) != std::string::npos) {
+            hits.push_back(rel + " (filename match)");
+        }
+        if (fs::file_size(full) <= 64 * 1024) {
+            auto txt = fs::read_file(full);
+            if (!txt.ok()) continue;
+            size_t pos = 0;
+            int line_no = 1;
+            while (pos <= txt->size() && hits.size() < 20) {
+                const size_t nl = txt->find('\n', pos);
+                const std::string line =
+                    (nl == std::string::npos) ? txt->substr(pos) : txt->substr(pos, nl - pos);
+                if (to_lower(line).find(needle_lower) != std::string::npos) {
+                    std::string snippet = line;
+                    if (snippet.size() > 96) snippet.resize(96);
+                    hits.push_back(rel + ":" + std::to_string(line_no) + ": " + snippet);
+                }
+                if (nl == std::string::npos) break;
+                pos = nl + 1;
+                ++line_no;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+Result<std::string> resolve_sandbox_path(const std::string& base_dir, const std::string& relative) {
+    using Out = Result<std::string>;
+    if (base_dir.empty()) return Out::failure(Code::InvalidArgument, "Sandbox base directory is empty.");
+    if (relative.empty() || relative.size() > 180)
+        return Out::failure(Code::InvalidArgument, "Relative path must be 1-180 bytes.");
+    if (relative.front() == '/' || relative.front() == '\\')
+        return Out::failure(Code::Permission, "Absolute paths are forbidden in sandbox.");
+    for (unsigned char ch : relative) {
+        if (ch < 0x20 || ch == ':')
+            return Out::failure(Code::Permission, "Path contains forbidden characters.");
+    }
+    std::string normalized = relative;
+    std::replace(normalized.begin(), normalized.end(), '\\', '/');
+
+    std::string out = base_dir;
+    size_t pos = 0;
+    int segments = 0;
+    while (pos <= normalized.size()) {
+        const size_t slash = normalized.find('/', pos);
+        const std::string seg =
+            (slash == std::string::npos) ? normalized.substr(pos) : normalized.substr(pos, slash - pos);
+        if (seg == ".." || seg == ".")
+            return Out::failure(Code::Permission, "Path traversal segments are forbidden.");
+        if (!seg.empty()) {
+            out = fs::join(out, seg);
+            ++segments;
+        }
+        if (slash == std::string::npos) break;
+        pos = slash + 1;
+    }
+    if (segments == 0) return Out::failure(Code::InvalidArgument, "Empty target path.");
+    return Out::success(std::move(out));
+}
+
+Result<double> evaluate_math_expression(const std::string& expr) {
+    if (expr.empty() || expr.size() > 512)
+        return Result<double>::failure(Code::InvalidArgument, "Expression must be 1-512 chars.");
+    MathParser parser(expr);
+    return parser.parse();
+}
+
+ToolRegistry::ToolRegistry(const Paths& paths, MemoryStore* memory) : paths_(paths), memory_(memory) {
+    register_defaults();
+}
+
+void ToolRegistry::register_defaults() {
+    specs_ = {
+        {"generate_pdf", "Render Markdown text into a multi-page PDF 1.4 file under outputs/documents/.",
+         make_schema({{"filename", "string"}, {"title", "string"}, {"markdown", "string"}}, {"markdown"})},
+        {"generate_image",
+         "Generate an offline procedural PNG (aurora, sunset, nebula, terrain, fractal, circuit, poster, chart, "
+         "pixel_art).",
+         make_schema({{"prompt", "string"}, {"preset", "string"}, {"width", "integer"}, {"height", "integer"}},
+                     {"prompt"})},
+        {"generate_video",
+         "Generate an offline Stage-A GIF89a + PNG frame sequence under outputs/videos/.",
+         make_schema({{"preset", "string"}, {"title", "string"}, {"source_image", "string"}, {"frames", "integer"},
+                      {"fps", "integer"}})},
+        {"generate_audio",
+         "Synthesize an offline 16-bit WAV file (modes: melody, sfx, ambient, speech).",
+         make_schema({{"mode", "string"}, {"content", "string"}, {"waveform", "string"}, {"duration_s", "number"}},
+                     {"content"})},
+        {"run_lua", "Execute a sandboxed Lua 5.4 script (no disk/network access, 1 MiB limit).",
+         make_schema({{"code", "string"}}, {"code"})},
+        {"calculate", "Evaluate a scientific mathematical expression accurately.",
+         make_schema({{"expression", "string"}}, {"expression"})},
+        {"workspace_list", "List files in workspace/ or outputs/.",
+         make_schema({{"area", "string"}, {"subdir", "string"}})},
+        {"workspace_read", "Read a UTF-8 text file inside workspace/ (max 16 KiB).",
+         make_schema({{"path", "string"}}, {"path"})},
+        {"workspace_write", "Write a text file atomically inside workspace/ (max 64 KiB).",
+         make_schema({{"path", "string"}, {"content", "string"}}, {"path", "content"})},
+        {"workspace_search", "Search text inside workspace/ files.",
+         make_schema({{"query", "string"}}, {"query"})},
+        {"memory_save", "Persist a concise fact in config/memory.json.",
+         make_schema({{"key", "string"}, {"value", "string"}}, {"key", "value"})},
+        {"memory_list", "List saved persistent user memories.", make_schema({})},
+        {"memory_delete", "Delete a saved memory by key or id.", make_schema({{"key", "string"}}, {"key"})},
+        {"save_artifact", "Save code, markdown, html, json, or csv under outputs/artifacts/.",
+         make_schema({{"filename", "string"}, {"content", "string"}, {"kind", "string"}}, {"filename", "content"})},
+        {"chat_message_count", "Count messages in the active chat session.", make_schema({})},
+    };
+}
+
+bool ToolRegistry::has_tool(const std::string& name) const {
+    for (const auto& s : specs_) {
+        if (s.name == name) return true;
+    }
+    return false;
+}
+
+ToolExecution ToolRegistry::execute(const std::string& name, const Json& args, size_t chat_message_count) {
+    ToolExecution exec;
+    exec.name = name;
+    auto fail_exec = [&](const std::string& msg) {
+        exec.ok = false;
+        exec.output = msg;
+        return exec;
+    };
+
+    if (name == "generate_pdf") {
+        std::string raw_name = args["filename"].as_string("document.pdf");
+        if (fs::extension(raw_name) != "pdf") raw_name += ".pdf";
+        const std::string docs_dir = fs::join(paths_.outputs, "documents");
+        auto resolved = resolve_sandbox_path(docs_dir, raw_name);
+        if (!resolved.ok()) return fail_exec(resolved.status.message);
+        PdfOptions opts;
+        opts.title = args["title"].as_string("TegraNova Document");
+        opts.subtitle = args["subtitle"].as_string("");
+        const std::string markdown = args["markdown"].as_string("");
+        auto res = write_pdf_file(*resolved, markdown, opts);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.created_file = res->path;
+        exec.data["path"] = res->path;
+        exec.data["pages"] = res->pages;
+        exec.data["bytes"] = res->bytes;
+        exec.output = "PDF created: " + fs::basename(res->path) + " (" + std::to_string(res->pages) + " pages, " +
+                      std::to_string(res->bytes) + " bytes)";
+        return exec;
+    }
+
+    if (name == "generate_image") {
+        ImageGenRequest req;
+        req.prompt = args["prompt"].as_string("aurora");
+        req.preset = args["preset"].as_string("auto");
+        req.width = static_cast<int>(args["width"].as_int(512));
+        req.height = static_cast<int>(args["height"].as_int(512));
+        req.seed = args["seed"].as_uint(0);
+        if (args["scene"].is_array()) req.scene = args["scene"];
+        auto res = generate_local_image(paths_, req);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.created_file = res->path;
+        exec.data["path"] = res->path;
+        exec.data["preset"] = res->preset;
+        exec.data["width"] = res->width;
+        exec.data["height"] = res->height;
+        exec.output = "Image created: " + fs::basename(res->path) + " (" + res->preset + " " +
+                      std::to_string(res->width) + "x" + std::to_string(res->height) + ")";
+        return exec;
+    }
+
+    if (name == "generate_video") {
+        VideoGenRequest req;
+        req.preset = args["preset"].as_string("aurora");
+        req.title = args["title"].as_string("TegraNova Clip");
+        req.width = static_cast<int>(args["width"].as_int(320));
+        req.height = static_cast<int>(args["height"].as_int(180));
+        req.frames = static_cast<int>(args["frames"].as_int(24));
+        req.fps = static_cast<int>(args["fps"].as_int(12));
+        req.seed = args["seed"].as_uint(0);
+        const std::string src_rel = args["source_image"].as_string("");
+        if (!src_rel.empty()) {
+            auto safe_img = resolve_sandbox_path(fs::join(paths_.outputs, "images"), src_rel);
+            if (!safe_img.ok()) return fail_exec(safe_img.status.message);
+            req.source_image = *safe_img;
+        }
+        auto res = generate_local_video(paths_, req);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.created_file = res->gif_path;
+        exec.data["gif_path"] = res->gif_path;
+        exec.data["frames_dir"] = res->frames_dir;
+        exec.data["frames"] = res->frames;
+        exec.output = "Video created: " + fs::basename(res->gif_path) + " (" + std::to_string(res->frames) +
+                      " frames @ " + std::to_string(res->fps) + " fps)";
+        return exec;
+    }
+
+    if (name == "generate_audio") {
+        AudioGenRequest req;
+        req.mode = args["mode"].as_string("melody");
+        req.content = args["content"].as_string("C4 E4 G4 C5");
+        req.waveform = args["waveform"].as_string("chiptune");
+        req.bpm = static_cast<int>(args["bpm"].as_int(120));
+        req.duration_s = args["duration_s"].as_double(2.5);
+        req.sample_rate = static_cast<uint32_t>(args["sample_rate"].as_uint(44100));
+        req.seed = args["seed"].as_uint(0);
+        auto res = generate_local_audio(paths_, req);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.created_file = res->path;
+        exec.data["path"] = res->path;
+        exec.data["mode"] = res->mode;
+        exec.data["duration_s"] = res->duration_s;
+        exec.output = "Audio created: " + fs::basename(res->path) + " (" + res->mode + ")";
+        return exec;
+    }
+
+    if (name == "run_lua") {
+        const std::string code = args["code"].as_string("");
+        auto res = run_sandbox(code);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.output = res->empty() ? std::string("(Lua finished with no output)") : *res;
+        return exec;
+    }
+
+    if (name == "calculate") {
+        const std::string expr = args["expression"].as_string("");
+        auto res = evaluate_math_expression(expr);
+        if (!res.ok()) return fail_exec(res.status.message);
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.12g", *res);
+        exec.data["result"] = *res;
+        exec.output = std::string(buf);
+        return exec;
+    }
+
+    if (name == "workspace_list") {
+        const std::string area = to_lower(args["area"].as_string("workspace"));
+        const std::string subdir = args["subdir"].as_string("");
+        const std::string base = (area == "outputs") ? paths_.outputs : fs::join(paths_.root, "workspace");
+        Status mk = fs::ensure_dirs(base);
+        if (!mk.ok()) return fail_exec(mk.message);
+        std::string target = base;
+        if (!subdir.empty()) {
+            auto r = resolve_sandbox_path(base, subdir);
+            if (!r.ok()) return fail_exec(r.status.message);
+            target = *r;
+        }
+        auto list = fs::list_dir(target);
+        if (!list.ok()) return fail_exec(list.status.message);
+        if (list->empty()) {
+            exec.output = "(empty directory)";
+            return exec;
+        }
+        std::string joined;
+        for (size_t i = 0; i < list->size() && i < 64; ++i) {
+            if (i > 0) joined += "\n";
+            joined += (*list)[i];
+        }
+        exec.output = std::move(joined);
+        return exec;
+    }
+
+    if (name == "workspace_read") {
+        const std::string ws = fs::join(paths_.root, "workspace");
+        auto resolved = resolve_sandbox_path(ws, args["path"].as_string(""));
+        if (!resolved.ok()) return fail_exec(resolved.status.message);
+        if (!fs::exists(*resolved)) return fail_exec("File not found in workspace.");
+        if (fs::file_size(*resolved) > 16 * 1024) return fail_exec("Workspace file exceeds 16 KiB read limit.");
+        auto txt = fs::read_file(*resolved);
+        if (!txt.ok()) return fail_exec(txt.status.message);
+        exec.output = std::move(*txt);
+        return exec;
+    }
+
+    if (name == "workspace_write") {
+        const std::string ws = fs::join(paths_.root, "workspace");
+        auto resolved = resolve_sandbox_path(ws, args["path"].as_string(""));
+        if (!resolved.ok()) return fail_exec(resolved.status.message);
+        const std::string content = args["content"].as_string("");
+        if (content.size() > 64 * 1024) return fail_exec("Content exceeds 64 KiB write limit.");
+        const Status mk = fs::ensure_dirs(fs::dirname(*resolved));
+        if (!mk.ok()) return fail_exec(mk.message);
+        const Status wr = fs::write_file_atomic(*resolved, content);
+        if (!wr.ok()) return fail_exec(wr.message);
+        exec.created_file = *resolved;
+        exec.output = "Wrote " + std::to_string(content.size()) + " bytes to workspace/" + args["path"].as_string("");
+        return exec;
+    }
+
+    if (name == "workspace_search") {
+        const std::string query = args["query"].as_string("");
+        if (query.empty()) return fail_exec("Search query cannot be empty.");
+        const std::string ws = fs::join(paths_.root, "workspace");
+        fs::ensure_dirs(ws);
+        std::vector<std::string> hits;
+        search_workspace_recursive(ws, "", to_lower(query), 0, hits);
+        if (hits.empty()) {
+            exec.output = "No matches in workspace/.";
+            return exec;
+        }
+        std::string out;
+        for (size_t i = 0; i < hits.size(); ++i) {
+            if (i > 0) out += "\n";
+            out += hits[i];
+        }
+        exec.output = std::move(out);
+        return exec;
+    }
+
+    if (name == "memory_save") {
+        if (!memory_) return fail_exec("Memory store unavailable.");
+        const Status st = memory_->upsert(args["key"].as_string(""), args["value"].as_string(""));
+        if (!st.ok()) return fail_exec(st.message);
+        exec.output = "Saved memory '" + args["key"].as_string("") + "'.";
+        return exec;
+    }
+
+    if (name == "memory_list") {
+        if (!memory_) return fail_exec("Memory store unavailable.");
+        if (memory_->entries().empty()) {
+            exec.output = "No saved memories.";
+            return exec;
+        }
+        exec.output = memory_->format_for_prompt();
+        return exec;
+    }
+
+    if (name == "memory_delete") {
+        if (!memory_) return fail_exec("Memory store unavailable.");
+        const std::string key = args["key"].as_string("");
+        if (!memory_->remove(key)) return fail_exec("Memory not found: " + key);
+        exec.output = "Deleted memory '" + key + "'.";
+        return exec;
+    }
+
+    if (name == "save_artifact") {
+        const std::string dir = fs::join(paths_.outputs, "artifacts");
+        const std::string raw = sanitize_stem(args["filename"].as_string("artifact.txt"), "artifact.txt");
+        auto resolved = resolve_sandbox_path(dir, raw);
+        if (!resolved.ok()) return fail_exec(resolved.status.message);
+        const std::string content = args["content"].as_string("");
+        if (content.size() > 128 * 1024) return fail_exec("Artifact exceeds 128 KiB limit.");
+        const Status mk = fs::ensure_dirs(dir);
+        if (!mk.ok()) return fail_exec(mk.message);
+        const Status wr = fs::write_file_atomic(*resolved, content);
+        if (!wr.ok()) return fail_exec(wr.message);
+        exec.created_file = *resolved;
+        exec.data["kind"] = args["kind"].as_string("text");
+        exec.output = "Artifact saved: " + fs::basename(*resolved) + " (" + std::to_string(content.size()) + " bytes)";
+        return exec;
+    }
+
+    if (name == "chat_message_count") {
+        exec.output = std::to_string(chat_message_count);
+        exec.data["count"] = static_cast<uint64_t>(chat_message_count);
+        return exec;
+    }
+
+    return fail_exec("Unknown tool: " + name);
+}
+
+Json ToolRegistry::openai_tools_schema() const {
+    Json tools = Json::array();
+    for (const auto& s : specs_) {
+        Json fn = Json::object();
+        fn["name"] = s.name;
+        fn["description"] = s.description;
+        fn["parameters"] = s.parameters_schema;
+        Json tool = Json::object();
+        tool["type"] = "function";
+        tool["function"] = std::move(fn);
+        tools.push_back(std::move(tool));
+    }
+    return tools;
+}
+
+std::string ToolRegistry::compact_prompt_catalog() const {
+    return "Tools (use <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call>):\n"
+           "generate_pdf(filename,title,markdown)\n"
+           "generate_image(prompt,preset)\n"
+           "generate_video(preset,title,frames,fps)\n"
+           "generate_audio(mode,content,duration_s)\n"
+           "run_lua(code)\n"
+           "calculate(expression)\n"
+           "workspace_list(area,subdir)\n"
+           "workspace_read(path)\n"
+           "workspace_write(path,content)\n"
+           "workspace_search(query)\n"
+           "memory_save(key,value)\n"
+           "memory_list()\n"
+           "memory_delete(key)\n"
+           "save_artifact(filename,content,kind)";
+}
+
+}  // namespace tn

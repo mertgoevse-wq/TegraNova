@@ -43,6 +43,12 @@ struct Settings {
     std::string last_model;
     std::string download_dir;  // empty = <data>/downloads
 
+    std::string compute_mode = "cpu";  // cpu | hybrid_exp | gpu_exp
+    bool tools_enabled = true;
+    bool memory_enabled = true;
+    std::string persona = "agent";
+    bool show_thinking = false;
+
     Json extra = Json::object();
 
     Json to_json() const;

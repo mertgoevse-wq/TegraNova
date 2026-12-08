@@ -54,6 +54,7 @@ class Font;
 
 class Canvas {
 public:
+    Canvas() = default;
     Canvas(int width, int height);
 
     int width() const { return width_; }

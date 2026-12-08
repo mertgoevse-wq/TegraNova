@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "tn/agent.hpp"
 #include "tn/api.hpp"
 #include "tn/benchmark.hpp"
 #include "tn/chat.hpp"
@@ -26,15 +27,21 @@
 #include "tn/fs.hpp"
 #include "tn/http.hpp"
 #include "tn/hub_search.hpp"
+#include "tn/hybrid.hpp"
 #include "tn/json.hpp"
 #include "tn/library.hpp"
 #include "tn/log.hpp"
+#include "tn/media.hpp"
+#include "tn/memory_store.hpp"
+#include "tn/pdf.hpp"
 #include "tn/platform.hpp"
 #include "tn/sandbox.hpp"
 #include "tn/smoke_test.hpp"
 #include "tn/studio_image.hpp"
+#include "tn/tools.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
+#include "audio_out.hpp"
 #include "gpu_probe.hpp"
 
 namespace {
@@ -71,6 +78,22 @@ float g_cloud_scroll = 0;
 std::vector<std::string> g_images;
 size_t g_image_selection = 0;
 std::unique_ptr<StudioRaster> g_image_preview;
+MemoryStore g_memory;
+SwitchGpuAccelerator g_gpu_accel;
+std::vector<std::string> g_audio_files;
+size_t g_audio_selection = 0;
+bool g_audio_playing = false;
+int g_audio_preset_idx = 0;
+int g_image_preset_idx = 0;
+std::vector<std::string> g_video_clips;
+size_t g_video_selection = 0;
+std::vector<StudioRaster> g_video_frames;
+size_t g_video_frame_index = 0;
+bool g_video_playing = false;
+uint64_t g_video_last_tick_ns = 0;
+std::vector<std::string> g_doc_files;
+size_t g_doc_selection = 0;
+std::vector<std::string> g_artifact_files;
 const HardwareProfile* g_hw = nullptr;
 const Paths* g_paths = nullptr;
 const Settings* g_settings = nullptr;
@@ -221,6 +244,27 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     g_state.image_count = g_images.size();
     g_state.image_index = g_image_selection;
     if (!g_images.empty()) g_state.image_filename = g_images[g_image_selection];
+    g_state.audio_files = g_audio_files;
+    g_state.audio_selection = g_audio_selection;
+    g_state.audio_playing = g_audio_playing;
+    g_state.video_clips = g_video_clips;
+    g_state.video_selection = g_video_selection;
+    g_state.video_frame_count = g_video_frames.size();
+    g_state.video_frame_index = g_video_frames.empty() ? 0 : (g_video_frame_index % g_video_frames.size());
+    g_state.video_preview = g_video_frames.empty() ? nullptr : &g_video_frames[g_state.video_frame_index];
+    g_state.video_playing = g_video_playing;
+    g_state.doc_files = g_doc_files;
+    g_state.doc_selection = g_doc_selection;
+    g_state.artifact_files = g_artifact_files;
+    g_state.memory_items.clear();
+    for (const auto& entry : g_memory.entries()) {
+        g_state.memory_items.push_back(entry.key + ": " + entry.value);
+    }
+    g_state.persona = settings.persona;
+    g_state.compute_mode = compute_mode_label(parse_compute_mode(settings.compute_mode));
+    g_state.tools_enabled = settings.tools_enabled;
+    g_state.memory_enabled = settings.memory_enabled;
+    g_state.show_thinking = settings.show_thinking;
     g_models_scanned = true;
     if (!notice_before.empty()) {
         g_state.notice = notice_before;
@@ -501,8 +545,39 @@ tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, con
     Engine::Options opts;
     opts.n_ctx = settings.context;
     opts.n_threads = settings.threads;  // 0 uses every core allowed by Horizon
-    TN_INFO("engine", "Loading CPU model (%llu bytes, context %u)",
-            static_cast<unsigned long long>(fs::file_size(path)), static_cast<unsigned>(opts.n_ctx));
+
+    const ComputeMode mode = parse_compute_mode(settings.compute_mode);
+    if (mode != ComputeMode::CpuOnly) {
+        auto facts = ModelFacts::inspect(path);
+        ModelInfo info;
+        if (facts.ok()) {
+            info.n_layer = facts->n_layer;
+            info.weight_bytes = fs::file_size(path);
+            info.kv_bytes = kv_cache_bytes(facts->n_layer, facts->n_head_kv, facts->head_dim, settings.context);
+        }
+        const HybridPlan plan = plan_hybrid_execution(info, hw, mode);
+        if (plan.gpu_layers > 0) {
+            std::string gpu_reason;
+            if (g_gpu_accel.is_ready() || g_gpu_accel.initialize(&gpu_reason)) {
+                opts.gpu_layers = plan.gpu_layers;
+                opts.matvec_accelerator = [](uint32_t, const char*, gguf::TensorType type, const uint8_t* w,
+                                             uint64_t rows, uint64_t cols, const float* x, float* y) {
+                    return g_gpu_accel.matvec(type, w, rows, cols, x, y);
+                };
+                TN_INFO("gpu", "Experimental deko3d offload enabled (%u/%u layers): %s",
+                        static_cast<unsigned>(plan.gpu_layers), static_cast<unsigned>(info.n_layer),
+                        gpu_reason.c_str());
+            } else {
+                TN_WARN("gpu", "deko3d init skipped, falling back to CPU: %s", gpu_reason.c_str());
+                g_state.notice = "GPU parity skipped (" + gpu_reason + "), using CPU";
+                g_state.notice_tone = "warn";
+            }
+        }
+    }
+
+    TN_INFO("engine", "Loading model (%llu bytes, context %u, gpu_layers %u)",
+            static_cast<unsigned long long>(fs::file_size(path)), static_cast<unsigned>(opts.n_ctx),
+            static_cast<unsigned>(opts.gpu_layers));
     auto loaded = Engine::load(path, opts, &hw);
     if (!loaded.ok()) TN_ERROR("engine", "Model load failed (%s)", code_name(loaded.status.code));
     else TN_INFO("engine", "Model loaded");
@@ -527,105 +602,197 @@ int console_ui(const HardwareProfile& hw) {
     return 0;
 }
 
+void scan_audio(const Paths& paths, const std::string& selected = "") {
+    const std::string dir = fs::join(paths.outputs, "audio");
+    const auto entries = fs::list_dir(dir);
+    g_audio_files.clear();
+    g_audio_selection = 0;
+    if (!entries.ok()) return;
+    for (const auto& e : *entries) {
+        if (fs::extension(e) == "wav" && !fs::is_dir(fs::join(dir, e))) g_audio_files.push_back(e);
+    }
+    std::sort(g_audio_files.begin(), g_audio_files.end());
+    if (!selected.empty()) {
+        for (size_t i = 0; i < g_audio_files.size(); ++i) {
+            if (g_audio_files[i] == selected) {
+                g_audio_selection = i;
+                break;
+            }
+        }
+    }
+}
+
+void load_selected_video(const Paths& paths) {
+    g_video_frames.clear();
+    g_video_frame_index = 0;
+    g_video_playing = false;
+    if (g_video_clips.empty()) return;
+    g_video_selection = g_video_selection % g_video_clips.size();
+    const std::string frames_dir = fs::join(fs::join(paths.outputs, "frames"), g_video_clips[g_video_selection]);
+    auto frames = load_video_clip_frames(frames_dir, 48);
+    if (frames.ok()) g_video_frames = std::move(*frames);
+}
+
+void scan_videos(const Paths& paths, const std::string& selected_clip = "") {
+    const std::string dir = fs::join(paths.outputs, "videos");
+    const auto entries = fs::list_dir(dir);
+    g_video_clips.clear();
+    g_video_selection = 0;
+    if (entries.ok()) {
+        for (const auto& e : *entries) {
+            if (fs::extension(e) == "gif") g_video_clips.push_back(fs::stem(e));
+        }
+        std::sort(g_video_clips.begin(), g_video_clips.end());
+    }
+    if (!selected_clip.empty()) {
+        for (size_t i = 0; i < g_video_clips.size(); ++i) {
+            if (g_video_clips[i] == selected_clip) {
+                g_video_selection = i;
+                break;
+            }
+        }
+    }
+    load_selected_video(paths);
+}
+
+void scan_docs_and_artifacts(const Paths& paths) {
+    g_doc_files.clear();
+    if (auto docs = fs::list_dir(fs::join(paths.outputs, "documents")); docs.ok()) {
+        for (const auto& f : *docs) {
+            const auto ext = fs::extension(f);
+            if (ext == "pdf" || ext == "md" || ext == "txt") g_doc_files.push_back(f);
+        }
+        std::sort(g_doc_files.begin(), g_doc_files.end());
+    }
+    if (g_doc_selection >= g_doc_files.size()) g_doc_selection = 0;
+
+    g_artifact_files.clear();
+    if (auto arts = fs::list_dir(fs::join(paths.outputs, "artifacts")); arts.ok()) {
+        for (const auto& f : *arts) {
+            if (!f.empty() && f.front() != '.') g_artifact_files.push_back(f);
+        }
+        std::sort(g_artifact_files.begin(), g_artifact_files.end());
+    }
+}
+
 void generate_reply(Canvas& canvas, const Paths& paths) {
     if (!g_engine) return;
-    GenerationParams params;
-    params.max_tokens = 160;
-    params.temperature = 0.7f;
-    params.top_p = 0.95f;
-    params.repeat_penalty = 1.1f;
-    // Trim history to what the context can hold, newest turns first. Without
-    // this a long conversation eventually fails forever and the broken state is
-    // even persisted to session.json.
-    std::vector<ChatMessage> messages;
-    messages.push_back({"system", kChatSystemPrompt});
-    // A tiny context must not produce a request that cannot fit: shrink the
-    // generation reserve first, then refuse with a clear message.
-    if (params.max_tokens > static_cast<int32_t>(g_engine->n_ctx()) / 3) {
-        params.max_tokens = static_cast<int32_t>(g_engine->n_ctx()) / 3;
-    }
-    int budget = static_cast<int>(g_engine->n_ctx()) - params.max_tokens - 4;
-    std::vector<ChatMessage> history;
-    for (const auto& m : g_chat)
-        if (m.role == "user" || m.role == "assistant") history.push_back(ChatMessage{m.role, m.text});
-    // Measure the *formatted* prompt, template wrappers included; the helper
-    // keeps the newest message even when it has to truncate it.
-    auto count_tokens = [&](const std::vector<ChatMessage>& candidate) {
-        std::vector<ChatMessage> all;
-        all.reserve(candidate.size() + 1);
-        all.push_back(messages.front());
-        all.insert(all.end(), candidate.begin(), candidate.end());
-        return static_cast<int>(g_engine->tokenizer()
-                                    .encode(g_engine->chat_template().format(all), true)
-                                    .size());
-    };
-    bool dropped = false;
-    const std::vector<ChatMessage> tail = trim_chat_history(history, count_tokens, budget, &dropped);
-    if (tail.empty()) {
-        TN_WARN("engine", "Insufficient chat context (budget %d tokens)", budget);
-        g_state.notice = "Context window too small for this conversation - increase it in Settings";
-        g_state.notice_tone = "danger";
-        refresh_state(*g_hw, *g_paths, *g_settings);
+    const Settings& cfg = *g_settings;
+    ToolRegistry registry(paths, &g_memory);
+    const std::string mem_prompt = cfg.memory_enabled ? g_memory.format_for_prompt() : std::string();
+    const std::string sys_prompt =
+        persona_system_prompt(cfg.persona, cfg.tools_enabled, mem_prompt, registry.compact_prompt_catalog());
+
+    for (int tool_step = 0; tool_step < 3; ++tool_step) {
+        GenerationParams params;
+        params.max_tokens = 180;
+        params.temperature = static_cast<float>(cfg.temperature);
+        params.top_p = static_cast<float>(cfg.top_p);
+        params.top_k = cfg.top_k;
+        params.repeat_penalty = static_cast<float>(cfg.repeat_penalty);
+
+        std::vector<ChatMessage> messages;
+        messages.push_back({"system", sys_prompt});
+        if (params.max_tokens > static_cast<int32_t>(g_engine->n_ctx()) / 3) {
+            params.max_tokens = static_cast<int32_t>(g_engine->n_ctx()) / 3;
+        }
+        int budget = static_cast<int>(g_engine->n_ctx()) - params.max_tokens - 4;
+        std::vector<ChatMessage> history;
+        for (const auto& m : g_chat)
+            if (m.role == "user" || m.role == "assistant") history.push_back(ChatMessage{m.role, m.text});
+        auto count_tokens = [&](const std::vector<ChatMessage>& candidate) {
+            std::vector<ChatMessage> all;
+            all.reserve(candidate.size() + 1);
+            all.push_back(messages.front());
+            all.insert(all.end(), candidate.begin(), candidate.end());
+            return static_cast<int>(g_engine->tokenizer()
+                                        .encode(g_engine->chat_template().format(all), true)
+                                        .size());
+        };
+        bool dropped = false;
+        const std::vector<ChatMessage> tail = trim_chat_history(history, count_tokens, budget, &dropped);
+        if (tail.empty()) {
+            TN_WARN("engine", "Insufficient chat context (budget %d tokens)", budget);
+            g_state.notice = "Context window too small for this conversation - increase it in Settings";
+            g_state.notice_tone = "danger";
+            refresh_state(*g_hw, *g_paths, *g_settings);
+            draw_frame(canvas);
+            return;
+        }
+        messages.insert(messages.end(), tail.begin(), tail.end());
+        const std::string prompt = g_engine->chat_template().format(messages);
+        g_chat_scroll = 0;
+        g_chat.push_back(UiChatMessage{"assistant", "", ""});
+        g_generating = true;
+        g_state.chat = g_chat;
+        g_state.notice = dropped ? "Generating (older turns dropped)... B cancels" : "generating... B cancels";
+        g_state.notice_tone = dropped ? "warn" : "info";
         draw_frame(canvas);
-        return;
-    }
-    messages.insert(messages.end(), tail.begin(), tail.end());
-    const std::string prompt = g_engine->chat_template().format(messages);
-    g_chat_scroll = 0;
-    g_chat.push_back(UiChatMessage{"assistant", "", ""});
-    g_generating = true;
-    g_state.chat = g_chat;
-    g_state.notice = dropped ? "Generating (older turns dropped)... B cancels" : "generating... B cancels";
-    g_state.notice_tone = dropped ? "warn" : "info";
-    draw_frame(canvas);
-    uint64_t last_draw = 0;
-    TN_INFO("engine", "Starting chat generation (up to %d tokens)", params.max_tokens);
-    auto stats = g_engine->generate_text(
-        prompt, params,
-        [&](int32_t, const std::string& piece) {
-            g_chat.back().text += piece;
-            // Only touch the transcript while generating. Calling refresh_state()
-            // here would rescan the SD card and inspect every GGUF per token.
-            const uint64_t now = Clock::monotonic_ns();
-            if (now - last_draw >= 200ull * 1000 * 1000) {
-                last_draw = now;
-                g_state.chat = g_chat;
-                draw_frame(canvas);
+        uint64_t last_draw = 0;
+        TN_INFO("engine", "Starting chat generation (up to %d tokens)", params.max_tokens);
+        auto stats = g_engine->generate_text(
+            prompt, params,
+            [&](int32_t, const std::string& piece) {
+                g_chat.back().text += piece;
+                const uint64_t now = Clock::monotonic_ns();
+                if (now - last_draw >= 200ull * 1000 * 1000) {
+                    last_draw = now;
+                    g_state.chat = g_chat;
+                    draw_frame(canvas);
+                }
+                return true;
+            },
+            true,
+            [] {
+                padUpdate(&g_pad);
+                return !appletMainLoop() || (padGetButtonsDown(&g_pad) & HidNpadButton_B) != 0;
+            });
+        if (stats.ok() && !g_chat.back().text.empty()) g_session.add("assistant", g_chat.back().text);
+        if (stats.ok() && stats->cancelled) {
+            TN_INFO("engine", "Generation cancelled after %u tokens", stats->generated_tokens);
+            if (g_chat.back().text.empty()) g_chat.back().text = "(cancelled)";
+            g_chat.back().meta = "cancelled";
+            char done[96];
+            std::snprintf(done, sizeof(done), "Cancelled after %u tokens", stats->generated_tokens);
+            g_state.notice = done;
+            g_state.notice_tone = "warn";
+            break;
+        } else if (stats.ok()) {
+            char meta[96];
+            std::snprintf(meta, sizeof(meta), "%.1f tok/s - %u tokens", stats->gen_tokens_per_s(),
+                          stats->generated_tokens);
+            g_chat.back().meta = meta;
+            TN_INFO("engine", "generated %u tokens at %.2f tok/s", stats->generated_tokens, stats->gen_tokens_per_s());
+            char done[96];
+            std::snprintf(done, sizeof(done), "Generated %u tokens at %.1f tok/s", stats->generated_tokens,
+                          stats->gen_tokens_per_s());
+            g_state.notice = done;
+            g_state.notice_tone = "success";
+        } else {
+            TN_ERROR("engine", "Generation failed (%s)", code_name(stats.status.code));
+            g_chat.back().text = "Error: " + stats.status.message;
+            g_chat.back().meta = "failed";
+            g_state.notice = stats.status.message;
+            g_state.notice_tone = "danger";
+            break;
+        }
+
+        const auto calls = cfg.tools_enabled ? extract_local_tool_calls(g_chat.back().text)
+                                             : std::vector<ParsedToolCall>{};
+        if (calls.empty() || tool_step == 2) break;
+
+        std::string tool_summary;
+        for (const auto& call : calls) {
+            const auto exec = registry.execute(call.name, call.arguments, g_chat.size());
+            tool_summary += "[Tool " + call.name + "] " + exec.output + "\n";
+            if (!exec.created_file.empty()) {
+                scan_docs_and_artifacts(paths);
+                scan_audio(paths);
+                scan_videos(paths);
             }
-            return true;
-        },
-        true,
-        [] {
-            // Poll the pad while the engine is busy; the engine checks this
-            // during prompt processing as well, so B works before token one.
-            padUpdate(&g_pad);
-            return !appletMainLoop() || (padGetButtonsDown(&g_pad) & HidNpadButton_B) != 0;
-        });
-    if (stats.ok() && !g_chat.back().text.empty()) g_session.add("assistant", g_chat.back().text);
-    if (stats.ok() && stats->cancelled) {
-        TN_INFO("engine", "Generation cancelled after %u tokens", stats->generated_tokens);
-        if (g_chat.back().text.empty()) g_chat.back().text = "(cancelled)";
-        g_chat.back().meta = "cancelled";
-        char done[96];
-        std::snprintf(done, sizeof(done), "Cancelled after %u tokens", stats->generated_tokens);
-        g_state.notice = done;
-        g_state.notice_tone = "warn";
-    } else if (stats.ok()) {
-        char meta[96];
-        std::snprintf(meta, sizeof(meta), "%.1f tok/s - %u tokens", stats->gen_tokens_per_s(), stats->generated_tokens);
-        g_chat.back().meta = meta;
-        TN_INFO("engine", "generated %u tokens at %.2f tok/s", stats->generated_tokens, stats->gen_tokens_per_s());
-        char done[96];
-        std::snprintf(done, sizeof(done), "Generated %u tokens at %.1f tok/s", stats->generated_tokens,
-                      stats->gen_tokens_per_s());
-        g_state.notice = done;
-        g_state.notice_tone = "success";
-    } else {
-        TN_ERROR("engine", "Generation failed (%s)", code_name(stats.status.code));
-        g_chat.back().text = "Error: " + stats.status.message;
-        g_chat.back().meta = "failed";
-        g_state.notice = stats.status.message;
-        g_state.notice_tone = "danger";
+        }
+        g_session.add("user", "Tool output:\n" + tool_summary);
+        g_chat.push_back(UiChatMessage{"system", tool_summary, "tool"});
     }
     g_generating = false;
     save_chat(paths);
@@ -888,7 +1055,7 @@ void select_cloud_provider(bool next) {
     g_cloud_scroll = 0;
 }
 
-void send_cloud_message(Canvas& canvas, const Paths& paths) {
+void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) {
     const auto& provider = studio_cloud_provider(g_cloud_selection);
     Credentials creds;
     const auto loaded = creds.load(fs::join(paths.config, "credentials.json"));
@@ -898,32 +1065,71 @@ void send_cloud_message(Canvas& canvas, const Paths& paths) {
     if (key.empty() && !kilo)
         return show_error(Status(Code::Auth, std::string("config/credentials.json → cloud_keys → ") + provider.id));
 
-    const std::string text = ask_text(std::string("Send to ") + provider.id + " (online)");
+    const std::string text = ask_text(std::string("Send to ") + provider.id + " (online or /command)");
     if (text.empty()) return;
+
+    ToolRegistry registry(paths, &g_memory);
+    std::vector<std::pair<std::string, std::string>> pairs;
+    for (const auto& m : g_cloud_messages) pairs.emplace_back(m.role, m.text);
+    const auto slash = dispatch_slash_command(text, paths, registry, g_memory, pairs, &settings.persona);
+    std::string prompt_text = text;
+    if (slash.handled) {
+        save_settings(settings, paths);
+        if (!slash.created_file.empty()) {
+            scan_docs_and_artifacts(paths);
+            scan_audio(paths);
+            scan_videos(paths);
+        }
+        if (!slash.should_send_to_llm) {
+            g_cloud_messages.push_back({"user", text, ""});
+            g_cloud_messages.push_back({"assistant", slash.response_text, "slash"});
+            g_cloud_scroll = 0;
+            g_state.notice = slash.notice;
+            g_state.notice_tone = "success";
+            return;
+        }
+        prompt_text = slash.rewritten_prompt;
+    }
+
     std::vector<ChatMessage> messages;
-    size_t bytes = text.size();
-    for (size_t i = g_cloud_messages.size(); i >= 2 && messages.size() < 30; i -= 2) {
+    const std::string mem_prompt = settings.memory_enabled ? g_memory.format_for_prompt() : std::string();
+    messages.push_back({"system", persona_system_prompt(settings.persona, false, mem_prompt, "")});
+    size_t bytes = prompt_text.size() + messages.front().content.size();
+    std::vector<ChatMessage> tail;
+    for (size_t i = g_cloud_messages.size(); i >= 2 && tail.size() < 30; i -= 2) {
         const auto& answer = g_cloud_messages[i - 1];
         const auto& question = g_cloud_messages[i - 2];
         const size_t turn_size = answer.text.size() + question.text.size();
         if (turn_size > 65536 - bytes) break;
         bytes += turn_size;
-        messages.push_back({answer.role, answer.text});
-        messages.push_back({question.role, question.text});
+        tail.push_back({answer.role, answer.text});
+        tail.push_back({question.role, question.text});
     }
-    std::reverse(messages.begin(), messages.end());
-    messages.push_back({"user", text});
+    std::reverse(tail.begin(), tail.end());
+    messages.insert(messages.end(), tail.begin(), tail.end());
+    messages.push_back({"user", prompt_text});
     g_state.notice = std::string("HTTPS → ") + provider.id + " …";
     g_state.notice_tone = "info";
     draw_frame(canvas);
     auto transport = make_http_transport();
-    auto answer = cloud_chat(*transport, provider, g_cloud_model, key, messages, 512);
+    std::vector<ToolExecution> tool_log;
+    auto answer = settings.tools_enabled
+                      ? cloud_chat_agent(*transport, provider, g_cloud_model, key, messages, 512, registry, &tool_log, 4)
+                      : cloud_chat(*transport, provider, g_cloud_model, key, messages, 512);
     if (!answer.ok()) return show_error(answer.status);
+    for (const auto& t : tool_log) {
+        if (!t.created_file.empty()) {
+            scan_docs_and_artifacts(paths);
+            scan_audio(paths);
+            scan_videos(paths);
+        }
+    }
     if (g_cloud_messages.size() >= 32) g_cloud_messages.erase(g_cloud_messages.begin(), g_cloud_messages.begin() + 2);
     g_cloud_messages.push_back({"user", text, ""});
     g_cloud_messages.push_back({"assistant", std::move(*answer), g_cloud_model});
     g_cloud_scroll = 0;
-    g_state.notice.clear();
+    g_state.notice = tool_log.empty() ? std::string() : ("Tools ran: " + std::to_string(tool_log.size()));
+    g_state.notice_tone = tool_log.empty() ? "info" : "success";
 }
 
 void open_gallery_image(const Paths& paths) {
@@ -982,6 +1188,118 @@ void request_gallery_image(Canvas& canvas, const Paths& paths) {
     g_image_selection = static_cast<size_t>(std::find(g_images.begin(), g_images.end(), filename) - g_images.begin());
     g_image_preview = std::make_unique<StudioRaster>(std::move(*preview));
     g_state.notice = filename;
+    g_state.notice_tone = "success";
+}
+
+void generate_offline_image(Canvas& canvas, const Paths& paths) {
+    static const char* kPresets[] = {"aurora", "sunset", "nebula", "terrain", "fractal",
+                                     "circuit", "poster", "chart", "pixel_art"};
+    const char* suggested = kPresets[g_image_preset_idx % 9];
+    const auto prompt = ask_text("Offline procedural art prompt or preset", suggested);
+    if (prompt.empty()) return;
+    ++g_image_preset_idx;
+    g_state.notice = "Rendering procedural PNG offline …";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    ImageGenRequest req;
+    req.prompt = prompt;
+    req.preset = "auto";
+    req.width = 512;
+    req.height = 512;
+    auto res = generate_local_image(paths, req);
+    if (!res.ok()) return show_error(res.status);
+    scan_gallery(paths, fs::basename(res->path));
+    g_state.notice = fs::basename(res->path) + " (" + res->preset + ")";
+    g_state.notice_tone = "success";
+}
+
+void generate_offline_video(Canvas& canvas, const Paths& paths, bool ken_burns) {
+    VideoGenRequest req;
+    if (ken_burns) {
+        if (g_images.empty())
+            return show_error(Status(Code::NotFound, "Generate or add an image in Image Studio first."));
+        req.preset = "ken_burns";
+        req.source_image = fs::join(fs::join(paths.outputs, "images"), g_images[g_image_selection]);
+        req.title = g_images[g_image_selection];
+    } else {
+        const auto prompt = ask_text("Preset (aurora, plasma, starfield, orbit, matrix, title_card)", "aurora");
+        if (prompt.empty()) return;
+        const auto space = prompt.find(' ');
+        if (space == std::string::npos) {
+            req.preset = prompt;
+            req.title = "TegraNova Stage A";
+        } else {
+            req.preset = prompt.substr(0, space);
+            req.title = prompt.substr(space + 1);
+        }
+    }
+    req.width = 320;
+    req.height = 180;
+    req.frames = 20;
+    req.fps = 12;
+    g_state.notice = "Rendering Stage-A GIF89a + PNG frames …";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    auto res = generate_local_video(paths, req);
+    if (!res.ok()) return show_error(res.status);
+    scan_videos(paths, fs::stem(res->gif_path));
+    g_video_playing = !g_video_frames.empty();
+    g_video_last_tick_ns = Clock::monotonic_ns();
+    g_state.notice = fs::basename(res->gif_path) + " (" + std::to_string(res->frames) + " frames)";
+    g_state.notice_tone = "success";
+}
+
+void generate_offline_audio(Canvas& canvas, const Paths& paths, bool quick_preset) {
+    static const struct { const char* mode; const char* content; } kQuick[] = {
+        {"melody", "C4 E4 G4 C5 G4 E4 C4"},
+        {"sfx", "coin"},
+        {"ambient", "rain"},
+        {"speech", "hello tegranova switch"},
+    };
+    AudioGenRequest req;
+    if (quick_preset) {
+        const auto& q = kQuick[g_audio_preset_idx % 4];
+        ++g_audio_preset_idx;
+        req.mode = q.mode;
+        req.content = q.content;
+    } else {
+        const auto line = ask_text("Audio ('melody C4 E4 G4', 'sfx coin', 'ambient rain', 'speech hi')",
+                                   "melody C4 E4 G4 C5");
+        if (line.empty()) return;
+        const auto sp = line.find(' ');
+        if (sp == std::string::npos) {
+            req.mode = "sfx";
+            req.content = line;
+        } else {
+            req.mode = line.substr(0, sp);
+            req.content = line.substr(sp + 1);
+        }
+    }
+    g_state.notice = "Synthesizing 16-bit WAV …";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    auto res = generate_local_audio(paths, req);
+    if (!res.ok()) return show_error(res.status);
+    scan_audio(paths, fs::basename(res->path));
+    g_state.notice = fs::basename(res->path) + " (" + res->mode + ")";
+    g_state.notice_tone = "success";
+}
+
+void play_selected_audio(Canvas& canvas, const Paths& paths) {
+    if (g_audio_files.empty()) return;
+    const std::string wav_path = fs::join(fs::join(paths.outputs, "audio"), g_audio_files[g_audio_selection]);
+    g_audio_playing = true;
+    g_state.notice = "Playing " + g_audio_files[g_audio_selection] + " (B stops) …";
+    g_state.notice_tone = "info";
+    refresh_state(*g_hw, *g_paths, *g_settings);
+    draw_frame(canvas);
+    const Status st = play_wav_on_switch(wav_path, [] {
+        padUpdate(&g_pad);
+        return !appletMainLoop() || (padGetButtonsDown(&g_pad) & HidNpadButton_B) != 0;
+    });
+    g_audio_playing = false;
+    if (!st.ok()) return show_error(st);
+    g_state.notice = "Finished " + g_audio_files[g_audio_selection];
     g_state.notice_tone = "success";
 }
 
@@ -1051,6 +1369,10 @@ int main(int argc, char** argv) {
     }
     scan_models(paths);
     scan_loras(paths);
+    g_memory.load(fs::join(paths.config, "memory.json"));
+    scan_audio(paths);
+    scan_videos(paths);
+    scan_docs_and_artifacts(paths);
     TN_INFO("library", "Discovered %zu models and %zu adapters", g_model_paths.size(), g_lora_files.size());
     const auto template_dir = fs::join(paths.root, "extensions");
     const auto templates = fs::list_dir(template_dir);
@@ -1113,6 +1435,14 @@ int main(int argc, char** argv) {
         padUpdate(&g_pad);
         api_service();
         if (tick_notice(g_state, Clock::monotonic_ns())) draw_frame(canvas);
+        if (g_screen == Screen::Video && g_video_playing && g_video_frames.size() > 1) {
+            const uint64_t now_ns = Clock::monotonic_ns();
+            if (now_ns - g_video_last_tick_ns >= 83ull * 1000 * 1000) {
+                g_video_last_tick_ns = now_ns;
+                g_video_frame_index = (g_video_frame_index + 1) % g_video_frames.size();
+                dirty = true;
+            }
+        }
         const u64 down = padGetButtonsDown(&g_pad);
         if (down & HidNpadButton_Plus) {
             running = false;
@@ -1170,6 +1500,9 @@ int main(int argc, char** argv) {
                 save_settings(settings, paths);
             }
             if (g_screen == Screen::Image && previous_screen != Screen::Image) scan_gallery(paths);
+            if (g_screen == Screen::Video && previous_screen != Screen::Video) scan_videos(paths);
+            if (g_screen == Screen::Audio && previous_screen != Screen::Audio) scan_audio(paths);
+            if (g_screen == Screen::Tools && previous_screen != Screen::Tools) scan_docs_and_artifacts(paths);
             if (g_screen == Screen::Civitai && previous_screen != Screen::Civitai && g_civitai_rows.empty())
                 search_hub(canvas, paths, settings, false);
             dirty = true;
@@ -1202,7 +1535,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            if (in.x) send_cloud_message(canvas, paths);
+            if (in.x) send_cloud_message(canvas, paths, settings);
             if (down & (HidNpadButton_ZL | HidNpadButton_ZR))
                 g_cloud_scroll = std::max(0.0f, g_cloud_scroll + ((down & HidNpadButton_ZL) ? 250.0f : -250.0f));
             if (down != 0) dirty = true;
@@ -1215,6 +1548,91 @@ int main(int argc, char** argv) {
                 open_gallery_image(paths);
             }
             if (in.x) request_gallery_image(canvas, paths);
+            if (down & HidNpadButton_Y) generate_offline_image(canvas, paths);
+            if (down != 0) dirty = true;
+        }
+
+        if (previous_screen == g_screen && g_screen == Screen::Video) {
+            if (in.x) generate_offline_video(canvas, paths, false);
+            if (down & HidNpadButton_Y) generate_offline_video(canvas, paths, true);
+            if (in.a && !g_video_frames.empty()) {
+                g_video_playing = !g_video_playing;
+                g_video_last_tick_ns = Clock::monotonic_ns();
+            }
+            if ((in.l || in.r) && !g_video_clips.empty()) {
+                g_video_selection = (g_video_selection + (in.r ? 1 : g_video_clips.size() - 1)) % g_video_clips.size();
+                load_selected_video(paths);
+            }
+            if (down != 0) dirty = true;
+        }
+
+        if (previous_screen == g_screen && g_screen == Screen::Audio) {
+            if (in.x) generate_offline_audio(canvas, paths, false);
+            if (down & HidNpadButton_Y) generate_offline_audio(canvas, paths, true);
+            if (in.a && !g_audio_files.empty()) play_selected_audio(canvas, paths);
+            if ((in.l || in.r) && !g_audio_files.empty()) {
+                g_audio_selection = (g_audio_selection + (in.r ? 1 : g_audio_files.size() - 1)) % g_audio_files.size();
+            }
+            if (down != 0) dirty = true;
+        }
+
+        if (previous_screen == g_screen && g_screen == Screen::Tools) {
+            ToolRegistry registry(paths, &g_memory);
+            if (in.x) {
+                const auto text = ask_text("PDF content (Markdown)", "# TegraNova Notes\n\n- Offline PDF 1.4", true);
+                if (!text.empty()) {
+                    Json args = Json::object();
+                    args["filename"] = "doc-" + std::to_string(Clock::monotonic_ns() % 1000000ULL) + ".pdf";
+                    args["title"] = "TegraNova Document";
+                    args["markdown"] = text;
+                    const auto exec = registry.execute("generate_pdf", args, g_chat.size());
+                    g_state.notice = exec.output;
+                    g_state.notice_tone = exec.ok ? "success" : "danger";
+                    scan_docs_and_artifacts(paths);
+                }
+            }
+            if (down & HidNpadButton_Y) {
+                std::vector<std::pair<std::string, std::string>> pairs;
+                for (const auto& m : g_chat) pairs.emplace_back(m.role, m.text);
+                const std::string pdf_path = fs::join(
+                    fs::join(paths.outputs, "documents"),
+                    "chat-" + std::to_string(Clock::monotonic_ns() % 1000000ULL) + ".pdf");
+                auto pdf = export_chat_to_pdf(pdf_path, "TegraNova Chat Export", pairs);
+                if (pdf.ok()) {
+                    g_state.notice = "Exported " + fs::basename(pdf->path);
+                    g_state.notice_tone = "success";
+                    scan_docs_and_artifacts(paths);
+                } else {
+                    show_error(pdf.status);
+                }
+            }
+            if (in.a) {
+                const auto mem_line = ask_text("Save memory (format 'key: value')");
+                if (!mem_line.empty()) {
+                    const auto sep = mem_line.find_first_of(": ");
+                    const std::string k = sep == std::string::npos ? std::string("note") : mem_line.substr(0, sep);
+                    std::string v = sep == std::string::npos ? mem_line : mem_line.substr(sep + 1);
+                    while (!v.empty() && (v.front() == ' ' || v.front() == ':')) v.erase(v.begin());
+                    const Status st = g_memory.upsert(k, v);
+                    g_state.notice = st.ok() ? ("Saved memory: " + k) : st.message;
+                    g_state.notice_tone = st.ok() ? "success" : "danger";
+                }
+            }
+            if (down & HidNpadButton_ZL) g_screen = Screen::Sandbox;
+            if (down & HidNpadButton_ZR) {
+                const auto note = ask_text("Workspace note content", "", true);
+                if (!note.empty()) {
+                    Json args = Json::object();
+                    args["path"] = "note-" + std::to_string(Clock::monotonic_ns() % 1000000ULL) + ".md";
+                    args["content"] = note;
+                    const auto exec = registry.execute("workspace_write", args, g_chat.size());
+                    g_state.notice = exec.output;
+                    g_state.notice_tone = exec.ok ? "success" : "danger";
+                }
+            }
+            if ((in.l || in.r) && !g_doc_files.empty()) {
+                g_doc_selection = (g_doc_selection + (in.r ? 1 : g_doc_files.size() - 1)) % g_doc_files.size();
+            }
             if (down != 0) dirty = true;
         }
 
@@ -1236,10 +1654,34 @@ int main(int argc, char** argv) {
                 dirty = true;
             }
             if (down & HidNpadButton_X) {
-                const std::string text = ask_text("Message to TegraNova");
+                const std::string text = ask_text("Message or /command (/help for tools)");
                 if (!text.empty()) {
-                    send_message(paths, text);
-                    if (g_engine) generate_reply(canvas, paths);
+                    ToolRegistry registry(paths, &g_memory);
+                    std::vector<std::pair<std::string, std::string>> pairs;
+                    for (const auto& m : g_chat) pairs.emplace_back(m.role, m.text);
+                    const auto slash = dispatch_slash_command(text, paths, registry, g_memory, pairs, &settings.persona);
+                    if (slash.handled) {
+                        save_settings(settings, paths);
+                        if (!slash.created_file.empty()) {
+                            scan_docs_and_artifacts(paths);
+                            scan_audio(paths);
+                            scan_videos(paths);
+                        }
+                        if (!slash.should_send_to_llm) {
+                            send_message(paths, text);
+                            g_session.add("assistant", slash.response_text);
+                            g_chat.push_back({"assistant", slash.response_text, "slash"});
+                            save_chat(paths);
+                            g_state.notice = slash.notice;
+                            g_state.notice_tone = "success";
+                        } else {
+                            send_message(paths, slash.rewritten_prompt);
+                            if (g_engine) generate_reply(canvas, paths);
+                        }
+                    } else {
+                        send_message(paths, text);
+                        if (g_engine) generate_reply(canvas, paths);
+                    }
                 }
                 dirty = true;
             }
@@ -1256,6 +1698,36 @@ int main(int argc, char** argv) {
         if (g_screen == Screen::Settings && in.a) {
             settings.language = next_language(settings.language);
             save_settings(settings, paths);
+            dirty = true;
+        }
+        if (g_screen == Screen::Settings && (down & HidNpadButton_Y)) {
+            if (settings.theme == "midnight") settings.theme = "aurora";
+            else if (settings.theme == "aurora") settings.theme = "paper";
+            else if (settings.theme == "paper") settings.theme = "contrast";
+            else settings.theme = "midnight";
+            save_settings(settings, paths);
+            dirty = true;
+        }
+        if (g_screen == Screen::Settings && in.r) {
+            const ComputeMode next_m = next_compute_mode(parse_compute_mode(settings.compute_mode));
+            settings.compute_mode = compute_mode_name(next_m);
+            save_settings(settings, paths);
+            g_state.notice = std::string("Compute mode: ") + compute_mode_label(next_m) + " (reload model to apply)";
+            g_state.notice_tone = next_m == ComputeMode::CpuOnly ? "info" : "warn";
+            dirty = true;
+        }
+        if (g_screen == Screen::Settings && (down & HidNpadButton_ZL)) {
+            settings.persona = next_persona(settings.persona);
+            save_settings(settings, paths);
+            g_state.notice = "Persona: " + settings.persona;
+            g_state.notice_tone = "info";
+            dirty = true;
+        }
+        if (g_screen == Screen::Settings && (down & HidNpadButton_ZR)) {
+            settings.tools_enabled = !settings.tools_enabled;
+            save_settings(settings, paths);
+            g_state.notice = settings.tools_enabled ? "Agent tools enabled" : "Agent tools disabled";
+            g_state.notice_tone = "info";
             dirty = true;
         }
 

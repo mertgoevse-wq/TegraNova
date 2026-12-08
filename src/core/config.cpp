@@ -34,6 +34,11 @@ Json Settings::to_json() const {
     j["civitai_endpoint"] = civitai_endpoint;
     j["last_model"] = last_model;
     j["download_dir"] = download_dir;
+    j["compute_mode"] = compute_mode;
+    j["tools_enabled"] = tools_enabled;
+    j["memory_enabled"] = memory_enabled;
+    j["persona"] = persona;
+    j["show_thinking"] = show_thinking;
     j["extra"] = extra;
     return j;
 }
@@ -67,6 +72,11 @@ Settings Settings::from_json(const Json& j) {
     s.civitai_endpoint = j["civitai_endpoint"].as_string("https://civitai.com");
     s.last_model = j["last_model"].as_string("");
     s.download_dir = j["download_dir"].as_string("");
+    s.compute_mode = j["compute_mode"].as_string("cpu");
+    s.tools_enabled = j["tools_enabled"].as_bool(true);
+    s.memory_enabled = j["memory_enabled"].as_bool(true);
+    s.persona = j["persona"].as_string("agent");
+    s.show_thinking = j["show_thinking"].as_bool(false);
     s.extra = j["extra"];
     return s;
 }
@@ -105,6 +115,11 @@ Status Settings::validate() {
     // LAN exposure without a token would be an unauthenticated server; the
     // settings screen enforces this and so does validate().
     if (api_lan) api_token_required = true;
+    if (compute_mode != "cpu" && compute_mode != "hybrid_exp" && compute_mode != "gpu_exp") compute_mode = "cpu";
+    if (persona != "agent" && persona != "default" && persona != "coder" && persona != "planner" &&
+        persona != "creative" && persona != "fast") {
+        persona = "agent";
+    }
     if (schema != kStateSchema) schema = kStateSchema;
     return Status::success();
 }
@@ -175,8 +190,10 @@ Status Paths::ensure_all() const {
                                 fs::join(models, "diffusion"), fs::join(models, "video"), fs::join(models, "vision"),
                                 fs::join(models, "embeddings"), fs::join(loras, "llm"), fs::join(loras, "image"),
                                 fs::join(loras, "video"), downloads,   outputs,          fs::join(outputs, "images"),
-                                fs::join(outputs, "videos"), fs::join(outputs, "frames"), chats, logs, diagnostics,
-                                cache,      benchmarks,      fs::join(root, "extensions"), fs::join(root, "workflows")};
+                                fs::join(outputs, "videos"), fs::join(outputs, "frames"), fs::join(outputs, "audio"),
+                                fs::join(outputs, "documents"), fs::join(outputs, "artifacts"),
+                                chats,      logs,        diagnostics, cache,            benchmarks,
+                                fs::join(root, "extensions"), fs::join(root, "workflows"), fs::join(root, "workspace")};
     for (const auto& dir : dirs) {
         Status st = fs::ensure_dirs(dir);
         if (!st.ok()) return st;
