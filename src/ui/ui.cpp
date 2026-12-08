@@ -1,3 +1,6 @@
+// Shared UI shell: Graphite Instrument chrome, Switch hardware keycaps, dashboard, and chat.
+// Styled according to unslop-anything monochrome + brand accent principles (>= 4.5:1 contrast,
+// hairline structural grouping, zero decorative blobs or nested-card clutter).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tn/ui.hpp"
 #include "tn/vkb.hpp"
@@ -5,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include "tn/version.hpp"
 
@@ -25,11 +29,6 @@ constexpr int kIconChip = 10;
 constexpr int kIconGauge = 11;
 constexpr int kIconGear = 12;
 constexpr int kIconTerminal = 13;
-constexpr int kIconPulse = 14;
-constexpr int kIconSearch = 15;
-constexpr int kIconChevron = 16;
-constexpr int kIconCheck = 17;
-constexpr int kIconSpark = 18;
 constexpr int kIconAudio = 19;
 constexpr int kIconTools = 20;
 constexpr int kIconConnectors = 21;
@@ -48,17 +47,22 @@ std::string display_message(const UiChatMessage& message) {
     return text;
 }
 
-[[maybe_unused]] std::string format_bytes(uint64_t bytes) {
-    char buf[64];
-    if (bytes >= 1024ull * 1024 * 1024) {
-        std::snprintf(buf, sizeof(buf), "%.1f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
-    } else if (bytes >= 1024ull * 1024) {
-        std::snprintf(buf, sizeof(buf), "%.0f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
-    } else if (bytes >= 1024) {
-        std::snprintf(buf, sizeof(buf), "%.0f KB", static_cast<double>(bytes) / 1024.0);
-    } else {
-        std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+bool split_keycap_prefix(const std::string& text, std::string* cap_out, std::string* label_out) {
+    static const char* const kCaps[] = {"ZL", "ZR", "A", "B", "X", "Y", "L", "R", "+", "-"};
+    for (const char* cap : kCaps) {
+        const size_t len = std::strlen(cap);
+        if (text.size() > len + 2 && text.compare(0, len, cap) == 0 && text[len] == ' ' && text[len + 1] == ' ') {
+            if (cap_out) *cap_out = cap;
+            if (label_out) *label_out = text.substr(len + 2);
+            return true;
+        }
     }
+    return false;
+}
+
+std::string one_dec_str(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f", v);
     return buf;
 }
 
@@ -149,40 +153,24 @@ void UiRenderer::render(Canvas& canvas) {
     height_ = static_cast<float>(canvas.height());
     scale_ = std::clamp(height_ / 720.0f, 0.75f, 1.75f);
     theme_ = theme_by_name(state_.theme_name.c_str());
-    const std::vector<Screen> screens = visible_screens(state_);
-    focus_index_ = 0;
-    for (size_t i = 0; i < screens.size(); ++i)
-        if (screens[i] == state_.screen) focus_index_ = static_cast<int>(i);
 
     canvas.clear(theme_.bg);
-    canvas.gradient_rect(Rect{0, 0, width_, height_}, theme_.bg, theme_.bg.mix(theme_.surface, 0.25f));
-    // Soft accent glow for depth (subtle, cheap, resolution independent).
-    canvas.push_clip(Rect{0, 0, width_, height_});
-    for (int i = 5; i >= 1; --i) {
-        const float r = S(320.0f) + static_cast<float>(i) * S(70.0f);
-        canvas.fill_circle(width_ - S(120.0f), -S(90.0f), r, theme_.accent.with_alpha(5));
-    }
-    for (int i = 4; i >= 1; --i) {
-        const float r = S(220.0f) + static_cast<float>(i) * S(60.0f);
-        canvas.fill_circle(S(60.0f), height_ - S(40.0f), r, theme_.teal.with_alpha(3));
-    }
-    canvas.pop_clip();
 
     draw_sidebar(canvas);
     draw_topbar(canvas);
     draw_screen(canvas);
     if (!state_.notice.empty()) {
         const Rect area = content_area();
-        const Rect notice{area.x + S(16.0f), area.bottom() - S(54.0f), area.w - S(32.0f), S(44.0f)};
+        const Rect notice{area.x + S(16.0f), area.bottom() - S(52.0f), area.w - S(32.0f), S(42.0f)};
         const Color tone = state_.notice_tone == "danger" ? theme_.danger :
                            state_.notice_tone == "warn" ? theme_.warn :
                            state_.notice_tone == "success" ? theme_.success : theme_.accent;
-        canvas.shadow(notice, S(10.0f), S(8.0f), Color(0, 0, 0, 70));
-        canvas.fill_round_rect(notice, S(10.0f), theme_.surface_hi);
-        canvas.stroke_round_rect(notice, S(10.0f), 1.0f, tone);
+        canvas.shadow(notice, S(6.0f), S(10.0f), Color(0, 0, 0, 95));
+        canvas.fill_round_rect(notice, S(6.0f), theme_.surface_hi);
+        canvas.stroke_round_rect(notice, S(6.0f), 1.0f, tone);
         status_dot(canvas, notice.x + S(16.0f), notice.cy(), tone);
         canvas.text(font_, font_.ellipsize(state_.notice, S(13.0f), notice.w - S(42.0f)),
-                    notice.x + S(30.0f), notice.y + S(13.0f), S(13.0f), theme_.text);
+                    notice.x + S(30.0f), notice.y + S(12.0f), S(13.0f), theme_.text);
     }
     if (state_.vkb && state_.vkb->is_open()) {
         state_.vkb->render(canvas, font_, theme_, width_, height_);
@@ -196,21 +184,18 @@ Rect UiRenderer::content_area() const {
 }
 
 void UiRenderer::status_dot(Canvas& c, float x, float y, Color color) {
-    c.fill_circle(x, y, S(3.5f), color.with_alpha(70));
-    c.fill_circle(x, y, S(2.2f), color);
+    c.fill_circle(x, y, S(3.0f), color);
 }
 
-void UiRenderer::draw_sidebar_item(Canvas& c, Rect r, int index, const char* label_en, const char* label_de,
-                                   int icon_id) {
+void UiRenderer::draw_sidebar_item(Canvas& c, Rect r, int index, const char* label, int icon_id) {
     const bool active = static_cast<int>(state_.screen) == index;
     if (active) {
-        c.fill_round_rect(r, S(9.0f), theme_.surface_hi);
-        c.fill_round_rect(Rect{r.x + S(1.0f), r.y + S(9.0f), S(3.0f), r.h - S(18.0f)}, S(1.5f), theme_.accent);
+        c.fill_round_rect(r, S(5.0f), theme_.surface_hi);
+        c.fill_rect(Rect{r.x, r.y + S(5.0f), S(2.5f), r.h - S(10.0f)}, theme_.accent);
     }
     const Color fg = active ? theme_.text : theme_.muted;
-    icon(c, icon_id, Rect{r.x + S(12.0f), r.cy() - S(8.0f), S(16.0f), S(16.0f)}, active ? theme_.accent : fg);
-    c.text(font_, active ? label_en : label_en, r.x + S(38.0f), r.cy() - S(9.5f), S(13.5f), fg);
-    (void)label_de;
+    icon(c, icon_id, Rect{r.x + S(12.0f), r.cy() - S(8.0f), S(15.0f), S(15.0f)}, active ? theme_.accent : fg);
+    c.text(font_, label ? label : "", r.x + S(36.0f), r.cy() - S(8.5f), S(13.0f), fg);
 }
 
 void UiRenderer::draw_sidebar(Canvas& canvas) {
@@ -218,81 +203,77 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
     canvas.fill_rect(Rect{0, 0, w, height_}, theme_.sidebar);
     canvas.fill_rect(Rect{w - 1.0f, 0, 1.0f, height_}, theme_.border);
 
-    // Brand
-    const Rect logo{w - S(188.0f), S(20.0f), S(34.0f), S(34.0f)};
-    canvas.fill_round_rect(logo, S(10.0f), theme_.accent);
-    for (int i = 3; i >= 1; --i) {
-        const float spread = static_cast<float>(i) * S(1.6f);
-        canvas.stroke_round_rect(logo.inset(-spread), S(10.0f) + spread, 1.0f, theme_.accent.with_alpha(26));
-    }
-    paint_brand_mark(canvas, logo.inset(S(2.0f)));
-    canvas.text(font_, "TegraNova", logo.right() + S(10.0f), logo.y + S(3.0f), S(16.5f), theme_.text);
-    canvas.text(font_, "AI STUDIO", logo.right() + S(11.0f), logo.y + S(22.0f), S(8.5f), theme_.faint);
+    // Clean brand mark (no glowing rings)
+    const Rect logo{S(20.0f), S(16.0f), S(32.0f), S(32.0f)};
+    canvas.fill_round_rect(logo, S(6.0f), theme_.accent);
+    paint_brand_mark(canvas, logo.inset(S(3.0f)));
+    canvas.text(font_, "TegraNova", logo.right() + S(10.0f), logo.y + S(1.0f), S(16.0f), theme_.text);
+    canvas.text(font_, "Switch AI", logo.right() + S(10.0f), logo.y + S(20.0f), S(10.5f), theme_.muted);
 
     float y = S(74.0f);
     const float sec_step = state_.simple_mode ? S(16.0f) : S(15.0f);
     const float item_h = state_.simple_mode ? S(30.0f) : S(25.0f);
     const float item_step = state_.simple_mode ? S(32.0f) : S(27.0f);
     const auto section = [&](const char* en, const char* de) {
-        canvas.text(font_, T(en, de), S(28.0f), y, S(8.5f), theme_.faint);
+        canvas.text(font_, T(en, de), S(24.0f), y, S(10.5f), theme_.faint);
         y += sec_step;
     };
-    const auto item = [&](Screen s, const char* en, const char* de, int icon_id) {
-        const Rect r{S(14.0f), y, w - S(26.0f), item_h};
-        draw_sidebar_item(canvas, r, static_cast<int>(s), en, de, icon_id);
+    const auto item = [&](Screen s, const std::string& label, int icon_id) {
+        const Rect r{S(12.0f), y, w - S(24.0f), item_h};
+        draw_sidebar_item(canvas, r, static_cast<int>(s), label.c_str(), icon_id);
         y += item_step;
     };
 
     if (state_.simple_mode) {
-        section("START", "START");
-        item(Screen::Dashboard, T("Dashboard", "Übersicht").c_str(), nullptr, kIconDashboard);
-        item(Screen::Chat, T("Chat", "Chat").c_str(), nullptr, kIconChat);
-        item(Screen::Cloud, T("Cloud Chat", "Cloud Chat").c_str(), nullptr, kIconCloud);
-        item(Screen::Image, T("Images", "Bilder").c_str(), nullptr, kIconImage);
-        item(Screen::Audio, T("Audio", "Audio").c_str(), nullptr, kIconAudio);
-        item(Screen::Tools, T("Tools", "Tools").c_str(), nullptr, kIconTools);
-        item(Screen::Connectors, T("Connectors", "Konnektoren").c_str(), nullptr, kIconConnectors);
-        item(Screen::Models, T("Models", "Modelle").c_str(), nullptr, kIconBox);
-        item(Screen::Downloads, T("Downloads", "Downloads").c_str(), nullptr, kIconDownload);
-        section("SYSTEM", "SYSTEM");
-        item(Screen::Settings, T("Settings", "Einstellungen").c_str(), nullptr, kIconGear);
+        section("Start", "Start");
+        item(Screen::Dashboard, T("Dashboard", "Übersicht"), kIconDashboard);
+        item(Screen::Chat, T("Chat", "Chat"), kIconChat);
+        item(Screen::Cloud, T("Cloud Chat", "Cloud Chat"), kIconCloud);
+        item(Screen::Image, T("Images", "Bilder"), kIconImage);
+        item(Screen::Audio, T("Audio", "Audio"), kIconAudio);
+        item(Screen::Tools, T("Tools", "Tools"), kIconTools);
+        item(Screen::Connectors, T("Connectors", "Konnektoren"), kIconConnectors);
+        item(Screen::Models, T("Models", "Modelle"), kIconBox);
+        item(Screen::Downloads, T("Downloads", "Downloads"), kIconDownload);
+        section("System", "System");
+        item(Screen::Settings, T("Settings", "Einstellungen"), kIconGear);
     } else {
-        section("STUDIO", "STUDIO");
-        item(Screen::Dashboard, T("Dashboard", "Übersicht").c_str(), nullptr, kIconDashboard);
-        item(Screen::Chat, T("Chat", "Chat").c_str(), nullptr, kIconChat);
-        item(Screen::Cloud, T("Cloud Chat", "Cloud Chat").c_str(), nullptr, kIconCloud);
-        item(Screen::Image, T("Image", "Bild").c_str(), nullptr, kIconImage);
-        item(Screen::Video, T("Cinema", "Kino").c_str(), nullptr, kIconVideo);
-        item(Screen::Audio, T("Audio", "Audio").c_str(), nullptr, kIconAudio);
-        item(Screen::Tools, T("Tools", "Tools").c_str(), nullptr, kIconTools);
-        item(Screen::Connectors, T("MCP Apps", "MCP-Apps").c_str(), nullptr, kIconConnectors);
-        section("LIBRARY", "BIBLIOTHEK");
-        item(Screen::HuggingFace, "Hugging Face", "Hugging Face", kIconCloud);
-        item(Screen::Civitai, "Civitai", "Civitai", kIconFlame);
-        item(Screen::Models, T("Installed", "Installiert").c_str(), nullptr, kIconBox);
-        item(Screen::Downloads, T("Downloads", "Downloads").c_str(), nullptr, kIconDownload);
-        item(Screen::Lora, "LoRA", "LoRA", kIconLayers);
-        item(Screen::Extensions, T("Extensions", "Erweiterungen").c_str(), nullptr, kIconGrid);
-        section("SYSTEM", "SYSTEM");
-        item(Screen::Hardware, T("Hardware", "Hardware").c_str(), nullptr, kIconChip);
-        item(Screen::Benchmarks, T("Benchmarks", "Benchmarks").c_str(), nullptr, kIconGauge);
-        item(Screen::Settings, T("Settings", "Einstellungen").c_str(), nullptr, kIconGear);
-        item(Screen::Logs, T("Logs", "Logs").c_str(), nullptr, kIconTerminal);
+        section("Studio", "Studio");
+        item(Screen::Dashboard, T("Dashboard", "Übersicht"), kIconDashboard);
+        item(Screen::Chat, T("Chat", "Chat"), kIconChat);
+        item(Screen::Cloud, T("Cloud Chat", "Cloud Chat"), kIconCloud);
+        item(Screen::Image, T("Image", "Bild"), kIconImage);
+        item(Screen::Video, T("Cinema", "Kino"), kIconVideo);
+        item(Screen::Audio, T("Audio", "Audio"), kIconAudio);
+        item(Screen::Tools, T("Tools", "Tools"), kIconTools);
+        item(Screen::Connectors, T("MCP Apps", "MCP-Apps"), kIconConnectors);
+        section("Library", "Bibliothek");
+        item(Screen::HuggingFace, "Hugging Face", kIconCloud);
+        item(Screen::Civitai, "Civitai", kIconFlame);
+        item(Screen::Models, T("Installed", "Installiert"), kIconBox);
+        item(Screen::Downloads, T("Downloads", "Downloads"), kIconDownload);
+        item(Screen::Lora, "LoRA", kIconLayers);
+        item(Screen::Extensions, T("Extensions", "Erweiterungen"), kIconGrid);
+        section("System", "System");
+        item(Screen::Hardware, T("Hardware", "Hardware"), kIconChip);
+        item(Screen::Benchmarks, T("Benchmarks", "Benchmarks"), kIconGauge);
+        item(Screen::Settings, T("Settings", "Einstellungen"), kIconGear);
+        item(Screen::Logs, T("Logs", "Logs"), kIconTerminal);
     }
 
-    // Footer status
-    const Rect footer{0, height_ - S(74.0f), w, S(74.0f)};
+    // Footer status (clean facts, no decorative dot on static runtime label)
+    const Rect footer{0, height_ - S(72.0f), w, S(72.0f)};
     canvas.fill_rect(Rect{0, footer.y, w, 1.0f}, theme_.border);
-    status_dot(canvas, footer.x + S(26.0f), footer.y + S(24.0f), theme_.success);
-    canvas.text(font_, T("CPU runtime ready", "CPU Runtime bereit"), footer.x + S(36.0f), footer.y + S(15.0f), S(11.5f),
+    canvas.text(font_, T("CPU Runtime", "CPU-Runtime"), footer.x + S(20.0f), footer.y + S(14.0f), S(12.0f),
                 theme_.text);
-    canvas.text(font_, std::string("v") + kVersionString + "  ·  " + (state_.hardware_measured ? T("switch", "switch") : T("host", "host")),
-                footer.x + S(36.0f), footer.y + S(32.0f), S(10.0f), theme_.faint);
+    canvas.text(font_,
+                std::string("v") + kVersionString + " / " + (state_.hardware_measured ? T("Switch", "Switch") : T("Host", "Host")),
+                footer.x + S(20.0f), footer.y + S(32.0f), S(10.5f), theme_.muted);
     if (state_.api_running) {
-        canvas.fill_round_rect(Rect{footer.x + S(20.0f), footer.y + S(45.0f), w - S(40.0f), S(18.0f)}, S(5.0f),
-                               theme_.warn.with_alpha(28));
+        canvas.fill_round_rect(Rect{footer.x + S(18.0f), footer.y + S(48.0f), w - S(36.0f), S(18.0f)}, S(4.0f),
+                               theme_.warn.with_alpha(26));
         const std::string api_label = std::string(state_.api_lan ? "API LAN :" : "API :") + std::to_string(state_.api_port);
-        canvas.text(font_, api_label, footer.x + S(30.0f), footer.y + S(48.0f), S(10.0f), theme_.warn);
+        canvas.text(font_, api_label, footer.x + S(26.0f), footer.y + S(50.0f), S(10.0f), theme_.warn);
     }
 }
 
@@ -306,57 +287,58 @@ void UiRenderer::draw_topbar(Canvas& canvas) {
     canvas.fill_rect(Rect{sidebar_w, S(60.0f) - 1.0f, width_ - sidebar_w, 1.0f}, theme_.border);
     const std::string t = screen_title(state_.screen, state_.lang);
     canvas.text(font_, t, sidebar_w + S(24.0f), S(18.0f), S(19.0f), theme_.text);
-    std::string subtitle;
-    switch (state_.screen) {
-        case Screen::Dashboard: subtitle = T("local inference runtime", "lokale Inferenz-Laufzeit"); break;
-        case Screen::Chat: subtitle = T("streaming GGUF chat", "streaming GGUF-Chat"); break;
-        case Screen::Image: subtitle = T("procedural & Nano Banana", "prozedural & Nano Banana"); break;
-        case Screen::Video: subtitle = T("Higgsfield-style offline Cinema + AVI/GIF", "Higgsfield-Style Offline-Kino + AVI/GIF"); break;
-        case Screen::Audio: subtitle = T("WAV synth & audout playback", "WAV-Synthese & Switch-Audio"); break;
-        case Screen::Tools: subtitle = T("PDF, 10-format Viewer & Memory", "PDF, 10-Format-Viewer & Speicher"); break;
-        case Screen::Connectors: subtitle = T("MCP: ChatGPT, YouTube, GitHub & LAN", "MCP: ChatGPT, YouTube, GitHub & LAN"); break;
-        case Screen::HuggingFace: subtitle = T("model hub", "Modell-Hub"); break;
-        case Screen::Civitai: subtitle = T("checkpoints and LoRAs", "Checkpoints und LoRAs"); break;
-        case Screen::Models: subtitle = T("on SD storage", "auf der SD-Karte"); break;
-        case Screen::Downloads: subtitle = T("resume and verify", "Fortsetzen und prüfen"); break;
-        case Screen::Hardware: subtitle = T("measured vs assumed", "gemessen vs. angenommen"); break;
-        case Screen::Settings: subtitle = T("stored atomically", "atomar gespeichert"); break;
-        default: break;
+
+    // Only show a subtitle in topbar when it carries concrete live state rather than filler.
+    std::string fact;
+    if (state_.screen == Screen::Models && !state_.models.empty()) {
+        fact = std::to_string(state_.models.size()) + T(" on SD", " auf SD");
+    } else if (state_.screen == Screen::Video) {
+        fact = state_.cinema_camera + " / " + state_.cinema_look;
+    } else if (state_.screen == Screen::Connectors && !state_.connectors.empty()) {
+        size_t active = 0;
+        for (const auto& m : state_.connectors) if (m.enabled) ++active;
+        fact = std::to_string(active) + "/" + std::to_string(state_.connectors.size()) + T(" active", " aktiv");
     }
-    if (!subtitle.empty()) {
+    if (!fact.empty()) {
         const float tw = font_.measure(t, S(19.0f));
-        canvas.text(font_, subtitle, sidebar_w + S(24.0f) + tw + S(12.0f), S(24.0f), S(10.0f), theme_.faint);
+        canvas.text(font_, fact, sidebar_w + S(24.0f) + tw + S(14.0f), S(23.0f), S(11.5f), theme_.muted);
     }
 
-    // Right-side chips
+    // Right-side status & hardware pills (dots ONLY on genuine active status)
     float x = width_ - S(24.0f);
     if (state_.can_exit) {
         const Rect quit = exit_button();
         button(canvas, quit, T("Exit", "Beenden"), false);
         x = quit.x - S(8.0f);
     }
-    const auto chip_right = [&](const std::string& text, Color fg, Color bg, float dot_color_alpha) {
-        const float w = font_.measure(text, S(10.5f)) + S(26.0f);
+    const auto pill_right = [&](const std::string& text, Color fg, Color bg, Color border_col, bool has_dot) {
+        const float w = font_.measure(text, S(11.0f)) + (has_dot ? S(28.0f) : S(20.0f));
         x -= w;
         const Rect r{x, S(17.0f), w, S(26.0f)};
-        canvas.fill_round_rect(r, S(13.0f), bg);
-        if (dot_color_alpha > 0) canvas.fill_circle(r.x + S(12.0f), r.cy(), S(3.0f), fg);
-        canvas.text(font_, text, r.x + (dot_color_alpha > 0 ? S(20.0f) : S(13.0f)), r.y + S(7.0f), S(10.5f), fg);
+        canvas.fill_round_rect(r, S(5.0f), bg);
+        canvas.stroke_round_rect(r, S(5.0f), 1.0f, border_col);
+        if (has_dot) canvas.fill_circle(r.x + S(11.0f), r.cy(), S(2.8f), fg);
+        canvas.text(font_, text, r.x + (has_dot ? S(19.0f) : S(10.0f)), r.y + S(6.5f), S(11.0f), fg);
         x -= S(8.0f);
     };
-    chip_right(state_.mode_label, theme_.muted, theme_.surface, 1.0f);
-    if (state_.model_loaded) chip_right(state_.backend_name, theme_.teal, theme_.teal.with_alpha(18), 1.0f);
-    chip_right(std::string("RAM ") + state_.ram_text, theme_.muted, theme_.surface, 1.0f);
+    pill_right(state_.mode_label, theme_.muted, theme_.surface, theme_.border, false);
+    if (state_.model_loaded) {
+        pill_right(state_.backend_name, theme_.success, theme_.surface, theme_.success.with_alpha(110), true);
+    }
+    pill_right(std::string("RAM ") + state_.ram_text, theme_.muted, theme_.surface, theme_.border, false);
     if (!state_.connectors.empty()) {
         size_t active_mcp = 0;
         for (const auto& m : state_.connectors) if (m.enabled) ++active_mcp;
-        chip_right("MCP " + std::to_string(active_mcp) + "/" + std::to_string(state_.connectors.size()),
-                   active_mcp > 0 ? theme_.teal : theme_.faint,
-                   active_mcp > 0 ? theme_.teal.with_alpha(20) : theme_.surface, 1.0f);
+        const bool any_on = active_mcp > 0;
+        pill_right("MCP " + std::to_string(active_mcp) + "/" + std::to_string(state_.connectors.size()),
+                   any_on ? theme_.success : theme_.muted, theme_.surface,
+                   any_on ? theme_.success.with_alpha(100) : theme_.border, any_on);
     }
-    if (state_.screen == Screen::Cloud) chip_right("HTTPS", theme_.accent, theme_.surface, 1.0f);
-    else if (state_.screen == Screen::Chat || state_.screen == Screen::Setup)
-        chip_right("Offline", theme_.success, theme_.success.with_alpha(16), 1.0f);
+    if (state_.screen == Screen::Cloud) {
+        pill_right("HTTPS", theme_.accent_hi, theme_.surface, theme_.accent.with_alpha(110), true);
+    } else if (state_.screen == Screen::Chat || state_.screen == Screen::Setup) {
+        pill_right("Offline", theme_.success, theme_.surface, theme_.success.with_alpha(100), true);
+    }
 }
 
 void UiRenderer::draw_screen(Canvas& canvas) {
@@ -391,29 +373,37 @@ void UiRenderer::draw_screen(Canvas& canvas) {
 // ---------------------------------------------------------------- widgets
 
 void UiRenderer::card(Canvas& c, Rect r, bool raised, bool interactive) {
-    c.shadow(r, S(theme_.radius), raised ? S(12.0f) : S(6.0f), Color(0, 0, 0, raised ? 55 : 28));
     c.fill_round_rect(r, S(theme_.radius), raised ? theme_.surface_hi : theme_.surface);
-    c.fill_rect(Rect{r.x + S(12.0f), r.y + 1.0f, std::max(0.0f, r.w - S(24.0f)), 1.0f}, theme_.text.with_alpha(18));
-    c.stroke_round_rect(r, S(theme_.radius), 1.0f, interactive ? theme_.accent.with_alpha(135) : theme_.border);
+    c.stroke_round_rect(r, S(theme_.radius), 1.0f, interactive ? theme_.accent.with_alpha(150) : theme_.border);
+}
+
+void UiRenderer::hline(Canvas& c, float x, float y, float w) {
+    if (w > 0.0f) c.fill_rect(Rect{x, y, w, 1.0f}, theme_.border);
+}
+
+void UiRenderer::vline(Canvas& c, float x, float y, float h) {
+    if (h > 0.0f) c.fill_rect(Rect{x, y, 1.0f, h}, theme_.border);
+}
+
+float UiRenderer::keycap(Canvas& c, float x, float cy, const std::string& cap, bool on_primary) {
+    const float w = std::max(S(19.0f), font_.measure(cap, S(10.0f)) + S(10.0f));
+    const float h = S(18.0f);
+    const Rect r{x, cy - h * 0.5f, w, h};
+    const Color bg = on_primary ? theme_.on_accent.with_alpha(36) : theme_.bg;
+    const Color border = on_primary ? theme_.on_accent.with_alpha(110) : theme_.border;
+    const Color fg = on_primary ? theme_.on_accent : theme_.text;
+    c.fill_round_rect(r, S(4.0f), bg);
+    c.stroke_round_rect(r, S(4.0f), 1.0f, border);
+    c.text_center(font_, cap, r, S(10.0f), fg);
+    return w;
 }
 
 void UiRenderer::section_label(Canvas& c, Rect r, const std::string& text) {
-    c.text(font_, text, r.x, r.y, S(9.5f), theme_.faint);
+    c.text(font_, text, r.x, r.y, S(12.0f), theme_.muted);
 }
 
 void UiRenderer::title(Canvas& c, Rect r, const std::string& text, float size) {
     c.text(font_, text, r.x, r.y, S(size), theme_.text);
-}
-
-void UiRenderer::body(Canvas& c, Rect r, const std::string& text) {
-    c.push_clip(r);
-    const auto lines = font_.wrap(text, S(12.5f), r.w);
-    float y = r.y;
-    for (const auto& line : lines) {
-        c.text(font_, line, r.x, y, S(12.5f), theme_.muted);
-        y += S(18.0f);
-    }
-    c.pop_clip();
 }
 
 void UiRenderer::paragraph(Canvas& c, Rect r, const std::string& text, Color color, float size) {
@@ -429,23 +419,33 @@ void UiRenderer::badge(Canvas& c, Rect r, const std::string& text, int tone) {
     Color fg = theme_.muted;
     Color bg = theme_.surface_hi;
     switch (tone) {
-        case 1: fg = theme_.accent; bg = theme_.accent.with_alpha(24); break;
-        case 2: fg = theme_.success; bg = theme_.success.with_alpha(22); break;
-        case 3: fg = theme_.warn; bg = theme_.warn.with_alpha(22); break;
-        case 4: fg = theme_.danger; bg = theme_.danger.with_alpha(22); break;
-        case 5: fg = theme_.teal; bg = theme_.teal.with_alpha(20); break;
+        case 1: fg = theme_.accent_hi; bg = theme_.accent.with_alpha(26); break;
+        case 2: fg = theme_.success; bg = theme_.success.with_alpha(24); break;
+        case 3: fg = theme_.warn; bg = theme_.warn.with_alpha(24); break;
+        case 4: fg = theme_.danger; bg = theme_.danger.with_alpha(24); break;
+        case 5: fg = theme_.teal; bg = theme_.teal.with_alpha(22); break;
         default: break;
     }
-    c.fill_round_rect(r, S(6.0f), bg);
-    c.text_center(font_, text, r, S(10.0f), fg);
+    c.fill_round_rect(r, S(5.0f), bg);
+    c.text_center(font_, text, r, S(10.5f), fg);
 }
 
 void UiRenderer::button(Canvas& c, Rect r, const std::string& text, bool primary, bool enabled) {
-    const Color bg = !enabled ? theme_.surface_hi : (primary ? theme_.accent : theme_.surface_hi);
+    const Color bg = !enabled ? theme_.surface : (primary ? theme_.accent : theme_.surface_hi);
     const Color fg = !enabled ? theme_.faint : (primary ? theme_.on_accent : theme_.text);
-    c.fill_round_rect(r, S(9.0f), bg);
-    if (!primary) c.stroke_round_rect(r, S(9.0f), 1.0f, theme_.border);
-    c.text_center(font_, text, r, S(12.5f), fg);
+    c.fill_round_rect(r, S(6.0f), bg);
+    if (!primary || !enabled) c.stroke_round_rect(r, S(6.0f), 1.0f, theme_.border);
+
+    std::string cap;
+    std::string label;
+    if (r.w >= S(74.0f) && split_keycap_prefix(text, &cap, &label)) {
+        const float cap_w = keycap(c, r.x + S(10.0f), r.cy(), cap, primary && enabled);
+        const float tx = r.x + S(10.0f) + cap_w + S(8.0f);
+        const float avail = std::max(S(16.0f), r.right() - tx - S(8.0f));
+        c.text(font_, font_.ellipsize(label, S(12.5f), avail), tx, r.cy() - S(7.5f), S(12.5f), fg);
+    } else {
+        c.text_center(font_, font_.ellipsize(text, S(12.5f), std::max(S(8.0f), r.w - S(10.0f))), r, S(12.5f), fg);
+    }
 }
 
 void UiRenderer::progress(Canvas& c, Rect r, float t, Color color) {
@@ -454,44 +454,37 @@ void UiRenderer::progress(Canvas& c, Rect r, float t, Color color) {
     if (w > 0.5f) c.fill_round_rect(Rect{r.x, r.y, w, r.h}, r.h * 0.5f, color);
 }
 
-void UiRenderer::stat_card(Canvas& c, Rect r, const UiStat& stat) {
-    card(c, r);
-    section_label(c, Rect{r.x + S(16.0f), r.y + S(14.0f), r.w, S(12.0f)}, stat.label);
-    Color value_color = theme_.text;
-    if (stat.tone == 1) value_color = theme_.accent;
-    if (stat.tone == 2) value_color = theme_.teal;
-    if (stat.tone == 3) value_color = theme_.warn;
-    if (stat.tone == 4) value_color = theme_.danger;
-    c.text(font_, stat.value, r.x + S(16.0f), r.y + S(32.0f), S(23.0f), value_color);
-    if (!stat.note.empty()) c.text(font_, stat.note, r.x + S(16.0f), r.bottom() - S(24.0f), S(10.0f), theme_.faint);
-}
-
 void UiRenderer::empty_state(Canvas& c, Rect r, const std::string& heading, const std::string& sub) {
     const float cy = r.cy();
-    c.fill_round_rect(Rect{r.cx() - S(22.0f), cy - S(58.0f), S(44.0f), S(44.0f)}, S(12.0f), theme_.surface_hi);
-    icon(c, kIconBox, Rect{r.cx() - S(12.0f), cy - S(48.0f), S(24.0f), S(24.0f)}, theme_.faint);
-    c.text_center(font_, heading, Rect{r.x, cy - S(6.0f), r.w, S(22.0f)}, S(14.0f), theme_.text);
-    c.push_clip(Rect{r.x + S(20.0f), cy + S(20.0f), r.w - S(40.0f), S(44.0f)});
-    const auto lines = font_.wrap(sub, S(11.5f), r.w - S(40.0f));
-    float y = cy + S(20.0f);
+    icon(c, kIconBox, Rect{r.cx() - S(13.0f), cy - S(46.0f), S(26.0f), S(26.0f)}, theme_.faint);
+    c.text_center(font_, heading, Rect{r.x, cy - S(10.0f), r.w, S(22.0f)}, S(14.5f), theme_.text);
+    c.push_clip(Rect{r.x + S(24.0f), cy + S(18.0f), r.w - S(48.0f), S(48.0f)});
+    const auto lines = font_.wrap(sub, S(12.0f), r.w - S(48.0f));
+    float y = cy + S(18.0f);
     for (const auto& line : lines) {
-        c.text_center(font_, line, Rect{r.x, y, r.w, S(16.0f)}, S(11.5f), theme_.faint);
-        y += S(16.0f);
+        c.text_center(font_, line, Rect{r.x, y, r.w, S(17.0f)}, S(12.0f), theme_.muted);
+        y += S(17.0f);
     }
     c.pop_clip();
 }
 
-void UiRenderer::key_value(Canvas& c, Rect r, const std::string& k, const std::string& v) {
-    c.text(font_, k, r.x, r.y + S(2.0f), S(11.5f), theme_.faint);
-    c.text_right(font_, v, r, S(11.5f), theme_.text);
-}
-
 void UiRenderer::chip(Canvas& c, Rect r, const std::string& text, bool active, bool small) {
-    const Color bg = active ? theme_.accent.with_alpha(28) : theme_.surface_hi;
+    const Color bg = active ? theme_.accent.with_alpha(26) : theme_.surface_hi;
     const Color fg = active ? theme_.accent_hi : theme_.muted;
-    c.fill_round_rect(r, r.h * 0.5f, bg);
-    if (active) c.stroke_round_rect(r, r.h * 0.5f, 1.0f, theme_.accent.with_alpha(90));
-    c.text_center(font_, text, r, small ? S(9.5f) : S(11.0f), fg);
+    c.fill_round_rect(r, S(5.0f), bg);
+    c.stroke_round_rect(r, S(5.0f), 1.0f, active ? theme_.accent.with_alpha(110) : theme_.border);
+    std::string cap;
+    std::string label;
+    if (r.w >= S(90.0f) && r.h >= S(22.0f) && split_keycap_prefix(text, &cap, &label)) {
+        const float cap_w = keycap(c, r.x + S(8.0f), r.cy(), cap, false);
+        const float tx = r.x + S(8.0f) + cap_w + S(8.0f);
+        const float avail = std::max(S(16.0f), r.right() - tx - S(8.0f));
+        c.text(font_, font_.ellipsize(label, small ? S(10.0f) : S(11.5f), avail), tx,
+               r.cy() - (small ? S(6.0f) : S(7.0f)), small ? S(10.0f) : S(11.5f), fg);
+    } else {
+        c.text_center(font_, font_.ellipsize(text, small ? S(10.0f) : S(11.5f), std::max(S(16.0f), r.w - S(12.0f))), r,
+                      small ? S(10.0f) : S(11.5f), fg);
+    }
 }
 
 void UiRenderer::table_header(Canvas& c, Rect r, const std::vector<std::string>& cols,
@@ -502,7 +495,7 @@ void UiRenderer::table_header(Canvas& c, Rect r, const std::vector<std::string>&
     for (float w : weights) sum += w;
     for (size_t i = 0; i < cols.size(); ++i) {
         const float w = total * weights[i] / sum;
-        c.text(font_, cols[i], x, r.y, S(9.5f), theme_.faint);
+        c.text(font_, cols[i], x, r.y, S(11.0f), theme_.muted);
         x += w;
     }
 }
@@ -608,31 +601,6 @@ void UiRenderer::icon(Canvas& c, int id, Rect r, Color color) {
             ln(6.5f, 8.0f, 4.5f, 10.0f, 1.5f);
             ln(8.5f, 10.5f, 11.5f, 10.5f, 1.5f);
             break;
-        case kIconPulse:
-            ln(1.5f, 8.5f, 4.5f, 8.5f, 1.5f);
-            ln(4.5f, 8.5f, 6.0f, 4.0f, 1.5f);
-            ln(6.0f, 4.0f, 8.5f, 12.0f, 1.5f);
-            ln(8.5f, 12.0f, 10.5f, 7.0f, 1.5f);
-            ln(10.5f, 7.0f, 14.5f, 7.0f, 1.5f);
-            break;
-        case kIconSearch:
-            c.fill_ring(x + 7 * u, y + 7 * u, 5.2f * u, 4.0f * u, color);
-            ln(10.8f, 10.8f, 14.5f, 14.5f, 1.8f);
-            break;
-        case kIconChevron:
-            ln(6, 3.5f, 11, 8, 1.8f);
-            ln(11, 8, 6, 12.5f, 1.8f);
-            break;
-        case kIconCheck:
-            ln(3, 8.5f, 6.5f, 12, 1.8f);
-            ln(6.5f, 12, 13, 3.5f, 1.8f);
-            break;
-        case kIconSpark:
-            c.fill_triangle(x + 8 * u, y + 2 * u, x + 9.6f * u, y + 7.0f * u, x + 14 * u, y + 8 * u, color);
-            c.fill_triangle(x + 14 * u, y + 8 * u, x + 9.6f * u, y + 9.0f * u, x + 8 * u, y + 14 * u, color);
-            c.fill_triangle(x + 8 * u, y + 14 * u, x + 6.4f * u, y + 9.0f * u, x + 2 * u, y + 8 * u, color);
-            c.fill_triangle(x + 2 * u, y + 8 * u, x + 6.4f * u, y + 7.0f * u, x + 8 * u, y + 2 * u, color);
-            break;
         case kIconAudio:
             ln(2.5f, 9.5f, 2.5f, 12.5f, 1.8f);
             ln(5.5f, 6.0f, 5.5f, 13.5f, 1.8f);
@@ -664,98 +632,138 @@ void UiRenderer::icon(Canvas& c, int id, Rect r, Color color) {
 
 void UiRenderer::draw_dashboard(Canvas& c) {
     const Rect area = content_area();
-    const Rect overview{area.x, area.y, area.w, S(228.0f)};
-    card(c, overview, true, false);
-    c.push_clip(overview.inset(S(2.0f)));
-    c.gradient_rect_h(Rect{overview.x, overview.y, overview.w, S(70.0f)}, theme_.accent.with_alpha(28),
-                      theme_.teal.with_alpha(12));
-    c.pop_clip();
 
-    const Rect heading{overview.x + S(26.0f), overview.y + S(22.0f), overview.w - S(120.0f), S(46.0f)};
-    c.text(font_, T("TegraNova AI Studio", "TegraNova AI Studio"), heading.x, heading.y, S(28.0f), theme_.text);
-    const std::string model = state_.model_loaded ? state_.model_name : T("No model loaded", "Kein Modell geladen");
-    c.text(font_, font_.ellipsize(model, S(15.0f), heading.w), heading.x, heading.bottom() - S(4.0f), S(15.0f),
-           state_.model_loaded ? theme_.teal : theme_.muted);
+    // Zone 1: Active runtime hero band (content-first, no gradient banner or glowing brand tile)
+    const Rect overview{area.x, area.y, area.w, S(168.0f)};
+    card(c, overview, false, false);
+
+    const float pad_x = overview.x + S(20.0f);
+    const float text_w = overview.w - S(40.0f);
+    const std::string status_tag = state_.model_loaded
+        ? T("Active Local Model", "Aktives lokales Modell")
+        : T("Offline Runtime Ready", "Offline-Runtime bereit");
+    c.text(font_, status_tag, pad_x, overview.y + S(16.0f), S(11.5f),
+           state_.model_loaded ? theme_.success : theme_.muted);
+
+    const std::string headline = state_.model_loaded
+        ? state_.model_name
+        : T("Ready for local GGUF & offline studios", "Bereit für lokale GGUF-Modelle & Studios");
+    c.text(font_, font_.ellipsize(headline, S(23.0f), text_w), pad_x, overview.y + S(36.0f), S(23.0f), theme_.text);
+
     if (state_.model_loaded) {
-        c.text(font_,
-               state_.model_arch + "  " + state_.model_quant + "  ·  " + state_.compute_mode + "  ·  " +
-                   state_.model_size_text,
-               heading.x, heading.bottom() + S(24.0f), S(12.5f), theme_.faint);
+        const std::string specs = state_.model_arch + "  /  " + state_.model_quant + "  /  " + state_.compute_mode +
+                                  "  /  " + state_.model_size_text;
+        c.text(font_, font_.ellipsize(specs, S(13.0f), text_w), pad_x, overview.y + S(70.0f), S(13.0f), theme_.muted);
     } else {
-        paragraph(c, Rect{heading.x, heading.bottom() + S(24.0f), heading.w, S(44.0f)},
-                  T("Run GGUF models, Higgsfield-style Cinema AVI/GIF, Audio WAV, PDF & MCP connectors natively.",
-                    "GGUF-Modelle, Higgsfield-Style Kino-AVI/GIF, Audio-WAV, PDF & MCP-Konnektoren nativ nutzen."),
-                  theme_.faint, S(13.0f));
+        c.text(font_,
+               font_.ellipsize(T("Load a GGUF model or launch Cinema 2.5D, Image, Audio WAV, PDF Viewer, or MCP Connectors.",
+                                 "GGUF-Modell laden oder Kino-Studio, Bild, Audio-WAV, Datei-Viewer & MCP direkt starten."),
+                               S(12.5f), text_w),
+               pad_x, overview.y + S(70.0f), S(12.5f), theme_.muted);
     }
 
-    const Rect hero_mark{overview.right() - S(82.0f), overview.y + S(24.0f), S(56.0f), S(56.0f)};
-    c.fill_round_rect(hero_mark, S(14.0f), theme_.accent.with_alpha(32));
-    paint_brand_mark(c, hero_mark.inset(S(6.0f)));
+    const float btn_y = overview.y + S(116.0f);
+    button(c, Rect{pad_x, btn_y, S(225.0f), S(36.0f)}, T("Y  Browse Hugging Face", "Y  Hugging Face öffnen"), true);
+    button(c, Rect{pad_x + S(237.0f), btn_y, S(190.0f), S(36.0f)}, T("A  Installed models", "A  Installierte Modelle"), false);
+    button(c, Rect{pad_x + S(439.0f), btn_y, S(172.0f), S(36.0f)}, T("X  Setup guide", "X  Einrichtung"), false);
 
-    const float btn_y = overview.bottom() - S(58.0f);
-    button(c, Rect{heading.x, btn_y, S(225.0f), S(40.0f)}, T("Y  Browse Hugging Face", "Y  Hugging Face öffnen"), true);
-    button(c, Rect{heading.x + S(237.0f), btn_y, S(190.0f), S(40.0f)}, T("A  Installed models", "A  Installierte Modelle"), false);
-    button(c, Rect{heading.x + S(439.0f), btn_y, S(172.0f), S(40.0f)}, T("X  Setup guide", "X  Einrichtung"), false);
-
-    // 6 Quick-Launch Studio Tiles
+    // Zone 2: 6 Quick-Launch Studio Cells (crisp flat hairline tiles, zero tinted square icon slop)
     const float tile_gap = S(12.0f);
-    const float tiles_y = overview.bottom() + S(14.0f);
+    const float tiles_y = overview.bottom() + S(16.0f);
     const float tile_w = (area.w - tile_gap * 5.0f) / 6.0f;
-    const float tile_h = S(108.0f);
+    const float tile_h = S(98.0f);
     struct TileSpec {
         const char* title_en;
         const char* title_de;
         const char* sub_en;
         const char* sub_de;
         int icon_id;
-        Color tint;
     };
     const TileSpec tiles[6] = {
-        {"AI Chat", "KI Chat", "GGUF + Tools", "GGUF + Tools", kIconChat, theme_.accent},
-        {"Cinema Studio", "Kino-Studio", "AVI / GIF / FX", "AVI / GIF / FX", kIconVideo, theme_.warn},
-        {"Image Studio", "Bildstudio", "9 Presets + AI", "9 Presets + KI", kIconImage, theme_.teal},
-        {"Audio DSP", "Audio DSP", "WAV + audout", "WAV + audout", kIconAudio, theme_.success},
-        {"MCP Apps", "MCP-Apps", "ChatGPT / YT", "ChatGPT / YT", kIconConnectors, theme_.accent_hi},
-        {"File Viewer", "Datei-Viewer", "10 Formats", "10 Formate", kIconTools, theme_.muted},
+        {"AI Chat", "KI-Chat", "GGUF + Tools", "GGUF + Tools", kIconChat},
+        {"Cinema Studio", "Kino-Studio", "AVI / GIF / FX", "AVI / GIF / FX", kIconVideo},
+        {"Image Studio", "Bildstudio", "Art + Gemini", "Art + Gemini", kIconImage},
+        {"Audio DSP", "Audio DSP", "WAV + audout", "WAV + audout", kIconAudio},
+        {"MCP Apps", "MCP-Apps", "JSON-RPC / SSE", "JSON-RPC / SSE", kIconConnectors},
+        {"File Viewer", "Datei-Viewer", "10 Formats", "10 Formate", kIconTools},
     };
     for (int i = 0; i < 6; ++i) {
         const Rect tr{area.x + static_cast<float>(i) * (tile_w + tile_gap), tiles_y, tile_w, tile_h};
-        card(c, tr, false, i == 1 || i == 4);
-        const Rect ibox{tr.x + S(14.0f), tr.y + S(14.0f), S(32.0f), S(32.0f)};
-        c.fill_round_rect(ibox, S(8.0f), tiles[i].tint.with_alpha(30));
-        icon(c, tiles[i].icon_id, ibox.inset(S(7.0f)), tiles[i].tint);
-        c.text(font_, T(tiles[i].title_en, tiles[i].title_de), tr.x + S(14.0f), tr.y + S(56.0f), S(12.5f), theme_.text);
-        c.text(font_, T(tiles[i].sub_en, tiles[i].sub_de), tr.x + S(14.0f), tr.y + S(77.0f), S(10.0f), theme_.faint);
+        card(c, tr, false, false);
+        icon(c, tiles[i].icon_id, Rect{tr.x + S(14.0f), tr.y + S(16.0f), S(16.0f), S(16.0f)}, theme_.muted);
+        c.text(font_, T(tiles[i].title_en, tiles[i].title_de), tr.x + S(14.0f), tr.y + S(44.0f), S(13.5f), theme_.text);
+        c.text(font_, T(tiles[i].sub_en, tiles[i].sub_de), tr.x + S(14.0f), tr.y + S(68.0f), S(11.0f), theme_.faint);
     }
 
-    // Stat Strip
-    const float stats_y = tiles_y + tile_h + S(14.0f);
-    const float stat_w = (area.w - tile_gap * 3.0f) / 4.0f;
-    const float stat_h = S(104.0f);
-    for (size_t i = 0; i < state_.dashboard_stats.size() && i < 4; ++i) {
-        const Rect sr{area.x + static_cast<float>(i) * (stat_w + tile_gap), stats_y, stat_w, stat_h};
-        stat_card(c, sr, state_.dashboard_stats[i]);
+    // Zone 3: Unified Hardware Telemetry Ledger & Session Activity (no empty n/a stat cards)
+    const float ledger_y = tiles_y + tile_h + S(16.0f);
+    const Rect ledger{area.x, ledger_y, area.w, std::max(S(180.0f), area.bottom() - ledger_y)};
+    card(c, ledger, false, false);
+
+    const float split_x = ledger.x + ledger.w * 0.56f;
+    vline(c, split_x, ledger.y + S(16.0f), ledger.h - S(32.0f));
+
+    // Left: Console & Runtime Ledger
+    const float lx = ledger.x + S(20.0f);
+    const float lw = split_x - lx - S(20.0f);
+    c.text(font_, T("Console & Runtime", "Konsole & Laufzeit"), lx, ledger.y + S(16.0f), S(13.5f), theme_.text);
+
+    size_t mcp_active = 0;
+    for (const auto& m : state_.connectors) if (m.enabled) ++mcp_active;
+    const std::string ctx_str = state_.context > 0 ? std::to_string(state_.context) : "1024";
+    const std::string speed_val =
+        state_.tg_tps > 0
+            ? (one_dec_str(state_.pp_tps) + " pp / " + one_dec_str(state_.tg_tps) + " gen tok/s")
+            : T("Idle (CPU verified)", "Bereit (CPU verifiziert)");
+    struct KvRow {
+        std::string key;
+        std::string val;
+    };
+    const KvRow rows[5] = {
+        {T("Hardware", "Hardware"), state_.device_name + " (" + state_.mode_label + ")"},
+        {T("Memory", "Speicher"), state_.ram_text + "  /  App Heap " + state_.ram_free_text},
+        {T("Compute", "Rechenweg"), state_.backend_name + " (" + state_.compute_mode + ")  /  Ctx " + ctx_str},
+        {T("Throughput", "Leistung"), speed_val},
+        {T("Storage & Input", "SD & Tastatur"),
+         state_.storage_text + (state_.use_builtin_keyboard ? "  /  Built-in VKB" : "  /  swkbd")},
+    };
+    float ry = ledger.y + S(46.0f);
+    const float row_step = std::min(S(48.0f), (ledger.h - S(58.0f)) / 5.0f);
+    for (int i = 0; i < 5; ++i) {
+        if (i > 0) hline(c, lx, ry - S(6.0f), lw);
+        c.text(font_, rows[i].key, lx, ry + S(4.0f), S(11.5f), theme_.faint);
+        c.text_right(font_, font_.ellipsize(rows[i].val, S(12.0f), lw * 0.68f),
+                     Rect{lx, ry + S(3.0f), lw, S(20.0f)}, S(12.0f), theme_.text);
+        ry += row_step;
     }
 
-    // Bottom hardware summary strip
-    const float strip_y = stats_y + stat_h + S(14.0f);
-    const Rect strip{area.x, strip_y, area.w, std::max(S(64.0f), area.bottom() - strip_y)};
-    card(c, strip);
-    const float cw = (strip.w - S(56.0f)) / 3.0f;
-    c.text(font_, T("DEVICE", "GERÄT"), strip.x + S(18.0f), strip.y + S(16.0f), S(9.5f), theme_.faint);
-    c.text(font_, font_.ellipsize(state_.device_name, S(12.5f), cw), strip.x + S(18.0f), strip.y + S(36.0f), S(12.5f),
-           theme_.text);
+    // Right: Session Activity & Live Endpoints
+    const float rx = split_x + S(20.0f);
+    const float rw = ledger.right() - rx - S(20.0f);
+    c.text(font_, T("Session Activity", "Sitzungsaktivität"), rx, ledger.y + S(16.0f), S(13.5f), theme_.text);
+    const std::string endpoint_badge =
+        (state_.api_running ? ("API :" + std::to_string(state_.api_port)) : T("API off", "API aus")) +
+        std::string(" / ") + std::to_string(mcp_active) + " MCP";
+    c.text_right(font_, endpoint_badge, Rect{rx, ledger.y + S(16.0f), rw, S(18.0f)}, S(11.0f), theme_.muted);
 
-    c.text(font_, T("MODEL MEMORY", "MODELLSPEICHER"), strip.x + S(26.0f) + cw, strip.y + S(16.0f), S(9.5f), theme_.faint);
-    c.text(font_, font_.ellipsize(state_.ram_free_text, S(12.5f), cw), strip.x + S(26.0f) + cw, strip.y + S(36.0f),
-           S(12.5f), theme_.teal);
-
-    c.text(font_, T("SD STORAGE & KEYBOARD", "SD-SPEICHER & TASTATUR"), strip.x + S(34.0f) + cw * 2.0f,
-           strip.y + S(16.0f), S(9.5f), theme_.faint);
-    c.text(font_,
-           font_.ellipsize(state_.storage_text + (state_.use_builtin_keyboard ? "  |  VKB" : "  |  swkbd"), S(12.0f),
-                           cw),
-           strip.x + S(34.0f) + cw * 2.0f, strip.y + S(36.0f), S(12.0f), theme_.muted);
+    float ay = ledger.y + S(46.0f);
+    if (state_.activities.empty()) {
+        paragraph(c, Rect{rx, ay, rw, S(96.0f)},
+                  T("No active jobs this session.\n\nPress Y to download a GGUF model, open Local Chat for offline inference, or launch Cinema Studio to export AVI and GIF clips.",
+                    "Noch keine Jobs in dieser Sitzung.\n\nDrücke Y für Modelle, öffne Lokaler Chat für Offline-Inferenz oder starte Kino-Studio für AVI/GIF-Clips."),
+                  theme_.muted, S(12.0f));
+    } else {
+        for (size_t i = 0; i < state_.activities.size() && ay + S(32.0f) < ledger.bottom() - S(64.0f); ++i) {
+            if (i > 0) hline(c, rx, ay - S(6.0f), rw);
+            c.text(font_, font_.ellipsize(state_.activities[i], S(12.0f), rw), rx, ay + S(3.0f), S(12.0f), theme_.text);
+            ay += row_step;
+        }
+    }
+    const float hint_y = ledger.bottom() - S(46.0f);
+    hline(c, rx, hint_y - S(10.0f), rw);
+    c.text(font_, T("D-Pad  Navigate    A  Select    B  Home    -  Simple menu    +  Quit",
+                    "Steuerkreuz  Navigation    A  Auswahl    B  Übersicht    -  Einfach    +  Beenden"),
+           rx, hint_y + S(4.0f), S(10.5f), theme_.faint);
 }
 
 void UiRenderer::draw_chat(Canvas& c) {
@@ -769,74 +777,77 @@ void UiRenderer::draw_chat(Canvas& c) {
     const Rect right{left.right() + gap, area.y, area.w - left_w - gap, area.h};
 
     card(c, left);
-    section_label(c, Rect{left.x + S(16.0f), left.y + S(14.0f), left.w, S(12.0f)}, T("CONVERSATIONS", "UNTERHALTUNGEN"));
-    button(c, Rect{left.x + S(14.0f), left.y + S(32.0f), left.w - S(28.0f), S(32.0f)}, T("Y  New chat", "Y  Neuer Chat"),
+    section_label(c, Rect{left.x + S(16.0f), left.y + S(14.0f), left.w - S(32.0f), S(14.0f)},
+                  T("Conversations", "Unterhaltungen"));
+    button(c, Rect{left.x + S(14.0f), left.y + S(36.0f), left.w - S(28.0f), S(32.0f)}, T("Y  New chat", "Y  Neuer Chat"),
            false);
-    float y = left.y + S(76.0f);
+    float y = left.y + S(82.0f);
     if (cloud) {
         paragraph(c, Rect{left.x + S(16.0f), y, left.w - S(32.0f), S(190.0f)},
                   T("L/R  Choose provider\nA  Change model\nX  Write and send\n\n"
-                    "This session is sent to the selected provider. Switching resets the conversation.",
+                    "Prompts are sent to the selected provider. Switching resets the conversation.",
                     "L/R  Anbieter wählen\nA  Modell ändern\nX  Schreiben und senden\n\n"
-                    "Der gewählte Anbieter erhält diesen Chat. Beim Wechsel beginnt ein neuer Chat."),
-                  theme_.muted, S(13.0f));
+                    "Nachrichten gehen an den gewählten Anbieter. Ein Wechsel startet einen neuen Chat."),
+                  theme_.muted, S(12.5f));
     } else if (messages.empty()) {
-        c.text(font_, T("No saved chats", "Keine gespeicherten Chats"), left.x + S(16.0f), y, S(11.5f), theme_.faint);
+        c.text(font_, T("No saved chats", "Keine gespeicherten Chats"), left.x + S(16.0f), y, S(12.0f), theme_.muted);
     } else {
-        const Rect row{left.x + S(10.0f), y, left.w - S(20.0f), S(46.0f)};
-        c.fill_round_rect(row, S(8.0f), theme_.surface_hi);
-        c.fill_rect(Rect{row.x + S(1.0f), row.y + S(8.0f), S(2.0f), row.h - S(16.0f)}, theme_.accent);
-        c.text(font_, font_.ellipsize(state_.chat_title.empty() ? T("Current session", "Aktuelle Sitzung") : state_.chat_title,
-                                    S(12.0f), row.w - S(24.0f)), row.x + S(12.0f), row.y + S(8.0f), S(12.0f), theme_.text);
-        c.text(font_, std::to_string(state_.chat.size()) + T(" messages", " Nachrichten"), row.x + S(12.0f), row.y + S(26.0f),
-               S(10.0f), theme_.faint);
+        const Rect row{left.x + S(12.0f), y, left.w - S(24.0f), S(46.0f)};
+        c.fill_round_rect(row, S(5.0f), theme_.surface_hi);
+        c.fill_rect(Rect{row.x, row.y + S(6.0f), S(2.5f), row.h - S(12.0f)}, theme_.accent);
+        c.text(font_,
+               font_.ellipsize(state_.chat_title.empty() ? T("Current session", "Aktuelle Sitzung") : state_.chat_title,
+                               S(12.5f), row.w - S(24.0f)),
+               row.x + S(12.0f), row.y + S(8.0f), S(12.5f), theme_.text);
+        c.text(font_, std::to_string(state_.chat.size()) + T(" messages", " Nachrichten"), row.x + S(12.0f),
+               row.y + S(26.0f), S(10.5f), theme_.muted);
     }
     if (!cloud) {
-        c.text(font_, "L / R   " + T("Switch chat", "Chat wechseln") + " (" + std::to_string(state_.chat_archived) + ")",
-               left.x + S(16.0f), y + S(62.0f), S(10.0f), theme_.muted);
-        const Rect note{left.x + S(14.0f), left.bottom() - S(64.0f), left.w - S(28.0f), S(50.0f)};
-        c.fill_round_rect(note, S(8.0f), theme_.bg.with_alpha(120));
-        c.text(font_, T("Chats are stored as JSON on SD.", "Chats werden als JSON auf SD gespeichert."), note.x + S(10.0f),
-               note.y + S(8.0f), S(9.5f), theme_.faint);
-        c.text(font_, "sdmc:/switch/TegraNova/chats", note.x + S(10.0f), note.y + S(24.0f), S(9.0f), theme_.faint);
+        c.text(font_, "L / R  " + T("Switch chat", "Chat wechseln") + " (" + std::to_string(state_.chat_archived) + ")",
+               left.x + S(16.0f), y + S(62.0f), S(11.0f), theme_.muted);
+        hline(c, left.x + S(14.0f), left.bottom() - S(58.0f), left.w - S(28.0f));
+        c.text(font_, T("Chats stored as JSON on SD", "Chats als JSON auf SD-Karte"), left.x + S(16.0f),
+               left.bottom() - S(46.0f), S(10.5f), theme_.muted);
+        c.text(font_, "sdmc:/switch/TegraNova/chats", left.x + S(16.0f), left.bottom() - S(28.0f), S(10.0f),
+               theme_.faint);
     }
 
-    // Right panel
+    // Right transcript stage
     card(c, right);
-    const float header_h = S(44.0f);
-    c.fill_round_rect(Rect{right.x + S(1.0f), right.y + S(1.0f), right.w - S(2.0f), header_h}, S(theme_.radius),
-                      theme_.surface_hi.with_alpha(120));
-    c.text(font_, cloud ? state_.cloud_provider : state_.model_loaded ? state_.model_name :
-                          T("No model loaded", "Kein Modell geladen"),
-           right.x + S(16.0f), right.y + S(12.0f), S(12.5f), theme_.text);
-    const std::string meta = cloud ? state_.cloud_model : state_.model_loaded
-                                 ? state_.model_quant + "  ·  temp 0.7  ·  top-p 0.95  ·  ctx " + std::to_string(state_.context)
-                                 : T("Load a model to start", "Lade ein Modell zum Starten");
-    c.text(font_, font_.ellipsize(meta, S(9.5f), right.w - S(160.0f)), right.x + S(16.0f),
-           right.y + S(28.0f), S(9.5f), theme_.faint);
+    const float header_h = S(48.0f);
+    c.text(font_, cloud ? state_.cloud_provider
+                        : (state_.model_loaded ? state_.model_name : T("No model loaded", "Kein Modell geladen")),
+           right.x + S(16.0f), right.y + S(10.0f), S(13.5f), theme_.text);
+    const std::string meta =
+        cloud ? state_.cloud_model
+              : (state_.model_loaded
+                     ? (state_.model_quant + "  /  temp 0.7  /  top-p 0.95  /  ctx " + std::to_string(state_.context))
+                     : T("Load a model to start", "Lade ein Modell zum Starten"));
+    c.text(font_, font_.ellipsize(meta, S(10.5f), right.w - S(176.0f)), right.x + S(16.0f),
+           right.y + S(29.0f), S(10.5f), theme_.muted);
     const std::string right_badge =
-        cloud ? (state_.tools_enabled ? "HTTPS+Tools" : "HTTPS")
-              : (state_.compute_mode + " · " + state_.persona);
-    badge(c, Rect{right.right() - S(142.0f), right.y + S(12.0f), S(126.0f), S(20.0f)}, right_badge, 1);
+        cloud ? (state_.tools_enabled ? "HTTPS + Tools" : "HTTPS")
+              : (state_.compute_mode + " / " + state_.persona);
+    badge(c, Rect{right.right() - S(144.0f), right.y + S(13.0f), S(128.0f), S(22.0f)}, right_badge, 1);
+    hline(c, right.x + S(1.0f), right.y + header_h, right.w - S(2.0f));
 
-    const Rect transcript{right.x + S(16.0f), right.y + header_h + S(12.0f), right.w - S(32.0f),
-                          right.h - header_h - S(112.0f)};
+    const Rect transcript{right.x + S(16.0f), right.y + header_h + S(10.0f), right.w - S(32.0f),
+                          right.h - header_h - S(108.0f)};
     c.push_clip(transcript);
-    float ty = transcript.y + S(4.0f);
+    float ty = transcript.y + S(6.0f);
     if (messages.empty()) {
-        paint_chat_background(c, transcript);
         empty_state(c, transcript, T("Start a conversation", "Starte eine Unterhaltung"),
                     cloud ? T("Kilo Auto Free can connect without a key.",
-                              "Kilo Auto Free kann sich ohne Schlüssel verbinden.") :
-                    T("Tokens stream from the local GGUF model. Nothing leaves the console.",
-                      "Tokens streamen aus dem lokalen GGUF-Modell. Nichts verlässt die Konsole."));
+                              "Kilo Auto Free kann sich ohne Schlüssel verbinden.")
+                          : T("Tokens stream from the local GGUF model. Nothing leaves the console.",
+                              "Tokens streamen aus dem lokalen GGUF-Modell. Nichts verlässt die Konsole."));
     }
     const float max_w = transcript.w * 0.78f;
     std::vector<std::vector<std::string>> wrapped;
     float total_height = 0.0f;
     for (const auto& message : messages) {
-        wrapped.push_back(font_.wrap(display_message(message), S(12.5f), max_w - S(24.0f)));
-        total_height += wrapped.back().size() * S(18.5f) + S(message.meta.empty() ? 38.0f : 42.0f);
+        wrapped.push_back(font_.wrap(display_message(message), S(13.0f), max_w - S(24.0f)));
+        total_height += wrapped.back().size() * S(19.0f) + S(message.meta.empty() ? 38.0f : 44.0f);
     }
     const float overflow = std::max(0.0f, total_height - transcript.h + S(4.0f));
     scroll = std::clamp(scroll, 0.0f, overflow);
@@ -848,35 +859,36 @@ void UiRenderer::draw_chat(Canvas& c) {
         float text_h = 0;
         float widest = 0.0f;
         for (const auto& line : lines) {
-            text_h += S(18.5f);
-            widest = std::max(widest, font_.measure(line, S(12.5f)));
+            text_h += S(19.0f);
+            widest = std::max(widest, font_.measure(line, S(13.0f)));
         }
-        const float bw = std::min(max_w, std::max(widest + S(24.0f), S(120.0f)));
-        const float bh = text_h + S(24.0f);
+        const float bw = std::min(max_w, std::max(widest + S(26.0f), S(120.0f)));
+        const float bh = text_h + S(22.0f);
         const float bx = user ? transcript.right() - bw : transcript.x;
         const Rect bubble{bx, ty, bw, bh};
         if (bubble.bottom() < transcript.y || bubble.y > transcript.bottom()) {
-            ty += bh + S(msg.meta.empty() ? 14.0f : 18.0f);
+            ty += bh + S(msg.meta.empty() ? 14.0f : 20.0f);
             continue;
         }
         if (user) {
-            c.fill_round_rect(bubble, S(12.0f), theme_.accent.with_alpha(30));
-            c.stroke_round_rect(bubble, S(12.0f), 1.0f, theme_.accent.with_alpha(60));
+            c.fill_round_rect(bubble, S(6.0f), theme_.accent.with_alpha(26));
+            c.stroke_round_rect(bubble, S(6.0f), 1.0f, theme_.accent.with_alpha(95));
         } else {
-            c.fill_round_rect(bubble, S(12.0f), theme_.surface_hi);
-            c.fill_round_rect(Rect{bubble.x + S(2.0f), bubble.y + S(10.0f), S(3.0f), std::max(0.0f, bubble.h - S(20.0f))},
-                              S(1.5f), msg.meta == "tool" ? theme_.teal : theme_.accent);
-            c.stroke_round_rect(bubble, S(12.0f), 1.0f, theme_.border);
+            c.fill_round_rect(bubble, S(6.0f), theme_.surface_hi);
+            c.fill_rect(Rect{bubble.x, bubble.y + S(6.0f), S(2.5f), std::max(0.0f, bubble.h - S(12.0f))},
+                        msg.meta == "tool" ? theme_.teal : theme_.accent);
+            c.stroke_round_rect(bubble, S(6.0f), 1.0f, theme_.border);
         }
-        float ly = bubble.y + S(12.0f);
+        float ly = bubble.y + S(11.0f);
         for (const auto& line : lines) {
-            c.text(font_, line, bubble.x + S(12.0f), ly, S(12.5f), user ? theme_.text : theme_.text);
-            ly += S(18.5f);
+            c.text(font_, line, bubble.x + S(13.0f), ly, S(13.0f), theme_.text);
+            ly += S(19.0f);
         }
         if (!msg.meta.empty()) {
-            c.text(font_, msg.meta, user ? bubble.right() - font_.measure(msg.meta, S(9.0f)) - S(4.0f) : bubble.x + S(4.0f),
-                   bubble.bottom() + S(2.0f), S(9.0f), theme_.faint);
-            ty += bh + S(18.0f);
+            c.text(font_, msg.meta,
+                   user ? bubble.right() - font_.measure(msg.meta, S(10.0f)) - S(4.0f) : bubble.x + S(4.0f),
+                   bubble.bottom() + S(3.0f), S(10.0f), theme_.faint);
+            ty += bh + S(20.0f);
         } else {
             ty += bh + S(14.0f);
         }
@@ -884,26 +896,27 @@ void UiRenderer::draw_chat(Canvas& c) {
     c.pop_clip();
 
     // Composer
-    const Rect composer{right.x + S(16.0f), right.bottom() - S(84.0f), right.w - S(32.0f), S(48.0f)};
-    c.fill_round_rect(composer, S(12.0f), theme_.bg);
-    c.stroke_round_rect(composer, S(12.0f), 1.0f, theme_.border);
+    const Rect composer{right.x + S(16.0f), right.bottom() - S(84.0f), right.w - S(32.0f), S(46.0f)};
+    c.fill_round_rect(composer, S(6.0f), theme_.bg);
+    c.stroke_round_rect(composer, S(6.0f), 1.0f, theme_.border);
     const auto composer_hint =
         cloud ? T("X / Tap: Keyboard  (/mcp, /cinema, /pdf)", "X / Tippen: Tastatur  (/mcp, /cinema, /pdf)")
               : state_.composer;
-    c.text(font_, font_.ellipsize(composer_hint, S(12.0f), composer.w - S(64.0f)), composer.x + S(14.0f),
-           composer.y + S(14.0f), S(12.0f), theme_.faint);
-    const Rect send{composer.right() - S(38.0f), composer.y + S(7.0f), S(34.0f), S(34.0f)};
-    c.fill_round_rect(send, S(9.0f), cloud || state_.model_loaded ? theme_.accent : theme_.surface_hi);
-    c.fill_triangle(send.x + S(12.0f), send.y + S(10.0f), send.x + S(12.0f), send.y + S(24.0f), send.x + S(24.0f),
+    c.text(font_, font_.ellipsize(composer_hint, S(12.5f), composer.w - S(64.0f)), composer.x + S(14.0f),
+           composer.y + S(13.0f), S(12.5f), theme_.muted);
+    const Rect send{composer.right() - S(38.0f), composer.y + S(6.0f), S(32.0f), S(34.0f)};
+    c.fill_round_rect(send, S(5.0f), cloud || state_.model_loaded ? theme_.accent : theme_.surface_hi);
+    c.fill_triangle(send.x + S(11.0f), send.y + S(10.0f), send.x + S(11.0f), send.y + S(24.0f), send.x + S(23.0f),
                     send.y + S(17.0f), cloud || state_.model_loaded ? theme_.on_accent : theme_.faint);
-    c.text(font_, cloud ? T("ZL/ZR: Scroll", "ZL/ZR: Scrollen") :
-                          T("X/Tap: Pop-up Keyboard   A: Lua sandbox   ZL/ZR: Scroll", "X/Tippen: Tastatur   A: Lua-Sandbox   ZL/ZR: Scrollen"),
-           composer.x + S(2.0f), composer.bottom() + S(6.0f), S(9.0f), theme_.faint);
+    c.text(font_,
+           cloud ? T("ZL/ZR: Scroll", "ZL/ZR: Scrollen")
+                 : T("X / Tap: Keyboard    A: Lua sandbox    ZL/ZR: Scroll",
+                     "X / Tippen: Tastatur    A: Lua-Sandbox    ZL/ZR: Scrollen"),
+           composer.x + S(2.0f), composer.bottom() + S(7.0f), S(10.5f), theme_.faint);
     if (!cloud && state_.last_generation_s > 0) {
         c.text_right(font_,
-                     std::to_string(state_.generated_tokens) + " tok  ·  " +
-                         std::to_string(static_cast<int>(state_.tg_tps * 10) / 10.0).substr(0, 4) + " tok/s",
-                     Rect{composer.x, composer.bottom() + S(6.0f), composer.w, S(12.0f)}, S(9.0f), theme_.faint);
+                     std::to_string(state_.generated_tokens) + " tok  /  " + one_dec_str(state_.tg_tps) + " tok/s",
+                     Rect{composer.x, composer.bottom() + S(7.0f), composer.w, S(14.0f)}, S(10.5f), theme_.faint);
     }
 }
 

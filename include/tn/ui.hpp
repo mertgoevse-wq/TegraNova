@@ -306,15 +306,15 @@ private:
 
     // Widgets
     void card(Canvas& c, Rect r, bool raised = false, bool interactive = false);
+    void hline(Canvas& c, float x, float y, float w);
+    void vline(Canvas& c, float x, float y, float h);
+    float keycap(Canvas& c, float x, float cy, const std::string& cap, bool on_primary = false);
     void section_label(Canvas& c, Rect r, const std::string& text);
     void title(Canvas& c, Rect r, const std::string& text, float size);
-    void body(Canvas& c, Rect r, const std::string& text);
     void badge(Canvas& c, Rect r, const std::string& text, int tone);
     void button(Canvas& c, Rect r, const std::string& text, bool primary, bool enabled = true);
     void progress(Canvas& c, Rect r, float t, Color color);
-    void stat_card(Canvas& c, Rect r, const UiStat& stat);
     void empty_state(Canvas& c, Rect r, const std::string& heading, const std::string& sub);
-    void key_value(Canvas& c, Rect r, const std::string& k, const std::string& v);
     void paragraph(Canvas& c, Rect r, const std::string& text, Color color, float size);
     void icon(Canvas& c, int id, Rect r, Color color);
     void chip(Canvas& c, Rect r, const std::string& text, bool active, bool small = false);
@@ -322,7 +322,7 @@ private:
     void status_dot(Canvas& c, float x, float y, Color color);
 
     std::string T(const char* en, const char* de) const { return translate_ui(state_.lang, en, de); }
-    void draw_sidebar_item(Canvas& c, Rect r, int index, const char* label_en, const char* label_de, int icon_id);
+    void draw_sidebar_item(Canvas& c, Rect r, int index, const char* label, int icon_id);
 
     UiState& state_;
     const Font& font_;
@@ -330,9 +330,6 @@ private:
     float scale_ = 1.0f;
     float width_ = 1280.0f;
     float height_ = 720.0f;
-    int focus_index_ = 0;
-    float scroll_ = 0.0f;
-    bool nav_visible_ = true;
 };
 
 // Builds the sidebar entries (used by input navigation and tests).

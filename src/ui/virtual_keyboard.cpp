@@ -345,29 +345,30 @@ void VirtualKeyboard::render(Canvas& c, const Font& font, const Theme& theme, fl
     const float S = std::clamp(height / 720.0f, 0.75f, 1.75f);
 
     // Dim underlying screen
-    c.fill_rect(Rect{0, 0, width, height}, Color(4, 6, 12, 168));
+    c.fill_rect(Rect{0, 0, width, height}, Color(4, 5, 7, 178));
 
     const float dock_w = std::min(width - 56.0f * S, 1140.0f * S);
     const float dock_h = suggestions_.empty() ? 394.0f * S : 434.0f * S;
     const Rect dock{(width - dock_w) * 0.5f, height - dock_h - 14.0f * S, dock_w, dock_h};
 
-    c.shadow(dock, 16.0f * S, 18.0f * S, Color(0, 0, 0, 120));
-    c.fill_round_rect(dock, 16.0f * S, theme.surface);
-    c.stroke_round_rect(dock, 16.0f * S, 1.5f, theme.accent.with_alpha(150));
+    // Floating modal overlay keeps subtle drop shadow per unslop-anything depth rule
+    c.shadow(dock, 8.0f * S, 14.0f * S, Color(0, 0, 0, 125));
+    c.fill_round_rect(dock, 8.0f * S, theme.surface);
+    c.stroke_round_rect(dock, 8.0f * S, 1.5f, theme.border);
 
-    // Top luminous header bar
+    // Top instrument header
     c.text(font, title_.empty() ? std::string("TegraNova Keyboard") : title_, dock.x + 20.0f * S, dock.y + 12.0f * S,
-           13.0f * S, theme.accent_hi);
+           13.0f * S, theme.text);
     char meta[48];
     std::snprintf(meta, sizeof(meta), "%s  |  %zu / %zu", german_layout_ ? "DE QWERTZ" : "EN QWERTY", buffer_.size(),
                   max_len_);
-    c.text_right(font, meta, Rect{dock.x + 20.0f * S, dock.y + 11.0f * S, dock.w - 40.0f * S, 18.0f * S}, 10.5f * S,
+    c.text_right(font, meta, Rect{dock.x + 20.0f * S, dock.y + 12.0f * S, dock.w - 40.0f * S, 18.0f * S}, 11.0f * S,
                  theme.muted);
 
     // Live text field with visible caret
     const Rect input_box{dock.x + 18.0f * S, dock.y + 38.0f * S, dock.w - 36.0f * S, 42.0f * S};
-    c.fill_round_rect(input_box, 10.0f * S, theme.bg);
-    c.stroke_round_rect(input_box, 10.0f * S, 1.2f, theme.accent.with_alpha(110));
+    c.fill_round_rect(input_box, 6.0f * S, theme.bg);
+    c.stroke_round_rect(input_box, 6.0f * S, 1.0f, theme.accent.with_alpha(130));
     std::string shown = buffer_.empty() ? std::string("|") : (buffer_ + "|");
     const std::string el = font.ellipsize(shown, 15.0f * S, input_box.w - 28.0f * S);
     c.text(font, el, input_box.x + 14.0f * S, input_box.y + 11.0f * S, 15.0f * S, theme.text);
@@ -382,33 +383,35 @@ void VirtualKeyboard::render(Canvas& c, const Font& font, const Theme& theme, fl
         if (k.action == kActSend) {
             bg = theme.accent;
             fg = theme.on_accent;
-            border = theme.accent_hi;
+            border = theme.accent;
         } else if (k.action == kActCancel) {
-            bg = theme.danger.with_alpha(36);
+            bg = theme.danger.with_alpha(30);
             fg = theme.danger;
+            border = theme.danger.with_alpha(90);
         } else if (k.is_suggestion) {
-            bg = theme.teal.with_alpha(26);
-            fg = theme.teal;
-            border = theme.teal.with_alpha(95);
+            bg = theme.bg;
+            fg = theme.text;
+            border = theme.border;
         } else if (k.action != kActInsert) {
-            bg = theme.bg.mix(theme.surface_hi, 0.7f);
-            fg = theme.accent_hi;
+            bg = theme.bg;
+            fg = theme.muted;
         }
         if (focused) {
-            bg = (k.action == kActSend) ? theme.accent_hi : theme.accent.with_alpha(65);
+            bg = (k.action == kActSend) ? theme.accent_hi : theme.accent.with_alpha(64);
+            fg = (k.action == kActSend) ? theme.on_accent : theme.text;
             border = theme.accent_hi;
         }
-        const float rad = k.is_suggestion ? (k.rect.h * 0.5f) : (8.0f * S);
+        const float rad = k.is_suggestion ? (5.0f * S) : (6.0f * S);
         c.fill_round_rect(k.rect, rad, bg);
         c.stroke_round_rect(k.rect, rad, focused ? 2.0f : 1.0f, border);
         c.text_center(font, k.label, k.rect, k.is_suggestion ? 11.0f * S : 14.0f * S, fg);
     }
 
-    // Bottom controller & touch hint bar
+    // High-contrast hardware control legend
     c.text_center(font,
                   "Touch / D-Pad: Type   A: Key   X: Del   Y: Space   L/R: Shift/123   ZL: DE/EN   +/ZR: Send   B: Cancel",
-                  Rect{dock.x + 16.0f * S, dock.bottom() - 22.0f * S, dock.w - 32.0f * S, 16.0f * S}, 10.0f * S,
-                  theme.faint);
+                  Rect{dock.x + 16.0f * S, dock.bottom() - 22.0f * S, dock.w - 32.0f * S, 16.0f * S}, 10.5f * S,
+                  theme.muted);
 }
 
 }  // namespace tn

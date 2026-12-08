@@ -1,5 +1,6 @@
 // UI state model: screen table, navigation, simple mode, state assembly.
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <cmath>
 #include <set>
 #include <string>
 
@@ -320,4 +321,41 @@ TEST_CASE(ui_renders_audio_tools_video_and_settings_screens) {
     CHECK(renderer.handle_input(vkb_nav, 1280.0f, 720.0f));
     CHECK(!vkb.is_open());
     CHECK(state.screen == Screen::Chat);  // did NOT exit Chat to Dashboard!
+}
+
+TEST_CASE(ui_themes_pass_wcag_aa_contrast_floor_and_dashboard_touch_navigates) {
+    auto linearize = [](uint8_t c) {
+        const double v = static_cast<double>(c) / 255.0;
+        return (v <= 0.03928) ? (v / 12.92) : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    auto lum = [&](Color c) {
+        return 0.2126 * linearize(c.r) + 0.7152 * linearize(c.g) + 0.0722 * linearize(c.b);
+    };
+    auto ratio = [&](Color a, Color b) {
+        const double l1 = lum(a);
+        const double l2 = lum(b);
+        return (std::max(l1, l2) + 0.05) / (std::min(l1, l2) + 0.05);
+    };
+
+    for (const char* name : {"midnight", "aurora", "paper", "contrast"}) {
+        const Theme t = theme_by_name(name);
+        CHECK(ratio(t.text, t.bg) >= 10.0);
+        CHECK(ratio(t.text, t.surface) >= 9.0);
+        CHECK(ratio(t.muted, t.surface) >= 4.5);
+        CHECK(ratio(t.faint, t.surface) >= 4.5);
+        CHECK(ratio(t.on_accent, t.accent) >= 4.5);
+    }
+
+    auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
+    CHECK(font.ok());
+    if (!font.ok()) return;
+    UiState state;
+    state.screen = Screen::Dashboard;
+    UiRenderer renderer(state, *font);
+    InputState tap;
+    tap.touch_down = true;
+    tap.touch_x = 320.0f;
+    tap.touch_y = 212.0f;  // Zone 1 primary "Browse Hugging Face" CTA
+    CHECK(renderer.handle_input(tap, 1280.0f, 720.0f));
+    CHECK(state.screen == Screen::HuggingFace);
 }
