@@ -43,8 +43,6 @@
 namespace tn {
 namespace {
 
-[[maybe_unused]] int last_error() { return errno; }
-
 class PosixTransport : public HttpTransport {
 public:
     Result<HttpResponse> request(const HttpRequest& req, const HttpOptions& opt, const ChunkSink& sink,
