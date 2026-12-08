@@ -25,11 +25,13 @@
 #include "tn/hub_search.hpp"
 #include "tn/http.hpp"
 #include "tn/json.hpp"
+#include "tn/library.hpp"
 #include "tn/log.hpp"
 #include "tn/memory.hpp"
 #include "tn/platform.hpp"
 #include "tn/quant.hpp"
 #include "tn/sha256.hpp"
+#include "tn/sandbox.hpp"
 #include "tn/smoke_test.hpp"
 #include "tn/studio_image.hpp"
 #include "tn/ui.hpp"
@@ -70,6 +72,7 @@ struct Args {
     bool all_screens = false;
     bool docked = false;
     bool online = false;
+    bool switch_profile = false;
     bool tools = false;
     int port = 11434;
     int width = 1280;
@@ -130,6 +133,7 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--all") a.all_screens = true;
         else if (s == "--docked") a.docked = true;
         else if (s == "--online") a.online = true;
+        else if (s == "--switch") a.switch_profile = true;
         else if (s == "--tools") a.tools = true;
         else if (s == "--query") a.query = a.next(i, argc, argv, ok);
         else if (s == "--register") a.register_ref = true;
@@ -153,6 +157,9 @@ void usage() {
         "  models [dir]                list GGUF models in the model directory\n"
         "  library --query TEXT [--image] [--adapter]    search Hugging Face\n"
         "  library --provider hf -m ID [--file NAME --install] [--root DIR]\n"
+        "  library --provider civitai -m ID [--file NAME --install] [--root DIR]\n"
+        "  sandbox --file FILE        run a bounded offline Lua workspace\n"
+        "  compat -m FILE --switch    estimate compatibility in Switch application mode\n"
         "  inspect -m FILE             print model metadata as JSON\n"
         "  tokenize -m FILE -p TEXT    show token ids (compare with llama-tokenize)\n"
         "  compat -m FILE              hardware compatibility verdict\n"
@@ -514,10 +521,48 @@ int cmd_library(const Args& a) {
     };
     if (!transport->supports_tls())
         return error(Status(Code::Unsupported, "Model catalogs require a TLS-enabled build."));
-    if (!a.provider.empty() && a.provider != "hf")
-        return error(Status(Code::InvalidArgument, "The model library supports Hugging Face."));
+    if (!a.provider.empty() && a.provider != "hf" && a.provider != "civitai")
+        return error(Status(Code::InvalidArgument, "Select hf or civitai."));
     if (a.install && (a.file.empty() || a.model.empty()))
         return error(Status(Code::InvalidArgument, "Installation requires a repository ID and --file."));
+
+    if (a.provider == "civitai") {
+        const char* configured_key = std::getenv("CIVITAI_API_KEY");
+        const std::string key = configured_key ? configured_key : "";
+        if (a.model.empty()) {
+            const auto rows = hub_search_civitai(*transport, "https://civitai.com", key, a.query);
+            if (!rows.ok()) return error(rows.status);
+            for (const auto& row : *rows) std::printf("%s  %s\n", row.catalog_id.c_str(), row.id.c_str());
+            return 0;
+        }
+        const auto files = library_files(*transport, LibrarySource::Civitai, key, a.model);
+        if (!files.ok()) return error(files.status);
+        if (!a.install) {
+            for (const auto& file : *files)
+                std::printf("%s  %.1f MiB\n", file.name.c_str(), static_cast<double>(file.bytes) / 1048576.0);
+            return 0;
+        }
+        const auto selected = std::find_if(files->begin(), files->end(), [&](const LibraryFile& file) {
+            return file.name == a.file;
+        });
+        if (selected == files->end()) return error(Status(Code::NotFound, "No verified file with that name."));
+        const auto platform = create_platform();
+        const auto paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+        const auto ready = paths.ensure_all();
+        if (!ready.ok()) return error(ready);
+        auto task = make_library_task(*selected, paths);
+        if (!task.ok()) return error(task.status);
+        DownloadManager manager(*transport, paths.downloads);
+        const auto index = manager.enqueue(std::move(*task));
+        if (!index.ok()) return error(index.status);
+        auto& pending = manager.tasks()[*index];
+        if (pending.state != DownloadState::Completed) {
+            const auto result = manager.run(pending, {}, {}, key);
+            if (!result.ok()) return error(result);
+        }
+        std::printf("%s\n", pending.dest_path.c_str());
+        return 0;
+    }
 
     HuggingFaceClient client(*transport, "https://huggingface.co", "");
     if (a.model.empty()) {
@@ -624,6 +669,14 @@ int cmd_compat(const Args& a) {
     }
     auto platform = create_platform();
     HardwareProfile hw = platform->detect();
+    if (a.switch_profile) {
+        hw.platform = PlatformKind::Horizon;
+        hw.platform_name = "Nintendo Switch (estimated application profile)";
+        hw.memory.app_heap_bytes = 3ull * 1024 * 1024 * 1024;
+        hw.memory.available_bytes = hw.memory.app_heap_bytes;
+        hw.applet_mode = false;
+        hw.applet_mode_measured = false;
+    }
     auto facts = ModelFacts::inspect(a.model);
     if (!facts.ok()) {
         std::fprintf(stderr, "error: %s\n", facts.status.message.c_str());
@@ -693,7 +746,7 @@ int cmd_ui(const Args& a) {
     settings.load(fs::join(paths.config, "settings.json"));
     if (!a.theme.empty()) settings.theme = a.theme;
     if (a.lang == "de") settings.language = "de";
-    if (a.lang == "en") settings.language = "en";
+    if (a.lang == "en" || a.lang == "tr") settings.language = a.lang;
     if (a.online) settings.simple_mode = settings.simple_mode;  // keep user preference
     std::unique_ptr<Engine> engine;
     if (!a.model.empty()) {
@@ -714,7 +767,7 @@ int cmd_ui(const Args& a) {
     in.paths = &paths;
     in.settings = &settings;
     in.engine = engine.get();
-    in.lang = settings.language == "de" ? Lang::De : Lang::En;
+    in.lang = parse_language(settings.language);
     in.docked = a.docked;
     in.chat_prompt = a.prompt;
     in.max_tokens = a.max_tokens;
@@ -736,6 +789,15 @@ int cmd_ui(const Args& a) {
         state.image_preview = &preview;
         state.image_filename = fs::basename(a.file);
         state.image_count = 1;
+    }
+    if (!a.file.empty() && state.screen == Screen::Sandbox && !a.all_screens) {
+        const auto size = fs::file_size(a.file);
+        if (size == 0 || size > kSandboxSourceBytes) return 1;
+        const auto code = fs::read_file(a.file);
+        if (!code.ok()) return 1;
+        const auto result = run_sandbox(*code);
+        state.sandbox_source = *code;
+        state.sandbox_output = result.ok() ? *result : result.status.message;
     }
 
     if (a.online) {
@@ -770,6 +832,7 @@ int cmd_ui(const Args& a) {
         fs::ensure_dirs(out);
         auto screens = visible_screens(state);
         screens.push_back(Screen::Setup);
+        screens.push_back(Screen::Sandbox);
         screens.push_back(Screen::Diagnostics);
         for (Screen sc : screens) {
             UiState frame = state;
@@ -790,7 +853,7 @@ int cmd_ui(const Args& a) {
         return 1;
     }
     std::printf("rendered %s (%dx%d, screen=%s, lang=%s, theme=%s)\n", out.c_str(), a.width, a.height,
-                screen_slug(state.screen), state.lang == Lang::De ? "de" : "en", state.theme_name.c_str());
+                screen_slug(state.screen), settings.language.c_str(), state.theme_name.c_str());
     if (!state.notice.empty()) std::fprintf(stderr, "notice: %s\n", state.notice.c_str());
     return 0;
 }
@@ -976,6 +1039,21 @@ int main(int argc, char** argv) {
     if (cmd == "bench") return cmd_bench(a);
     if (cmd == "chat") return cmd_chat(a);
     if (cmd == "cloud-chat") return cmd_cloud_chat(a);
+    if (cmd == "sandbox") {
+        const auto size = fs::file_size(a.file);
+        if (size == 0 || size > kSandboxSourceBytes) {
+            std::fprintf(stderr, "Select a Lua workspace of 1 byte to 8 KiB.\n");
+            return 1;
+        }
+        const auto text = fs::read_file(a.file);
+        const auto output = text.ok() ? run_sandbox(*text) : Result<std::string>::failure(text.status);
+        if (!output.ok()) {
+            std::fprintf(stderr, "%s\n", output.status.message.c_str());
+            return 1;
+        }
+        std::fputs(output->c_str(), stdout);
+        return 0;
+    }
     if (cmd == "compat") return cmd_compat(a);
     if (cmd == "diag") return cmd_diag(a);
     if (cmd == "ui") return cmd_ui(a);

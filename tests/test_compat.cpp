@@ -77,6 +77,13 @@ TEST_CASE(compat_qwen4_moe_is_remote_only_on_switch) {
     CHECK(verdict.state == CompatibilityState::RemoteOnly);
     CHECK(!verdict.memory.fits);
     CHECK(!verdict.can_activate);
+    facts.arch = "qwen4exp";
+    facts.split_count = 3;
+    facts.weight_bytes = 0;
+    const auto shard = evaluate(facts, hw, 512);
+    CHECK(shard.state == CompatibilityState::RemoteOnly);
+    CHECK(!shard.memory.fits);
+    CHECK(!shard.memory.fits_applet);
 }
 
 TEST_CASE(compat_unsupported_tensors_block_activation) {

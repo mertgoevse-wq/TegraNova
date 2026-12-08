@@ -122,6 +122,7 @@ Result<ModelFacts> ModelFacts::inspect(const std::string& path) {
     if (file->get_uint(f.arch + ".attention.head_count_kv", u)) f.n_head_kv = static_cast<uint32_t>(u);
     if (file->get_uint(f.arch + ".context_length", u)) f.n_ctx_train = static_cast<uint32_t>(u);
     if (file->get_uint(f.arch + ".vocab_size", u)) f.n_vocab = static_cast<uint32_t>(u);
+    if (file->get_uint("split.count", u) && u <= UINT32_MAX) f.split_count = static_cast<uint32_t>(u);
     f.head_dim = f.n_head ? f.n_embd / f.n_head : 0;
     if (file->get_uint(f.arch + ".attention.key_length", u)) {
         if (u == 0 || u > f.n_embd)
@@ -172,6 +173,7 @@ Json ModelFacts::to_json() const {
     j["n_head_kv"] = n_head_kv;
     j["head_dim"] = head_dim;
     j["n_ctx_train"] = n_ctx_train;
+    j["split_count"] = split_count;
     j["has_tokenizer"] = has_tokenizer;
     Json bad = Json::array();
     for (const auto& t : unsupported_tensors) bad.push_back(Json(t));
@@ -266,10 +268,19 @@ CompatibilityVerdict evaluate(const ModelFacts& facts, const HardwareProfile& hw
             "Diffusionsmodell erkannt. Die Bild-Engine ist noch nicht implementiert (M7).",
             "Diffusion model detected. The image engine is not implemented yet (M7).");
         v.details.push_back("arch: " + facts.arch);
-    } else if (facts.arch == "qwen4_moe" && hw.platform == PlatformKind::Horizon) {
+    } else if ((facts.arch == "qwen4_moe" || facts.arch == "qwen4exp") && hw.platform == PlatformKind::Horizon) {
         set(CompatibilityState::RemoteOnly,
             "Qwen4-35B-A3B: Gewichte uebersteigen den Switch-Speicher; die Architektur braucht einen Qwen4-MoE-Host.",
             "Qwen4-35B-A3B weights exceed Switch memory and require a Qwen4 MoE host runtime.");
+        v.memory.fits = false;
+        v.memory.fits_applet = false;
+        if (facts.split_count > 1) v.details.push_back("Memory estimate covers only this GGUF shard.");
+    } else if (facts.split_count > 1) {
+        set(CompatibilityState::MissingDependency,
+            "Dieses Modell besteht aus mehreren GGUF-Dateien. Die lokale Engine benötigt eine Einzeldatei.",
+            "This model spans multiple GGUF files. The local runtime requires a single file.");
+        v.memory.fits = false;
+        v.memory.fits_applet = false;
     } else if (!arch_supported(facts.arch)) {
         set(CompatibilityState::UnsupportedArchitecture,
             "Architektur '" + (facts.arch.empty() ? std::string("unbekannt") : facts.arch) +

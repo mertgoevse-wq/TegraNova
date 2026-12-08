@@ -1,6 +1,6 @@
 # TegraNova AI Studio — Fehlerbehebung
 
-Gilt für `TegraNova.nro` und `TegraNovaDiag.nro`, Version 0.1.0.
+Gilt für `TegraNova.nro`, Version 0.1.0.
 Status: cross-kompiliert, **nicht auf Hardware verifiziert**. Die folgenden
 Hinweise sind teils aus libnx-/Horizon-Dokumentation abgeleitet und als solche
 gekennzeichnet.
@@ -108,7 +108,7 @@ gekennzeichnet.
 | Datei | Zweck |
 |---|---|
 | `sdmc:/switch/TegraNova/logs/tegranova.log` | Laufzeit-Log (Start, Modell, Fehler) |
-| `sdmc:/switch/TegraNova/diagnostics/report.json` | Hardwarebericht der Diagnose-NRO |
+| `sdmc:/switch/TegraNova/diagnostics/report.json` | Hardwarebericht aus Logs → Diagnose |
 | `sdmc:/switch/TegraNova/benchmarks/latest.json` | letzter Messlauf |
 
 Log-Einträge haben Zeitstempel, Level und Komponente. Beim Melden eines Fehlers

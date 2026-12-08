@@ -16,7 +16,11 @@
 
 namespace tn {
 
-enum class Lang { En, De };
+enum class Lang { En, De, Tr };
+
+Lang parse_language(const std::string& code);
+const char* language_name(Lang lang);
+const char* translate_ui(Lang lang, const char* english, const char* german);
 
 enum class Screen : int {
     Dashboard = 0,
@@ -36,6 +40,7 @@ enum class Screen : int {
     Diagnostics,
     Setup,
     Cloud,
+    Sandbox,
     Count
 };
 
@@ -76,6 +81,8 @@ struct UiHubRow {
     int badge_level = 0;
     std::string size_text;
     std::string license;
+    std::string catalog_id;
+    std::string preferred_file;
 };
 
 struct UiBenchmarkRow {
@@ -108,6 +115,7 @@ struct UiState {
     bool simple_mode = false;
     bool can_exit = false;
     bool exit_requested = false;
+    bool activate_requested = false;
     bool docked = false;
     std::string mode_label = "Handheld";
     Screen screen = Screen::Dashboard;
@@ -171,6 +179,12 @@ struct UiState {
     std::vector<UiHubRow> hf_results;
     std::vector<UiHubRow> civitai_results;
     std::string hub_query;
+    bool hub_files_open = false;
+    std::string hub_title;
+    std::vector<UiHubRow> hub_files;
+    size_t library_selection = 0;
+    std::string sandbox_source;
+    std::string sandbox_output;
     std::vector<UiBenchmarkRow> benchmarks;
     std::vector<UiLogRow> logs;
     bool log_on_disk = false;
@@ -239,6 +253,7 @@ private:
     void draw_settings(Canvas& c);
     void draw_logs(Canvas& c);
     void draw_diagnostics(Canvas& c);
+    void draw_sandbox(Canvas& c);
 
     // Widgets
     void card(Canvas& c, Rect r, bool raised = false, bool interactive = false);
@@ -257,7 +272,7 @@ private:
     void table_header(Canvas& c, Rect r, const std::vector<std::string>& cols, const std::vector<float>& weights);
     void status_dot(Canvas& c, float x, float y, Color color);
 
-    std::string T(const char* en, const char* de) const { return state_.lang == Lang::De ? de : en; }
+    std::string T(const char* en, const char* de) const { return translate_ui(state_.lang, en, de); }
     void draw_sidebar_item(Canvas& c, Rect r, int index, const char* label_en, const char* label_de, int icon_id);
 
     UiState& state_;

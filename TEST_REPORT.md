@@ -3,6 +3,32 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
+## 2026-12-08 single-NRO library acceptance
+
+- MSVC Release passed **1447 checks in 129 tests**. Coverage includes streamed chunked HTTP,
+  redirect credential handling, range validation, catalog file filtering and cache records,
+  touch selection and activation, language switching, and Lua execution with resource limits.
+- TegraNova downloaded the 144,811,360-byte SmolLM2-135M-Instruct Q8_0 from the public
+  Bartowski Hugging Face repository and verified its SHA-256. A fresh CPU run from the exact
+  installed file produced “The capital of France is Paris.” in seven tokens.
+- The Civitai live search returned eight rows. Real model detail returned four valid
+  Safetensors files for model 402462. Anonymous download of the 16.6 MiB asset received
+  HTTP 401. The authenticated transfer and native image-model execution remain unverified.
+- The real first Qwen4-35B-A3B Q2_K GGUF shard is 10,948,256 bytes with SHA-256
+  `6461af7b5ba3b888925e85cfbd15834705e30e69234c528963170b1ee051efd1`.
+  Header inspection identifies `qwen4exp`. The estimated Switch profile reports `remote_only`
+  and the native Windows engine refuses that architecture. The advertised three shard sizes
+  total 27,864,673,920 bytes, beyond both Switch RAM and the development host's free storage.
+  No Qwen4 text was generated in this run.
+- A Lua calculation printed `sum of squares 55`. The host snapshot showed the source and
+  real output. The host also rendered live Hugging Face and Civitai results, Turkish navigation
+  and the complete English screen set.
+- The integrated app and GPU diagnostics cross-compiled as a single devkitA64 NRO. The
+  2,335,886-byte NRO and ZIP passed SHA-256 verification. The ZIP and a staging run of
+  the PowerShell installer each contained exactly one NRO. The physical Switch was
+  disconnected. Native TLS, download and resume, Lua execution and the GPU probe still
+  need hardware acceptance.
+
 ## 2026-12-08 studio and model acceptance
 
 - Windows MSVC Release completed **1392 checks in 116 tests with zero failures**. The Qwen3

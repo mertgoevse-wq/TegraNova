@@ -31,9 +31,11 @@ file(GLOB_RECURSE TN_CORE_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/desktop/*.cpp"
 )
 
-add_library(tn_core STATIC ${TN_CORE_SOURCES})
+file(GLOB TN_LUA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/*.c")
+add_library(tn_core STATIC ${TN_CORE_SOURCES} ${TN_LUA_SOURCES})
 target_include_directories(tn_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_include_directories(tn_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
+target_include_directories(tn_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
+                                           "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua")
 
 find_package(Threads REQUIRED)
 target_link_libraries(tn_core PUBLIC Threads::Threads)

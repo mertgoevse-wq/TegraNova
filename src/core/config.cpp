@@ -41,9 +41,9 @@ Json Settings::to_json() const {
 Settings Settings::from_json(const Json& j) {
     Settings s;
     s.schema = static_cast<int>(j["schema"].as_int(kStateSchema));
-    s.language = j["language"].as_string("de");
+    s.language = j["language"].as_string("en");
     s.theme = j["theme"].as_string("midnight");
-    s.simple_mode = j["simple_mode"].as_bool(true);
+    s.simple_mode = j["simple_mode"].as_bool(false);
     s.setup_seen = j["setup_seen"].as_bool(false);
     s.threads = static_cast<uint32_t>(j["threads"].as_uint(0));
     s.context = static_cast<uint32_t>(j["context"].as_uint(1024));
@@ -91,7 +91,7 @@ Status Settings::save(const std::string& path) const {
 }
 
 Status Settings::validate() {
-    if (language != "de" && language != "en") language = "de";
+    if (language != "de" && language != "en" && language != "tr") language = "en";
     if (context < 128) context = 128;
     if (context > 32768) context = 32768;
     if (threads > 16) threads = 16;
@@ -112,6 +112,12 @@ Status Settings::validate() {
 std::string Settings::summary_de() const {
     return std::string("Sprache ") + language + ", Profil " + profile_name(profile) + ", Kontext " +
            std::to_string(context) + ", API " + (api_enabled ? "an" : "aus");
+}
+
+const char* next_language(const std::string& code) {
+    if (code == "en") return "de";
+    if (code == "de") return "tr";
+    return "en";
 }
 
 Status Credentials::load(const std::string& path) {
@@ -170,7 +176,7 @@ Status Paths::ensure_all() const {
                                 fs::join(models, "embeddings"), fs::join(loras, "llm"), fs::join(loras, "image"),
                                 fs::join(loras, "video"), downloads,   outputs,          fs::join(outputs, "images"),
                                 fs::join(outputs, "videos"), fs::join(outputs, "frames"), chats, logs, diagnostics,
-                                cache,      benchmarks,      fs::join(root, "extensions")};
+                                cache,      benchmarks,      fs::join(root, "extensions"), fs::join(root, "workflows")};
     for (const auto& dir : dirs) {
         Status st = fs::ensure_dirs(dir);
         if (!st.ok()) return st;

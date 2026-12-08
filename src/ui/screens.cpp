@@ -25,6 +25,10 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
         state_.setup_page = 0;
         return true;
     }
+    if (state_.screen == Screen::Setup && in.x) {
+        state_.screen = Screen::HuggingFace;
+        return true;
+    }
     if (state_.screen == Screen::Setup) {
         if (in.b) state_.screen = Screen::Dashboard;
         else if (in.a) {
@@ -79,10 +83,42 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
         state_.dialog = state_.dialog == 2 ? 0 : 2;
         changed = true;
     }
+    if (in.touch_down && (state_.screen == Screen::HuggingFace || state_.screen == Screen::Civitai)) {
+        const Rect area = content_area();
+        const auto& rows = state_.hub_files_open ? state_.hub_files :
+                           state_.screen == Screen::Civitai ? state_.civitai_results : state_.hf_results;
+        const Rect list{area.x, area.y + S(70.0f), area.w, S(440.0f)};
+        const Rect action{area.x, area.bottom() - S(42.0f), S(139.0f), S(36.0f)};
+        if (action.contains(in.touch_x, in.touch_y) && !rows.empty()) {
+            state_.activate_requested = true;
+            return true;
+        }
+        if (list.contains(in.touch_x, in.touch_y) && !rows.empty()) {
+            const size_t first = (std::min(state_.library_selection, rows.size() - 1) / 8) * 8;
+            const size_t row = first + static_cast<size_t>((in.touch_y - list.y) / S(55.0f));
+            if (row < rows.size() && state_.library_selection != row) {
+                state_.library_selection = row;
+                return true;
+            }
+        }
+    }
     if (in.touch_down) {
         if (state_.can_exit && exit_button().contains(in.touch_x, in.touch_y)) {
             state_.exit_requested = true;
             return true;
+        }
+        if (state_.screen == Screen::Dashboard) {
+            const auto area = content_area();
+            const Rect library{area.x + S(28.0f), area.y + S(193.0f), S(225.0f), S(42.0f)};
+            const Rect models{library.x + S(237.0f), library.y, S(190.0f), library.h};
+            const Rect setup{library.x + S(439.0f), library.y, S(172.0f), library.h};
+            if (library.contains(in.touch_x, in.touch_y)) state_.screen = Screen::HuggingFace;
+            else if (models.contains(in.touch_x, in.touch_y)) state_.screen = Screen::Models;
+            else if (setup.contains(in.touch_x, in.touch_y)) {
+                state_.setup_page = 0;
+                state_.screen = Screen::Setup;
+            }
+            if (state_.screen != Screen::Dashboard) return true;
         }
         // Sidebar hit test mirrors draw_sidebar().
         const float sidebar_w = S(216.0f);
@@ -179,7 +215,7 @@ void UiRenderer::draw_setup(Canvas& c) {
     }
     const float y = panel.bottom() - S(70.0f);
     button(c, Rect{heading.x, y, S(244.0f), S(42.0f)}, action, true);
-    c.text(font_, T("L / R   Change step     B   Back", "L / R   Schritt wechseln     B   Zurück"),
+    c.text(font_, T("L / R   Change step     X   Library     B   Back", "L / R   Schritt wechseln     X   Bibliothek     B   Zurück"),
            heading.x + S(270.0f), y + S(12.0f), S(14.0f), theme_.muted);
 }
 
@@ -284,84 +320,47 @@ void UiRenderer::draw_video(Canvas& c) {
 
 void UiRenderer::draw_hub(Canvas& c, bool civitai) {
     const Rect area = content_area();
-    const std::string title = civitai ? "Civitai" : "Hugging Face";
-    const std::string endpoint = civitai ? "civitai.com/api/v1/models" : "huggingface.co/api/models";
-
-    const Rect search{area.x, area.y, area.w - S(260.0f), S(40.0f)};
-    c.fill_round_rect(search, S(10.0f), theme_.surface);
-    c.stroke_round_rect(search, S(10.0f), 1.0f, theme_.border);
-    icon(c, 15, Rect{search.x + S(12.0f), search.cy() - S(8.0f), S(16.0f), S(16.0f)}, theme_.faint);
-    c.text(font_, state_.hub_query.empty() ? (civitai ? T("Search checkpoints and LoRAs", "Checkpoints und LoRAs suchen")
-                                                    : T("Search GGUF models", "GGUF-Modelle suchen"))
-                                          : state_.hub_query,
-           search.x + S(36.0f), search.y + S(12.0f), S(12.0f), state_.hub_query.empty() ? theme_.faint : theme_.text);
-    button(c, Rect{search.right() + S(12.0f), search.y, S(112.0f), search.h}, T("Search", "Suchen"), true);
-    button(c, Rect{search.right() + S(132.0f), search.y, S(116.0f), search.h}, T("Refresh", "Aktualisieren"), false);
-
-    // Filter chips
-    const std::vector<std::string> chips =
-        civitai ? std::vector<std::string>{T("Trending", "Beliebt"), "Checkpoints", "LoRA", "SD 1.5"}
-                : std::vector<std::string>{T("Trending", "Beliebt"), T("Fits in RAM", "Passt in RAM"), "GGUF",
-                                            T("Text", "Text")};
-    float cx = area.x;
-    for (int i = 0; i < 4; ++i) {
-        const float w = font_.measure(chips[i], S(11.0f)) + S(28.0f);
-        chip(c, Rect{cx, search.bottom() + S(10.0f), w, S(26.0f)}, chips[i], i == 0);
-        cx += w + S(8.0f);
-    }
-    badge(c, Rect{area.right() - S(196.0f), search.bottom() + S(12.0f), S(196.0f), S(22.0f)},
-          state_.online ? (civitai ? "REST · bearer token" : "REST · HF token") : T("OFFLINE · cached only", "OFFLINE · nur Cache"),
-          state_.online ? 5 : 3);
-
-    const Rect list{area.x, search.bottom() + S(48.0f), area.w, area.h - S(88.0f)};
+    const auto& rows = state_.hub_files_open ? state_.hub_files :
+                       civitai ? state_.civitai_results : state_.hf_results;
+    const auto heading = state_.hub_files_open ? state_.hub_title :
+                         !civitai && state_.hub_query.empty() ? T("Starter models", "Einstiegsmodelle") :
+                         T("Search results", "Suchergebnisse");
+    c.text(font_, font_.ellipsize(heading, S(22.0f), area.w), area.x, area.y + S(5.0f), S(22.0f), theme_.text);
+    const auto context = state_.hub_files_open ?
+        (civitai ? T("Local image assets", "Lokale Bilddateien") : "GGUF") : state_.hub_query;
+    c.text(font_, font_.ellipsize(context, S(13.0f), area.w), area.x, area.y + S(35.0f), S(13.0f), theme_.muted);
+    const Rect list{area.x, area.y + S(62.0f), area.w, area.h - S(118.0f)};
     card(c, list);
-    const auto& rows = civitai ? state_.civitai_results : state_.hf_results;
     if (rows.empty()) {
-        empty_state(c, list, state_.online ? T("No results", "Keine Ergebnisse") : T("No offline cache", "Kein Offline-Cache"),
-                    state_.online ? T("Try a different query or filter.", "Versuche eine andere Suche oder Filter.")
-                                  : (civitai ? T("Connect once to cache metadata for offline browsing.",
-                                                 "Verbinde dich einmal, um Metadaten offline zu cachen.")
-                                             : T("Connect once to cache metadata for offline browsing.",
-                                                "Verbinde dich einmal, um Metadaten offline zu cachen.")));
-        return;
+        empty_state(c, list, T("No results", "Keine Ergebnisse"),
+            state_.hub_files_open ? T("No single file with a supported format and digest.",
+                                     "Keine Einzeldatei mit unterstütztem Format und Prüfsumme.") :
+                                    T("Press X to search the online library.", "Drücke X für die Online-Suche."));
     }
-    const float row_h = S(58.0f);
-    float y = list.y + S(10.0f);
-    c.push_clip(list.inset(S(1.0f)));
-    for (size_t i = 0; i < rows.size(); ++i) {
-        if (y + row_h > list.bottom() - S(34.0f)) break;
-        const Rect r{list.x + S(12.0f), y, list.w - S(24.0f), row_h - S(6.0f)};
-        if (i == static_cast<size_t>(state_.selection)) {
-            c.fill_round_rect(r, S(8.0f), theme_.surface_hi);
+    constexpr size_t per_page = 8;
+    const size_t selected = rows.empty() ? 0 : std::min(state_.library_selection, rows.size() - 1);
+    const size_t first = (selected / per_page) * per_page;
+    for (size_t i = first; i < std::min(first + per_page, rows.size()); ++i) {
+        const auto& row = rows[i];
+        const Rect r{list.x + S(10.0f), list.y + S(8.0f + static_cast<float>(i - first) * 55.0f),
+                     list.w - S(20.0f), S(53.0f)};
+        if (i == selected) {
+            c.fill_round_rect(r, S(7.0f), theme_.surface_hi);
+            c.fill_rect(Rect{r.x, r.y + S(8.0f), S(2.0f), r.h - S(16.0f)}, theme_.accent);
         }
-        // Thumbnail tile
-        c.fill_round_rect(Rect{r.x + S(8.0f), r.y + S(8.0f), S(38.0f), S(38.0f)}, S(8.0f),
-                          civitai ? theme_.warn.with_alpha(24) : theme_.accent.with_alpha(22));
-        c.text_center(font_, rows[i].id.substr(0, 1), Rect{r.x + S(8.0f), r.y + S(8.0f), S(38.0f), S(38.0f)}, S(16.0f),
-                      civitai ? theme_.warn : theme_.accent_hi);
-        c.text(font_, font_.ellipsize(rows[i].id, S(12.5f), r.w * 0.42f), r.x + S(56.0f), r.y + S(10.0f), S(12.5f),
-               theme_.text);
-        c.text(font_, font_.ellipsize(rows[i].meta, S(10.0f), r.w * 0.46f), r.x + S(56.0f), r.y + S(28.0f), S(10.0f),
-               theme_.faint);
-        const float badge_w = font_.measure(rows[i].badge, S(10.0f)) + S(22.0f);
-        badge(c, Rect{r.right() - badge_w - S(132.0f), r.y + S(16.0f), badge_w, S(20.0f)}, rows[i].badge,
-              rows[i].badge_level);
-        c.text_right(font_, rows[i].size_text, Rect{r.right() - S(128.0f), r.y + S(18.0f), S(60.0f), S(16.0f)}, S(10.5f),
-                     theme_.muted);
-        c.text_right(font_, font_.ellipsize(rows[i].license, S(9.5f), S(78.0f)),
-                     Rect{r.right() - S(84.0f), r.y + S(18.0f), S(64.0f), S(16.0f)}, S(9.5f), theme_.faint);
-        icon(c, 16, Rect{r.right() - S(20.0f), r.cy() - S(8.0f), S(16.0f), S(16.0f)}, theme_.faint);
-        y += row_h;
+        c.text(font_, font_.ellipsize(row.id, S(14.0f), r.w - S(232.0f)), r.x + S(14.0f), r.y + S(7.0f), S(14.0f), theme_.text);
+        c.text(font_, font_.ellipsize(row.meta, S(11.0f), r.w - S(232.0f)), r.x + S(14.0f), r.y + S(29.0f), S(11.0f), theme_.faint);
+        c.text_right(font_, row.size_text, Rect{r.right() - S(103.0f), r.y + S(16.0f), S(85.0f), S(16.0f)}, S(12.0f), theme_.text);
+        c.text_right(font_, font_.ellipsize(row.badge, S(11.0f), S(104.0f)),
+                     Rect{r.right() - S(221.0f), r.y + S(16.0f), S(110.0f), S(16.0f)}, S(11.0f), theme_.muted);
     }
-    c.pop_clip();
-    const std::string footer = civitai
-                                   ? T("Only documented REST endpoints. NSFW content is filtered by default.",
-                                       "Nur dokumentierte REST-Endpunkte. NSFW-Inhalte werden standardmäßig gefiltert.")
-                                   : T("Token stays on the SD card and is redacted from logs.",
-                                       "Der Token bleibt auf der SD-Karte und wird in Logs zensiert.");
-    c.text(font_, footer, list.x + S(14.0f), list.bottom() - S(22.0f), S(9.5f), theme_.faint);
-    c.text_right(font_, endpoint, Rect{list.x, list.bottom() - S(22.0f), list.w - S(14.0f), S(14.0f)}, S(9.0f),
-                 theme_.faint);
+    const float footer = list.bottom() + S(14.0f);
+    button(c, Rect{area.x, footer, S(139.0f), S(36.0f)},
+           state_.hub_files_open ? T("A  Download", "A  Herunterladen") : T("A  Files", "A  Dateien"), true, !rows.empty());
+    const auto tools = T("L / R  Select", "L / R  Wählen") + "    " + T("X  Search", "X  Suchen") + "    " +
+                       T("ZL  Refresh", "ZL  Aktualisieren") + "    " + T("Y  Recommended", "Y  Empfehlungen") +
+                       "    " + T("B  Back", "B  Zurück");
+    c.text(font_, tools, area.x + S(156.0f), footer + S(9.0f), S(13.0f), theme_.muted);
 }
 
 // ---------------------------------------------------------------- models
@@ -450,6 +449,8 @@ void UiRenderer::draw_downloads(Canvas& c) {
     const Rect list{area.x, area.y + summary_h + gap, area.w, area.h - summary_h - gap};
     card(c, list);
     section_label(c, Rect{list.x + S(18.0f), list.y + S(16.0f), list.w, S(12.0f)}, "QUEUE");
+    c.text_right(font_, T("L/R  Select    A  Resume", "L/R  Wählen    A  Fortsetzen"),
+                 Rect{list.x, list.y + S(13.0f), list.w - S(18.0f), S(18.0f)}, S(12.0f), theme_.muted);
     if (state_.downloads.empty()) {
         empty_state(c, list.inset(S(1.0f)), T("Download queue is empty", "Download-Warteschlange ist leer"),
                     T("Picks from Hugging Face and Civitai land here with resume, range requests and hash checks.",
@@ -457,10 +458,14 @@ void UiRenderer::draw_downloads(Canvas& c) {
         return;
     }
     float y = list.y + S(40.0f);
-    for (const auto& d : state_.downloads) {
+    const size_t page = std::max(1, static_cast<int>((list.h - S(52.0f)) / S(66.0f)));
+    const size_t first = state_.library_selection / page * page;
+    for (size_t i = first; i < std::min(first + page, state_.downloads.size()); ++i) {
+        const auto& d = state_.downloads[i];
         if (y + S(66.0f) > list.bottom() - S(12.0f)) break;
         const Rect row{list.x + S(14.0f), y, list.w - S(28.0f), S(58.0f)};
-        c.fill_round_rect(row, S(9.0f), theme_.surface_hi.with_alpha(90));
+        c.fill_round_rect(row, S(9.0f), i == state_.library_selection ? theme_.surface_hi :
+                                                           theme_.surface_hi.with_alpha(90));
         c.text(font_, font_.ellipsize(d.name, S(12.0f), row.w * 0.55f), row.x + S(12.0f), row.y + S(9.0f), S(12.0f),
                theme_.text);
         c.text(font_, d.detail, row.x + S(12.0f), row.y + S(26.0f), S(9.5f), theme_.faint);
@@ -542,7 +547,7 @@ void UiRenderer::draw_extensions(Canvas& c) {
     card(c, area);
     section_label(c, Rect{area.x + S(18.0f), area.y + S(16.0f), area.w, S(12.0f)},
                   T("PROMPT TEMPLATES", "PROMPTVORLAGEN"));
-    c.text_right(font_, T("L/R: Select   A: Edit in chat", "L/R: Wählen   A: Im Chat bearbeiten"),
+    c.text_right(font_, T("L/R: Select   A: Edit in chat   X: Lua sandbox", "L/R: Wählen   A: Im Chat bearbeiten   X: Lua-Sandbox"),
                  Rect{area.x, area.y + S(14.0f), area.w - S(18.0f), S(16.0f)}, S(10.0f), theme_.muted);
     if (state_.prompt_templates.empty()) {
         empty_state(c, area, T("No prompt templates", "Keine Promptvorlagen"),
@@ -706,7 +711,7 @@ void UiRenderer::draw_settings(Canvas& c) {
     // Left column
     const Rect general{area.x, area.y, col_w, S(214.0f)};
     panel(general, T("GENERAL", "ALLGEMEIN"));
-    row(general, 0, T("Language", "Sprache"), state_.lang == Lang::De ? "Deutsch" : "English", 0);
+    row(general, 0, T("A  Change language", "A  Sprache wechseln"), language_name(state_.lang), 0);
     row(general, 1, T("Theme", "Design"), state_.theme_name, 0);
     row(general, 2, T("Simple mode", "Einfacher Modus"), state_.simple_mode ? "on" : "off", 1);
     row(general, 3, T("Docked layout", "Docked-Layout"), state_.docked ? "on" : "off", 1);
@@ -800,7 +805,7 @@ void UiRenderer::draw_logs(Canvas& c) {
     c.text(font_, T("Hardware probe + capability matrix", "Hardware-Probe + Capability-Matrix"), note.x + S(10.0f),
            note.y + S(39.0f), S(9.0f), theme_.faint);
     button(c, Rect{note.x + S(10.0f), note.bottom() - S(27.0f), note.w - S(20.0f), S(19.0f)},
-           T("Open Diagnostics", "Diagnose öffnen"), false);
+           T("A  Diagnostics", "A  Diagnose"), false);
 }
 
 // ---------------------------------------------------------------- diagnostics
@@ -826,27 +831,38 @@ void UiRenderer::draw_diagnostics(Canvas& c) {
             c.text(font_, rows[i].note, facts.x + S(18.0f), y + S(14.0f), S(8.5f), theme_.faint);
         y += S(34.0f);
     }
-    button(c, Rect{facts.x + S(18.0f), facts.bottom() - S(44.0f), S(150.0f), S(30.0f)},
-           T("Export JSON", "JSON exportieren"), true);
-    c.text(font_, "diagnostics/report.json", facts.x + S(180.0f), facts.bottom() - S(36.0f), S(9.5f), theme_.faint);
-
+    button(c, Rect{facts.x + S(18.0f), facts.bottom() - S(44.0f), S(217.0f), S(30.0f)},
+           T("A  Export hardware report", "A  Hardwarebericht speichern"), true);
     card(c, evidence);
-    section_label(c, Rect{evidence.x + S(18.0f), evidence.y + S(16.0f), evidence.w, S(12.0f)}, T("EVIDENCE LEVELS", "EVIDENZSTUFEN"));
-    const char* levels[] = {"RESEARCHED", "IMPLEMENTED", "HOST_TESTED", "CROSS_COMPILED", "HARDWARE_TESTED",
-                            "VERIFIED", "EXPERIMENTAL", "UNSUPPORTED", "BLOCKED"};
-    const int tones[] = {0, 1, 2, 3, 3, 2, 3, 4, 4};
-    float ly = evidence.y + S(42.0f);
-    for (int i = 0; i < 9; ++i) {
-        badge(c, Rect{evidence.x + S(18.0f), ly, S(124.0f), S(20.0f)}, levels[i], tones[i]);
-        ly += S(26.0f);
-    }
-    const float note_y = ly + S(8.0f);
-    c.text(font_,
-           T("Compiling is not running. Emulation is not hardware. A rendered UI is not a working engine.",
-             "Kompilieren ist nicht Ausführen. Emulation ist keine Hardware. Eine gerenderte UI ist keine funktionierende Engine."),
-           evidence.x + S(18.0f), note_y, S(10.0f), theme_.muted);
-    c.text(font_, T("Every claim in these docs cites its level.", "Jede Aussage in den Docs nennt ihre Stufe."),
-           evidence.x + S(18.0f), note_y + S(30.0f), S(9.5f), theme_.faint);
+    title(c, Rect{evidence.x + S(18.0f), evidence.y + S(20.0f), evidence.w - S(36.0f), S(34.0f)},
+          T("GPU compute probe", "GPU-Rechentest"), 20.0f);
+    paragraph(c, Rect{evidence.x + S(18.0f), evidence.y + S(71.0f), evidence.w - S(36.0f), S(134.0f)},
+              T("Compares a floating-point matrix operation on CPU and GPU. Results are saved to diagnostics/gpu-probe.json.",
+                "Vergleicht eine Gleitkomma-Matrixoperation auf CPU und GPU. Das Ergebnis steht in diagnostics/gpu-probe.json."),
+              theme_.muted, S(14.0f));
+    button(c, Rect{evidence.x + S(18.0f), evidence.y + S(194.0f), S(180.0f), S(34.0f)},
+           T("Y  Run GPU probe", "Y  GPU-Test starten"), false);
+}
+
+void UiRenderer::draw_sandbox(Canvas& c) {
+    const Rect area = content_area();
+    const float width = (area.w - S(14.0f)) * 0.5f;
+    const Rect code{area.x, area.y + S(44.0f), width, area.h - S(104.0f)};
+    const Rect output{code.right() + S(14.0f), code.y, width, code.h};
+    c.text(font_, T("Source stays on SD. The interpreter is offline.", "Der Quelltext bleibt auf SD. Der Interpreter läuft offline."),
+           area.x, area.y + S(10.0f), S(15.0f), theme_.muted);
+    card(c, code);
+    card(c, output);
+    c.text(font_, T("Lua workspace", "Lua-Arbeitsbereich"), code.x + S(16.0f), code.y + S(14.0f), S(16.0f), theme_.text);
+    c.text(font_, T("Output", "Ausgabe"), output.x + S(16.0f), output.y + S(14.0f), S(16.0f), theme_.text);
+    paragraph(c, Rect{code.x + S(16.0f), code.y + S(48.0f), code.w - S(32.0f), code.h - S(58.0f)},
+              state_.sandbox_source, theme_.muted, S(14.0f));
+    paragraph(c, Rect{output.x + S(16.0f), output.y + S(48.0f), output.w - S(32.0f), output.h - S(58.0f)},
+              state_.sandbox_output, theme_.text, S(14.0f));
+    button(c, Rect{area.x, code.bottom() + S(12.0f), S(160.0f), S(36.0f)}, T("X  Edit code", "X  Code bearbeiten"), false);
+    button(c, Rect{area.x + S(174.0f), code.bottom() + S(12.0f), S(160.0f), S(36.0f)}, T("A  Run Lua", "A  Lua ausführen"), true);
+    button(c, Rect{area.x + S(348.0f), code.bottom() + S(12.0f), S(190.0f), S(36.0f)},
+           T("Y  Draft with local model", "Y  Mit lokalem Modell entwerfen"), false, state_.model_loaded);
 }
 
 }  // namespace tn

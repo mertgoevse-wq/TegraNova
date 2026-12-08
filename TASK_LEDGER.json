@@ -29,11 +29,11 @@
       "status": "CROSS_COMPILED",
       "evidence": [
         "src/diag/diag.cpp",
-        "switch/diag/source/main.cpp",
-        "dist/switch/TegraNovaDiag.nro"
+        "switch/app/source/main.cpp",
+        "dist/switch/TegraNova.nro"
       ],
       "verified_by": [
-        "make -j4 in switch/diag"
+        "make -j4 in switch/app"
       ],
       "blocked_by": [
         "console hardware"
@@ -185,8 +185,8 @@
       "milestone": "M3",
       "status": "CROSS_COMPILED",
       "evidence": [
-        "switch/diag/source/gpu_probe.cpp",
-        "switch/diag/source/gpu_probe.comp"
+        "switch/app/source/gpu_probe.cpp",
+        "switch/app/source/gpu_probe.comp"
       ],
       "acceptance": "Run on hardware and record numerical parity, participating cores and timings"
     },
@@ -575,6 +575,29 @@
         "Gemini and NVIDIA keys unavailable"
       ],
       "acceptance": "Run the guided setup, open an offline image and verify live hosted requests on a Switch.",
+      "dependencies": ["M1-APP"]
+    },
+    {
+      "id": "SWITCH-LIBRARY-WORKSPACE",
+      "title": "Single NRO with diagnostics, online model installation and an offline Lua workspace",
+      "milestone": "M1",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "switch/app/source/main.cpp",
+        "switch/app/source/gpu_probe.cpp",
+        "src/modelhub/library.cpp",
+        "src/providers/http_stream.cpp",
+        "src/core/sandbox.cpp",
+        "docs/LIBRARY_AND_SANDBOX.md",
+        "TEST_REPORT.md"
+      ],
+      "verified_by": [
+        "Real Hugging Face download and CPU inference on Windows",
+        "Live Civitai search and file listing",
+        "Host stream, library, UI and Lua tests"
+      ],
+      "blocked_by": ["Switch hardware unavailable", "Civitai download returned HTTP 401 without a key"],
+      "acceptance": "Download and activate a GGUF on a real Switch, resume a saved job and run a Lua script.",
       "dependencies": ["M1-APP"]
     },
     {

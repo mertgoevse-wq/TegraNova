@@ -32,7 +32,7 @@ Assert-RealPath (Join-Path $root.FullName 'switch')
 Assert-RealPath $target
 
 $manifest = Get-Content -LiteralPath (Join-Path $dist 'SHA256SUMS')
-$files = @(foreach ($name in 'TegraNova.nro', 'TegraNovaDiag.nro') {
+$files = @(foreach ($name in 'TegraNova.nro') {
     $source = Join-Path $dist "switch/$name"
     $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
     if ($manifest -notcontains "$hash  switch/$name") {

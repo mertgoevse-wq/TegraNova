@@ -75,7 +75,7 @@ public:
     // Downloads one task (a reference from tasks()). Retries transient network
     // errors with backoff; on success task.state == Completed.
     Status run(DownloadTask& task, const DownloadProgressFn& progress = nullptr,
-               const CancelFn& should_cancel = nullptr);
+               const CancelFn& should_cancel = nullptr, const std::string& bearer = {});
     Status pause(DownloadTask& task);
     Status cancel(DownloadTask& task);
 

@@ -4,15 +4,28 @@ This file is the single-page truth of where the project stands. Update it every 
 
 ## One-line status
 
-Native Switch homebrew (Atmosphère/libnx) with a CPU GGUF engine, guided setup, offline chat and
-image gallery, optional hosted chat and image generation, local API and diagnostics NRO.
+Native Switch homebrew (Atmosphère/libnx) with a CPU GGUF engine, guided setup, model downloads,
+offline chat and image gallery, a Lua workspace, optional hosted features and integrated diagnostics.
 **Host-tested and cross-compiled. Nintendo Switch hardware acceptance is pending.**
 
 ## Artifacts
 
-The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages the two NROs. [SHA256SUMS](dist/SHA256SUMS) records the current checksums. The Windows build produces the CLI and test runner under `build/host/Release`.
+The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages one NRO including Diagnostics.
+[SHA256SUMS](dist/SHA256SUMS) records the current checksums. The Windows build produces the CLI
+and test runner under `build/host/Release`.
 
-## Verified in this cycle
+## Current cycle
+
+- Hugging Face offers starter GGUFs sized against current memory and storage, selectable online
+  results, and verified downloads. Successful GGUF loads open the chat.
+- The Civitai library installs verified image checkpoints and LoRAs as desktop workflow assets.
+  Settings, local chats, cached results, download jobs and Lua source persist on SD.
+- The Qwen4 Q2_K set totals 27,864,673,920 bytes. The real first shard identifies itself as
+  `qwen4exp`. The Switch profile reports it as remote-only and the native CPU engine does not load it.
+- The dashboard and catalogue UI prioritize the available actions. English is the default.
+  German and Turkish are selectable in Settings, with English fallback for some Turkish strings.
+
+## Earlier studio cycle
 
 - The Windows CPU engine generated answers from Qwen2.5 0.5B, Qwen3 0.6B, SmolLM2 135M and
   TinyLlama 1.1B. Qwen3 now uses its actual attention head width for loading and KV estimates.
@@ -85,7 +98,6 @@ cmake --build build/host --config Release
 export DEVKITPRO=/opt/devkitpro PORTLIBS_PATH=/opt/devkitpro/portlibs
 export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH"
 cd /root/tnbuild/switch/app && make -j4
-cd /root/tnbuild/switch/diag && make -j4
 
 # package
 bash scripts/package_switch.sh

@@ -7,7 +7,7 @@ AGENTS.md, PROJECT_STATE.md and NEXT_ACTION.md, then this file for the physical-
 
 - Source: this directory (`TegraNova/`), C++17, no submodules, no vendored engine.
 - Host binaries: `build/host/Release/tegranova.exe`, `tn_tests.exe`.
-- Switch binaries: `dist/switch/TegraNova.nro`, `TegraNovaDiag.nro`; ZIP `dist/TegraNova-Switch-v0.1.0.zip`.
+- Switch binary: `dist/switch/TegraNova.nro`; ZIP `dist/TegraNova-Switch-v0.1.0.zip`.
 - Test model on the dev machine: `testdata/models/SmolLM2-135M-Instruct-{Q8_0,Q4_K_M}.gguf`
   (not committed; ~239 MB, download from Hugging Face `HuggingFaceTB/SmolLM2-135M-Instruct-GGUF`).
 - Screenshots: `docs/screens/*.png`, German set in `docs/screens/de/`.
@@ -30,7 +30,7 @@ cmake --build build/host --config Release
 wsl -d Ubuntu -u root -- bash -lc '
   export DEVKITPRO=/opt/devkitpro PORTLIBS_PATH=/opt/devkitpro/portlibs
   export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH"
-  cd /root/tnbuild/switch/app && make -j4 && cd ../diag && make -j4'
+  cd /root/tnbuild/switch/app && make -j4'
 ```
 
 Run it with `-n 40 --temp 0`: the expected greedy completion is `The capital of France is Paris.`
@@ -50,7 +50,7 @@ settings.
 
 **Diagnostics run (M0)**
 
-5. Launch `TegraNovaDiag.nro` from hbmenu. Wait for "JSON written". Press +.
+5. Launch `TegraNova.nro` from hbmenu. Open Logs → A, then Diagnostics → A. Use Y for the GPU probe.
 6. Copy `switch/TegraNova/diagnostics/report.json` to the PC and store it as
    `docs/hardware/<date>-diag.json`.
 
@@ -61,7 +61,7 @@ settings.
 8. Go to Models (sidebar), select the GGUF, press A to load. Expect a load time and a memory line.
 9. Open Chat, press X, type a question with the on-screen keyboard, confirm. Watch tokens stream.
 10. During generation press B: streaming must stop, UI must stay responsive.
-11. Press Y on the Dashboard/Models to run the benchmark; it appends `benchmarks/latest.json`.
+11. Press Y on the Benchmark Center to run the benchmark; it appends `benchmarks/latest.json`.
 12. Exit with +. Then repeat 7–11 via **title override** (hold R while launching a game) to get
     application memory. Record both.
 

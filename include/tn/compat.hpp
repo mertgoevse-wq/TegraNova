@@ -47,6 +47,7 @@ struct ModelFacts {
     double bits_per_weight = 0.0;
     uint32_t n_layer = 0, n_embd = 0, n_head = 0, n_head_kv = 0, head_dim = 0;
     uint32_t n_ctx_train = 0, n_vocab = 0;
+    uint32_t split_count = 0;
     bool has_tokenizer = false;
     bool has_output_weight = false;
     std::vector<std::string> unsupported_tensors;

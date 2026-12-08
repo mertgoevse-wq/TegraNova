@@ -11,7 +11,7 @@
 using namespace tn;
 
 TEST_CASE(ui_screen_table_is_complete_and_roundtrips) {
-    CHECK_EQ(static_cast<int>(Screen::Count), 17);
+    CHECK_EQ(static_cast<int>(Screen::Count), 18);
     std::set<std::string> slugs;
     for (int i = 0; i < static_cast<int>(Screen::Count); ++i) {
         const Screen s = static_cast<Screen>(i);

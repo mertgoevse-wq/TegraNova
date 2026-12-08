@@ -27,12 +27,15 @@
 #include "tn/http.hpp"
 #include "tn/hub_search.hpp"
 #include "tn/json.hpp"
+#include "tn/library.hpp"
 #include "tn/log.hpp"
 #include "tn/platform.hpp"
+#include "tn/sandbox.hpp"
 #include "tn/smoke_test.hpp"
 #include "tn/studio_image.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
+#include "gpu_probe.hpp"
 
 namespace {
 
@@ -74,8 +77,17 @@ const Settings* g_settings = nullptr;
 // Hub search results survive refresh_state(), which rebuilds g_state from scratch.
 std::vector<UiHubRow> g_hf_rows;
 std::vector<UiHubRow> g_civitai_rows;
-std::string g_hub_query;
+std::string g_hf_query;
+std::string g_civitai_query;
 bool g_hub_online = false;
+std::vector<LibraryFile> g_library_files;
+std::string g_library_title;
+bool g_library_open = false;
+bool g_show_starters = true;
+std::unique_ptr<HttpTransport> g_download_transport;
+std::unique_ptr<DownloadManager> g_downloads;
+std::string g_sandbox_source = "for i = 1, 5 do print(i, i * i) end";
+std::string g_sandbox_output;
 // Local API. Poll-driven: it is served from the UI loop, so the console spawns no thread.
 std::unique_ptr<ApiServer> g_api;
 
@@ -120,7 +132,7 @@ bool init_framebuffer() {
     return true;
 }
 
-std::string ask_text(const std::string& guide, const std::string& draft = "") {
+std::string ask_text(const std::string& guide, const std::string& draft = "", bool multiline = false) {
     SwkbdConfig kbd;
     const ::Result opened = swkbdCreate(&kbd, 0);
     if (R_FAILED(opened)) {
@@ -132,8 +144,9 @@ std::string ask_text(const std::string& guide, const std::string& draft = "") {
     swkbdConfigMakePresetDefault(&kbd);
     swkbdConfigSetGuideText(&kbd, guide.c_str());
     if (!draft.empty()) swkbdConfigSetInitialText(&kbd, draft.c_str());
-    swkbdConfigSetStringLenMax(&kbd, 512);
-    char out[1024] = {0};
+    swkbdConfigSetReturnButtonFlag(&kbd, multiline);
+    swkbdConfigSetStringLenMax(&kbd, multiline ? 2000 : 512);
+    char out[kSandboxSourceBytes + 1] = {0};
     const ::Result rc = swkbdShow(&kbd, out, sizeof(out));
     swkbdClose(&kbd);
     if (R_FAILED(rc)) TN_DEBUG("keyboard", "Keyboard dismissed: 0x%08x", rc);
@@ -159,7 +172,7 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     in.api_running = g_api != nullptr;
     if (g_models_scanned) in.installed_models = &g_state.models;
     in.screen = g_screen;
-    in.lang = settings.language == "de" ? Lang::De : Lang::En;
+    in.lang = parse_language(settings.language);
     in.docked = hw.mode == OperatingMode::Docked;
     const std::string selected = g_model_paths.empty()
                                      ? std::string()
@@ -170,13 +183,36 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     const std::string notice_seen_before = g_state.notice_seen;
     const uint64_t notice_since_before = g_state.notice_since_ns;
     const int setup_page = g_state.setup_page;
+    const size_t library_selection = g_state.library_selection;
     g_state = build_ui_state(in);
     g_state.can_exit = true;
-    g_state.hf_results = g_hf_rows;
+    g_state.hf_results = g_show_starters ? library_starters(hw, settings.context) : g_hf_rows;
     g_state.civitai_results = g_civitai_rows;
-    g_state.hub_query = g_hub_query;
+    g_state.hub_query = g_screen == Screen::Civitai ? g_civitai_query : g_show_starters ? "" : g_hf_query;
     g_state.online = g_hub_online;
     g_state.setup_page = setup_page;
+    g_state.hub_files_open = g_library_open;
+    g_state.hub_title = g_library_title;
+    g_state.library_selection = library_selection;
+    for (const auto& file : g_library_files) {
+        const auto text = file.kind == LibraryKind::Text;
+        const auto note = text ? "Memory and architecture checked after download" : "Image asset for desktop workflows";
+        const auto size = std::to_string(file.bytes / (1024 * 1024)) + " MiB";
+        g_state.hub_files.push_back({file.name, note, text ? "GGUF" : "Safetensors", 1, size, "", {}, {}});
+    }
+    if (g_downloads) {
+        g_state.downloads.clear();
+        const auto& tasks = g_downloads->tasks();
+        for (auto it = tasks.rbegin(); it != tasks.rend(); ++it) {
+            const auto& task = *it;
+            const auto bytes = task.state == DownloadState::Completed ? task.bytes_done :
+                               fs::file_size(DownloadManager::part_path(task.dest_path));
+            g_state.downloads.push_back({task.display_name, task.error, bytes,
+                                         task.expected_bytes, 0, download_state_name(task.state)});
+        }
+    }
+    g_state.sandbox_source = g_sandbox_source;
+    g_state.sandbox_output = g_sandbox_output;
     g_state.cloud_provider = studio_cloud_provider(g_cloud_selection).id;
     g_state.cloud_model = g_cloud_model;
     g_state.cloud_chat = g_cloud_messages;
@@ -599,11 +635,12 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
 
 // X on a hub screen opens the keyboard and runs one blocking search. Only
 // the rows are kept; nothing is downloaded from here.
-void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings) {
+void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings, bool edit_query = true) {
     const bool civitai = g_screen == Screen::Civitai;
-    const std::string query =
-        ask_text(civitai ? "Search Civitai" : "Search GGUF models on Hugging Face", g_hub_query);
-    if (query.empty()) return;
+    auto& previous_query = civitai ? g_civitai_query : g_hf_query;
+    const std::string query = edit_query ?
+        ask_text(civitai ? "Search Civitai" : "Search GGUF models on Hugging Face", previous_query) : previous_query;
+    if (edit_query && query.empty()) return;
     g_state.notice = "Searching...";
     g_state.notice_tone = "info";
     draw_frame(canvas);
@@ -614,6 +651,7 @@ void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings) {
         auto rows = hub_search_civitai(*transport, settings.civitai_endpoint, creds.civitai_token, query);
         if (rows.ok()) {
             g_civitai_rows = std::move(*rows);
+            previous_query = query;
             g_hub_online = true;
             g_state.notice = std::to_string(g_civitai_rows.size()) + " results";
             g_state.notice_tone = "success";
@@ -625,6 +663,8 @@ void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings) {
         auto rows = hub_search_hf(*transport, settings.hf_endpoint, creds.hf_token, query);
         if (rows.ok()) {
             g_hf_rows = std::move(*rows);
+            previous_query = query;
+            g_show_starters = false;
             g_hub_online = true;
             g_state.notice = std::to_string(g_hf_rows.size()) + " results";
             g_state.notice_tone = "success";
@@ -633,7 +673,16 @@ void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings) {
             g_state.notice_tone = "warn";
         }
     }
-    g_hub_query = query;
+    g_state.library_selection = 0;
+    if (g_hub_online) {
+        Json cache = Json::object();
+        cache["hf"] = save_library_rows(g_hf_rows);
+        cache["civitai"] = save_library_rows(g_civitai_rows);
+        cache["hf_query"] = g_hf_query;
+        cache["civitai_query"] = g_civitai_query;
+        const auto saved = cache.write_file(fs::join(paths.cache, "library.json"), 2);
+        if (!saved.ok()) TN_WARN("library", "Cache save failed (%s)", code_name(saved.code));
+    }
     refresh_state(*g_hw, *g_paths, *g_settings);
     draw_frame(canvas);
 }
@@ -641,6 +690,194 @@ void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings) {
 void show_error(const Status& status) {
     g_state.notice = status.message;
     g_state.notice_tone = "danger";
+}
+
+bool is_library_screen(Screen screen) {
+    return screen == Screen::HuggingFace || screen == Screen::Civitai;
+}
+
+void open_library_files(Canvas& canvas, const Paths& paths) {
+    const bool civitai = g_screen == Screen::Civitai;
+    const auto& rows = civitai ? g_state.civitai_results : g_state.hf_results;
+    if (g_state.library_selection >= rows.size()) return;
+    const auto row = rows[g_state.library_selection];
+    Credentials creds;
+    const auto loaded = creds.load(fs::join(paths.config, "credentials.json"));
+    if (!loaded.ok()) return show_error(loaded);
+    g_state.notice = "Fetching file information …";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    const auto files = library_files(*g_download_transport, civitai ? LibrarySource::Civitai : LibrarySource::HuggingFace,
+                                     civitai ? creds.civitai_token : creds.hf_token, row.catalog_id);
+    if (!files.ok()) return show_error(files.status);
+    g_library_files = *files;
+    g_library_title = row.id;
+    g_library_open = true;
+    const auto preferred = std::find_if(g_library_files.begin(), g_library_files.end(), [&](const LibraryFile& file) {
+        return file.name == row.preferred_file;
+    });
+    g_state.library_selection = preferred == g_library_files.end() ? 0 :
+                                static_cast<size_t>(preferred - g_library_files.begin());
+    g_state.notice.clear();
+}
+
+void load_model(Canvas& canvas, const HardwareProfile& hw, const Paths& paths, Settings& settings, bool open_chat) {
+    if (g_model_paths.empty()) return show_error(Status(Code::NotFound, "No GGUF model found in models/llm."));
+    const std::string want = g_model_paths[static_cast<size_t>(g_selected_model)];
+    if (g_engine && g_engine->info().path == want) {
+        if (open_chat) {
+            g_screen = Screen::Chat;
+        } else {
+            g_engine.reset();
+            g_state.notice = "Model unloaded";
+            g_state.notice_tone = "info";
+        }
+        return;
+    }
+    const auto facts = ModelFacts::inspect(want);
+    if (!facts.ok()) return show_error(facts.status);
+    const auto verdict = evaluate(*facts, hw, settings.context);
+    if (!verdict.can_activate)
+        return show_error(Status(Code::Unsupported, settings.language == "de" ? verdict.reason_de : verdict.reason_en));
+    g_state.notice = "Loading " + fs::basename(want) + " …";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    g_engine.reset();
+    auto engine = load_selected(hw, paths, settings);
+    if (!engine.ok()) return show_error(engine.status);
+    std::string message;
+    bool passed = false;
+    run_self_test(paths, want, **engine, settings.language, message, passed);
+    if (!passed) return show_error(Status(Code::Unsupported, message));
+    g_engine = std::move(*engine);
+    settings.last_model = g_engine->info().path;
+    save_settings(settings, paths);
+    g_state.notice = message;
+    g_state.notice_tone = "success";
+    if (open_chat) g_screen = Screen::Chat;
+}
+
+void install_library_file(Canvas& canvas, const HardwareProfile& hw, const Paths& paths, Settings& settings) {
+    if (g_state.library_selection >= g_library_files.size()) return;
+    const auto file = g_library_files[g_state.library_selection];
+    const uint64_t memory = hw.memory.app_heap_bytes ? hw.memory.app_heap_bytes : hw.memory.available_bytes;
+    if (file.kind == LibraryKind::Text && (memory <= 96ull * 1024 * 1024 || file.bytes > memory - 96ull * 1024 * 1024))
+        return show_error(Status(Code::Exhausted, "Too large for current memory. Try a smaller GGUF or title override."));
+    auto task = make_library_task(file, paths);
+    if (!task.ok()) return show_error(task.status);
+    Credentials creds;
+    const auto loaded = creds.load(fs::join(paths.config, "credentials.json"));
+    if (!loaded.ok()) return show_error(loaded);
+    const auto& token = file.source == LibrarySource::Civitai ? creds.civitai_token : creds.hf_token;
+    if (std::any_of(token.begin(), token.end(), [](unsigned char ch) { return ch <= 32 || ch >= 127; }))
+        return show_error(Status(Code::InvalidArgument, "The library key contains invalid characters."));
+
+    auto& tasks = g_downloads->tasks();
+    auto queued = std::find_if(tasks.begin(), tasks.end(), [&](const DownloadTask& entry) {
+        return entry.dest_path == task->dest_path;
+    });
+    if (queued != tasks.end()) {
+        if (queued->expected_sha256 != task->expected_sha256 && fs::exists(DownloadManager::part_path(task->dest_path)))
+            return show_error(Status(Code::Busy, "A different download already owns this partial file."));
+        // Use the freshly validated URL and digest. Disk queue data never drives a request.
+        tasks.erase(queued);
+    }
+    const auto index = g_downloads->enqueue(std::move(*task));
+    if (!index.ok()) return show_error(index.status);
+    auto& job = tasks[*index];
+    const auto queue_path = fs::join(paths.downloads, "queue.json");
+    const auto persisted = g_downloads->save_queue(queue_path);
+    if (!persisted.ok()) return show_error(persisted);
+    if (job.state != DownloadState::Completed) {
+        g_screen = Screen::Downloads;
+        g_state.notice = "Downloading …  B pauses";
+        g_state.notice_tone = "info";
+        refresh_state(hw, paths, settings);
+        draw_frame(canvas);
+        const auto result = g_downloads->run(job, [&](const DownloadProgress& progress) {
+            if (!g_state.downloads.empty()) {
+                auto& row = g_state.downloads.front();
+                row.done = progress.bytes_done;
+                row.total = progress.bytes_total;
+                row.speed_bps = progress.bytes_per_s;
+                row.state = download_state_name(progress.state);
+            }
+            draw_frame(canvas);
+        }, [&] {
+            padUpdate(&g_pad);
+            if (!appletMainLoop() || (padGetButtonsDown(&g_pad) & (HidNpadButton_B | HidNpadButton_Plus)))
+                g_downloads->pause(job);
+            return false;
+        }, token);
+        const auto saved = g_downloads->save_queue(queue_path);
+        if (!saved.ok()) return show_error(saved);
+        if (!result.ok()) {
+            if (job.state == DownloadState::Paused) {
+                g_state.notice = "Paused. Reopen this file in the library to resume.";
+                g_state.notice_tone = "info";
+            } else if (result.code == Code::Auth) {
+                const auto key_field = file.source == LibrarySource::Civitai ? "civitai_token" : "hf_token";
+                show_error(Status(Code::Auth, result.message + " Check config/credentials.json → " + key_field));
+            } else {
+                show_error(result);
+            }
+            return;
+        }
+    }
+    g_library_open = false;
+    g_library_files.clear();
+    if (file.kind != LibraryKind::Text) {
+        g_state.notice = "Saved " + job.display_name + " for desktop image workflows.";
+        g_state.notice_tone = "success";
+        return;
+    }
+    g_screen = Screen::Models;
+    scan_models(paths);
+    const auto selected = std::find(g_model_paths.begin(), g_model_paths.end(), job.dest_path);
+    if (selected == g_model_paths.end()) return show_error(Status(Code::NotFound, "Installed file was not found."));
+    g_selected_model = static_cast<int>(selected - g_model_paths.begin());
+    load_model(canvas, hw, paths, settings, true);
+}
+
+void resume_library_download(Canvas& canvas, const HardwareProfile& hw, const Paths& paths, Settings& settings) {
+    const auto& tasks = g_downloads->tasks();
+    if (g_state.library_selection >= tasks.size()) return;
+    const auto& job = tasks[tasks.size() - 1 - g_state.library_selection];
+    if (job.state == DownloadState::Completed) {
+        g_state.notice = "File already installed.";
+        g_state.notice_tone = "info";
+        return;
+    }
+    const auto directory = fs::dirname(job.dest_path);
+    const bool text = directory == fs::join(paths.models, "llm");
+    const bool adapter = directory == fs::join(paths.loras, "image");
+    LibraryFile file{text ? LibrarySource::HuggingFace : LibrarySource::Civitai,
+                     text ? LibraryKind::Text : adapter ? LibraryKind::ImageAdapter : LibraryKind::Image,
+                     fs::basename(job.dest_path), job.url, job.expected_sha256, job.expected_bytes};
+    const auto verified = make_library_task(file, paths);
+    if (!verified.ok() || verified->dest_path != job.dest_path)
+        return show_error(Status(Code::Permission, "Queue entry is invalid. Reopen the file in the library."));
+    g_library_files = {std::move(file)};
+    g_state.library_selection = 0;
+    install_library_file(canvas, hw, paths, settings);
+}
+
+void save_sandbox_source(const Paths& paths, const std::string& source) {
+    if (source.empty() || source.size() > kSandboxSourceBytes) return;
+    const auto saved = fs::write_file_atomic(fs::join(paths.root, "workflows/sandbox.lua"), source);
+    if (!saved.ok()) return show_error(saved);
+    g_sandbox_source = source;
+    g_sandbox_output.clear();
+}
+
+void open_sandbox(const Paths& paths, const std::vector<UiChatMessage>& history) {
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        if (it->role != "assistant") continue;
+        const auto code = sandbox_lua_block(it->text);
+        if (!code.empty()) save_sandbox_source(paths, code);
+        break;
+    }
+    g_screen = Screen::Sandbox;
 }
 
 void select_cloud_provider(bool next) {
@@ -789,6 +1026,29 @@ int main(int argc, char** argv) {
     g_hw = &hw;
     g_paths = &paths;
     g_settings = &settings;
+    g_download_transport = make_http_transport();
+    g_downloads = std::make_unique<DownloadManager>(*g_download_transport, paths.downloads);
+    const auto queue_path = fs::join(paths.downloads, "queue.json");
+    if (fs::exists(queue_path) && fs::file_size(queue_path) <= 512 * 1024) {
+        const auto queue = g_downloads->load_queue(queue_path);
+        if (!queue.ok()) TN_WARN("library", "Queue restore failed (%s)", code_name(queue.code));
+    }
+    const auto catalog_path = fs::join(paths.cache, "library.json");
+    if (fs::file_size(catalog_path) <= 128 * 1024 && fs::exists(catalog_path)) {
+        const auto cache = Json::parse_file(catalog_path);
+        if (cache.ok()) {
+            g_hf_rows = load_library_rows((*cache)["hf"]);
+            g_civitai_rows = load_library_rows((*cache)["civitai"]);
+            g_hf_query = (*cache)["hf_query"].as_string();
+            g_civitai_query = (*cache)["civitai_query"].as_string();
+            g_show_starters = g_hf_query.empty();
+        }
+    }
+    const auto workspace = fs::join(paths.root, "workflows/sandbox.lua");
+    if (fs::file_size(workspace) <= kSandboxSourceBytes && fs::exists(workspace)) {
+        const auto script = fs::read_file(workspace);
+        if (script.ok() && !script->empty()) g_sandbox_source = *script;
+    }
     scan_models(paths);
     scan_loras(paths);
     TN_INFO("library", "Discovered %zu models and %zu adapters", g_model_paths.size(), g_lora_files.size());
@@ -848,6 +1108,7 @@ int main(int argc, char** argv) {
 
     bool running = true;
     bool dirty = false;
+    bool touch_held = false;
     while (running && appletMainLoop()) {
         padUpdate(&g_pad);
         api_service();
@@ -873,12 +1134,21 @@ int main(int argc, char** argv) {
         in.l = (down & HidNpadButton_L) != 0;
         in.r = (down & HidNpadButton_R) != 0;
         in.x = (down & HidNpadButton_X) != 0;
+        if (in.b && is_library_screen(g_screen) && g_library_open) {
+            g_library_open = false;
+            g_library_files.clear();
+            g_state.library_selection = 0;
+            in.b = false;
+            dirty = true;
+        }
         HidTouchScreenState touch = {0};
-        if (hidGetTouchScreenStates(&touch, 1) > 0 && touch.count > 0) {
+        const bool touching = hidGetTouchScreenStates(&touch, 1) > 0 && touch.count > 0;
+        if (touching && !touch_held) {
             in.touch_down = true;
             in.touch_x = static_cast<float>(touch.touches[0].x);
             in.touch_y = static_cast<float>(touch.touches[0].y);
         }
+        touch_held = touching;
 
         const Screen previous_screen = g_screen;
         UiRenderer renderer(g_state, g_font);
@@ -890,13 +1160,22 @@ int main(int argc, char** argv) {
             if (g_screen != g_state.screen)
                 TN_DEBUG("ui", "Screen %s -> %s", screen_slug(g_screen), screen_slug(g_state.screen));
             g_screen = g_state.screen;
+            if (previous_screen != g_screen) {
+                g_library_open = false;
+                g_library_files.clear();
+                g_state.library_selection = 0;
+            }
             if (previous_screen == Screen::Setup && g_screen != Screen::Setup && !settings.setup_seen) {
                 settings.setup_seen = true;
                 save_settings(settings, paths);
             }
             if (g_screen == Screen::Image && previous_screen != Screen::Image) scan_gallery(paths);
+            if (g_screen == Screen::Civitai && previous_screen != Screen::Civitai && g_civitai_rows.empty())
+                search_hub(canvas, paths, settings, false);
             dirty = true;
         }
+        in.a = in.a || g_state.activate_requested;
+        g_state.activate_requested = false;
 
         if (down & HidNpadButton_Minus) {
             settings.simple_mode = !settings.simple_mode;
@@ -940,6 +1219,10 @@ int main(int argc, char** argv) {
         }
 
         if (previous_screen == g_screen && g_screen == Screen::Chat) {
+            if (in.a) {
+                open_sandbox(paths, g_chat);
+                dirty = true;
+            }
             if (down & HidNpadButton_Y) {
                 show_chat(ChatSession::create(""));
                 save_chat(paths);
@@ -970,9 +1253,105 @@ int main(int argc, char** argv) {
             api_toggle_lan(paths, settings);
             dirty = true;
         }
+        if (g_screen == Screen::Settings && in.a) {
+            settings.language = next_language(settings.language);
+            save_settings(settings, paths);
+            dirty = true;
+        }
 
-        if ((g_screen == Screen::HuggingFace || g_screen == Screen::Civitai) && (down & HidNpadButton_X)) {
-            search_hub(canvas, paths, settings);
+        if (previous_screen == g_screen && is_library_screen(g_screen)) {
+            const auto& rows = g_screen == Screen::Civitai ? g_state.civitai_results : g_state.hf_results;
+            const size_t count = g_library_open ? g_library_files.size() : rows.size();
+            if ((in.l || in.r) && count > 0) {
+                g_state.library_selection = (g_state.library_selection + (in.r ? 1 : count - 1)) % count;
+                dirty = true;
+            }
+            if (down & HidNpadButton_Y) {
+                g_library_open = false;
+                g_library_files.clear();
+                g_show_starters = true;
+                g_screen = Screen::HuggingFace;
+                g_state.library_selection = 0;
+                dirty = true;
+            } else if (in.x || (down & HidNpadButton_ZL)) {
+                g_library_open = false;
+                g_library_files.clear();
+                search_hub(canvas, paths, settings, in.x);
+                dirty = true;
+            } else if (in.a) {
+                if (g_library_open) install_library_file(canvas, hw, paths, settings);
+                else open_library_files(canvas, paths);
+                dirty = true;
+            }
+        }
+        if (previous_screen == g_screen && g_screen == Screen::Downloads) {
+            const size_t count = g_downloads->tasks().size();
+            if ((in.l || in.r) && count > 0) {
+                g_state.library_selection = (g_state.library_selection + (in.r ? 1 : count - 1)) % count;
+                dirty = true;
+            }
+            if (in.a) {
+                resume_library_download(canvas, hw, paths, settings);
+                dirty = true;
+            }
+        }
+
+        if (previous_screen == g_screen && g_screen == Screen::Dashboard) {
+            if (in.a) {
+                g_screen = Screen::Models;
+                dirty = true;
+            } else if (down & HidNpadButton_Y) {
+                g_screen = Screen::HuggingFace;
+                dirty = true;
+            }
+        }
+        if (previous_screen == g_screen && g_screen == Screen::Logs && in.a) {
+            g_screen = Screen::Diagnostics;
+            dirty = true;
+        }
+        if (previous_screen == g_screen && g_screen == Screen::Diagnostics) {
+            if (in.a || (down & HidNpadButton_Y)) {
+                const bool gpu = (down & HidNpadButton_Y) != 0;
+                g_state.notice = gpu ? "Running GPU probe …" : "Collecting hardware report …";
+                g_state.notice_tone = "info";
+                draw_frame(canvas);
+                const auto saved = gpu ? run_gpu_probe().write_file(fs::join(paths.diagnostics, "gpu-probe.json"), 2) :
+                                        collect_diagnostics(hw, "devkitA64").write(fs::join(paths.diagnostics, "report.json"));
+                if (saved.ok()) {
+                    g_state.notice = gpu ? "Saved diagnostics/gpu-probe.json" : "Saved diagnostics/report.json";
+                    g_state.notice_tone = "success";
+                } else {
+                    show_error(saved);
+                }
+                dirty = true;
+            }
+        }
+        if (previous_screen == g_screen && g_screen == Screen::Sandbox) {
+            if (in.x) {
+                save_sandbox_source(paths, ask_text("Edit Lua source", g_sandbox_source, true));
+                dirty = true;
+            } else if (in.a) {
+                const auto result = run_sandbox(g_sandbox_source);
+                g_sandbox_output = result.ok() ? *result : result.status.message;
+                if (g_sandbox_output.empty()) g_sandbox_output = "Program finished without output.";
+                dirty = true;
+            } else if (down & HidNpadButton_Y) {
+                if (!g_engine) {
+                    show_error(Status(Code::NotFound, "Load a local model to draft Lua code."));
+                } else {
+                    const auto request = ask_text("What should the Lua program do?");
+                    if (!request.empty()) {
+                        g_screen = Screen::Chat;
+                        send_message(paths, "Write a short Lua 5.4 program in a fenced lua block. "
+                                            "Use print for output. Task: " + request);
+                        generate_reply(canvas, paths);
+                    }
+                }
+                dirty = true;
+            }
+        }
+        if (g_screen == Screen::Extensions && in.x) {
+            g_screen = Screen::Sandbox;
             dirty = true;
         }
 
@@ -1026,62 +1405,12 @@ int main(int argc, char** argv) {
             dirty = true;
         }
 
-        if (previous_screen == g_screen && g_screen == Screen::Models && (down & HidNpadButton_A)) {
-            if (g_model_paths.empty()) {
-                g_state.notice = "No GGUF model found in models/llm";
-                g_state.notice_tone = "danger";
-            } else {
-                const std::string want = g_model_paths[static_cast<size_t>(g_selected_model)];
-                const bool same_loaded = g_engine && g_engine->info().path == want;
-                if (!same_loaded) {
-                    const auto facts = ModelFacts::inspect(want);
-                    if (!facts.ok()) {
-                        TN_WARN("engine", "GGUF inspection failed (%s)", code_name(facts.status.code));
-                        g_state.notice = facts.status.message;
-                        g_state.notice_tone = "danger";
-                        dirty = true;
-                        continue;
-                    }
-                    const auto verdict = evaluate(*facts, hw, settings.context);
-                    if (!verdict.can_activate) {
-                        TN_WARN("engine", "Activation refused: %s", verdict.reason_en.c_str());
-                        g_state.notice = settings.language == "de" ? verdict.reason_de : verdict.reason_en;
-                        g_state.notice_tone = "danger";
-                        dirty = true;
-                        continue;
-                    }
-                }
-                if (g_engine) g_engine.reset();
-                if (same_loaded) {
-                    g_state.notice = "Unloaded " + fs::basename(want);
-                    g_state.notice_tone = "info";
-                } else {
-                    auto loaded = load_selected(hw, paths, settings);
-                    if (loaded.ok()) {
-                        std::string message;
-                        bool passed = false;
-                        run_self_test(paths, want, **loaded, settings.language, message, passed);
-                        if (passed) {
-                            g_engine = std::move(*loaded);
-                            settings.last_model = g_engine->info().path;
-                            save_settings(settings, paths);
-                            g_state.notice = "Loaded " + fs::basename(want) + ". " + message;
-                            g_state.notice_tone = "success";
-                        } else {
-                            g_state.notice = message;
-                            g_state.notice_tone = "danger";
-                        }
-                    } else {
-                        g_state.notice = loaded.status.message;
-                        g_state.notice_tone = "danger";
-                    }
-                }
-                refresh_state(hw, paths, settings);
-                dirty = true;
-            }
+        if (previous_screen == g_screen && g_screen == Screen::Models && in.a) {
+            load_model(canvas, hw, paths, settings, false);
+            dirty = true;
         }
 
-        if ((g_screen == Screen::Dashboard || g_screen == Screen::Benchmarks) && (down & HidNpadButton_Y)) {
+        if (g_screen == Screen::Benchmarks && (down & HidNpadButton_Y)) {
             // Never load a second engine while one is resident: that doubles the
             // memory footprint and is the fastest way to OOM an applet.
             Engine* engine = g_engine.get();

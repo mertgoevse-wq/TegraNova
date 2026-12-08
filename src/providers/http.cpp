@@ -44,6 +44,8 @@ std::string Url::origin() const {
 }
 
 Result<Url> parse_url(const std::string& url) {
+    if (std::any_of(url.begin(), url.end(), [](unsigned char ch) { return ch <= 32 || ch == 127 || ch == '\\'; }))
+        return Result<Url>::failure(Code::InvalidArgument, "Invalid characters in URL");
     Url u;
     std::string rest = url;
     if (rest.rfind("https://", 0) == 0) {
@@ -214,6 +216,10 @@ Result<HttpResponse> MockTransport::request(const HttpRequest& request, const Ht
     }
     if (cancelled && cancelled()) return Result<HttpResponse>::failure(Code::Cancelled, "cancelled");
     if (sink) {
+        if (!accepts_stream_body(resp, options)) {
+            resp.body.clear();
+            return Result<HttpResponse>::success(std::move(resp));
+        }
         if (match->chunk_sizes.empty()) {
             if (!resp.body.empty() && !sink(resp.body.data(), resp.body.size())) {
                 return Result<HttpResponse>::failure(Code::Cancelled, "sink aborted");

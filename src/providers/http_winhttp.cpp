@@ -46,6 +46,14 @@ class WinHttpTransport : public HttpTransport {
 public:
     Result<HttpResponse> request(const HttpRequest& req, const HttpOptions& opt, const ChunkSink& sink,
                                  const CancelFn& cancelled) override {
+        return follow_http_redirects(req, opt, [&](const HttpRequest& next) {
+            return request_once(next, opt, sink, cancelled);
+        });
+    }
+
+private:
+    Result<HttpResponse> request_once(const HttpRequest& req, const HttpOptions& opt, const ChunkSink& sink,
+                                      const CancelFn& cancelled) {
         auto url = parse_url(req.url);
         if (!url.ok()) return Result<HttpResponse>::failure(url.status);
         WinHttpHandles h;
@@ -63,11 +71,9 @@ public:
         h.request = WinHttpOpenRequest(h.connect, method.c_str(), path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                        WINHTTP_DEFAULT_ACCEPT_TYPES, url->tls ? WINHTTP_FLAG_SECURE : 0);
         if (!h.request) return Result<HttpResponse>::failure(Code::Network, "WinHttpOpenRequest failed");
-        if (!opt.follow_redirects) {
-            DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-            if (!WinHttpSetOption(h.request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)))
-                return Result<HttpResponse>::failure(Code::Network, "Could not disable redirects");
-        }
+        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        if (!WinHttpSetOption(h.request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)))
+            return Result<HttpResponse>::failure(Code::Network, "Could not disable WinHTTP's automatic redirects");
 
         std::wstring headers = widen("User-Agent: " + opt.user_agent + "\r\nAccept: application/json\r\n");
         for (const auto& kv : req.headers) headers += widen(kv.first + ": " + kv.second + "\r\n");
@@ -117,6 +123,7 @@ public:
             }
         }
 
+        if (sink && !accepts_stream_body(out, opt)) return Result<HttpResponse>::success(std::move(out));
         uint64_t total = 0;
         std::vector<char> buf(64 * 1024);
         while (true) {
@@ -145,6 +152,7 @@ public:
         return Result<HttpResponse>::success(std::move(out));
     }
 
+public:
     bool supports_tls() const override { return true; }
     std::string name() const override { return "winhttp"; }
 };

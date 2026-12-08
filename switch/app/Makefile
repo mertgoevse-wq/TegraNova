@@ -21,18 +21,19 @@ SOURCES     :=  source \
                 ../../src/api \
                 ../../src/ui \
                 ../../src/diag \
-                ../../src/platform/horizon
-INCLUDES    :=  ../../include ../../third_party/stb
+                ../../src/platform/horizon \
+                ../../third_party/lua
+INCLUDES    :=  ../../include ../../third_party/stb ../../third_party/lua
 APP_TITLE   :=  TegraNova AI Studio
 APP_AUTHOR  :=  TegraNova
 APP_VERSION :=  0.1.0
 
 ARCH      :=  -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS    :=  -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES)
-CFLAGS    +=  $(INCLUDE) -D__SWITCH__ -DTEGRANOVA_SWITCH=1 -DTEGRANOVA_WITH_MBEDTLS=1
+CFLAGS    +=  $(INCLUDE) -D__SWITCH__ -DTEGRANOVA_SWITCH=1 -DTEGRANOVA_WITH_MBEDTLS=1 -DLUA_USE_C89
 CXXFLAGS  :=  $(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti
 LDFLAGS   =   -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
-LIBS      :=  -lmbedtls -lmbedx509 -lmbedcrypto -lnx
+LIBS      :=  -lmbedtls -lmbedx509 -lmbedcrypto -ldeko3d -lnx
 LIBDIRS   :=  $(PORTLIBS) $(LIBNX)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
@@ -42,7 +43,7 @@ export VPATH    :=  $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
 export DEPSDIR  :=  $(CURDIR)/$(BUILD)
 CFILES          :=  $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES        :=  $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
-export OFILES   :=  $(CPPFILES:.cpp=.o) $(CFILES:.c=.o)
+export OFILES   :=  $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) gpu_shader.o
 ifeq ($(strip $(CPPFILES)),)
 export LD       :=  $(CC)
 else
@@ -69,5 +70,9 @@ all: $(OUTPUT).nro
 brand.o: $(TOPDIR)/../../src/ui/brand_data.inc
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp $(APP_ICON)
 $(OUTPUT).elf: $(OFILES)
+gpu_probe.dksh: $(TOPDIR)/source/gpu_probe.comp
+	uam -s comp -o $@ $<
+gpu_shader.o: $(TOPDIR)/source/gpu_shader.S gpu_probe.dksh
+	$(CC) $(ARCH) -c -o $@ $<
 $(OFILES_SRC): $(HFILES_BIN)
 endif

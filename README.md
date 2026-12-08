@@ -6,14 +6,14 @@ The Switch app records lifecycle and error events in `sdmc:/switch/TegraNova/log
 The Logs screen shows whether the SD file is open. The [desktop companion guide](docs/LOCAL_WORKFLOWS.md)
 covers text models, read-only chat tools, image generation and MP4 export.
 
-[Deutsch](docs/README_DE.md) · [Model library and local images](docs/MODEL_LIBRARY.md) · [Chat providers](docs/CLOUD_CHAT.md)
+[Deutsch](docs/README_DE.md) · [On-console library and Lua workspace](docs/LIBRARY_AND_SANDBOX.md) · [Chat providers](docs/CLOUD_CHAT.md)
 
 A native, offline-first AI inference platform for **Nintendo Switch V1 (Erista, HAC-001,
 Tegra X1 T210)** running **Atmosphère** and **Horizon OS**. C++17, no Python, no Electron, no
 browser engine, no leaked SDKs.
 
-> Text inference runs on the desktop CPU. The Switch binaries are cross-compiled and await
-> their first hardware run. The diagnostic NRO includes a separate GPU matvec probe.
+> Text inference runs on the desktop CPU. The Switch NRO is cross-compiled and await
+> their first hardware run. Open Logs → A for the hardware report and GPU probe.
 > The Switch model runtime uses the CPU. Switch GPU inference, images and video are pending.
 > The separate Windows image companion uses a local CPU or GPU. See [TEST_REPORT.md](TEST_REPORT.md).
 
@@ -31,11 +31,11 @@ browser engine, no leaked SDKs.
 | Chat templates (llama2/3, qwen2, qwen3, chatml, gemma) | `HOST_TESTED` | Selected from GGUF metadata, overridable in settings |
 | Streaming generation | `HOST_TESTED` | SSE `/api/chat`, NDJSON and CLI `chat` verified with live output |
 | Cancellation and model unload | `IMPLEMENTED` | B sets the engine cancel flag, now also during prefill; unload frees the arena. No automated test and no console run yet |
-| Native UI: 15 screens, 4 themes, EN/DE, gamepad + touch | `HOST_TESTED` | Rendered through the software rasterizer; screenshots in `docs/screens/` |
-| Diagnostics (M0): measured vs documented vs unavailable | `CROSS_COMPILED` | `TegraNovaDiag.nro` writes `diagnostics/report.json` on SD |
-| Hugging Face + Civitai search/download (host) | `HOST_TESTED` | Real live HF search on the Windows host (WinHTTP); on Switch TLS is not enabled yet |
+| Native UI: 18 screens, 4 themes, EN/DE/TR, gamepad + touch | `HOST_TESTED` | Rendered through the software rasterizer; screenshots in `docs/screens/` |
+| Diagnostics (M0): measured vs documented vs unavailable | `CROSS_COMPILED` | Logs → A opens Diagnostics. A writes `diagnostics/report.json` on SD. |
+| Hugging Face + Civitai search and verified downloads | `HOST_TESTED` | Switch TLS streams files to SD. Inference, architecture and memory checks run before activation. |
 | Ollama-compatible API (`/api/*`, `/v1/*`) | `HOST_TESTED` | Loopback only by default; LAN requires token; `/api/pull` requires a hub client |
-| deko3d GPU diagnostics | `CROSS_COMPILED` | Press Y in the diagnostic NRO to compare FP32 matvec against the CPU and record timings. |
+| deko3d GPU diagnostics | `CROSS_COMPILED` | Press Y in Diagnostics to compare FP32 matvec against the CPU and record timings. |
 | Chat archive | `HOST_TESTED` / `CROSS_COMPILED` | Separate local transcripts, active-chat restore, legacy migration and SD backup recovery. |
 | Windows chat providers | `HOST_TESTED` | Local Ollama, TegraNova's token-protected loopback API and hosted provider integration. See [provider setup](docs/CLOUD_CHAT.md). |
 | Image generation on Windows | `HOST_TESTED` | Local stable-diffusion.cpp companion produced 256×256 PNGs on CPU and on CPU/Vulkan. |
@@ -88,7 +88,6 @@ TegraNova/
   tools/cli/             `tegranova` desktop CLI
   tests/                 host unit/integration tests
   switch/app/            libnx application NRO (framebuffer UI)
-  switch/diag/           M0 diagnostic NRO (console + JSON export)
   scripts/               font embedding, Switch packaging
   docs/                  German guides, screenshots, upstream research
   dist/                  release ZIP, SHA256SUMS, NROs
@@ -115,10 +114,9 @@ export PORTLIBS_PATH=/opt/devkitpro/portlibs
 export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH"
 # devkitPro make cannot handle spaces in the path: build from a copy without spaces
 cd switch/app && make -j4      # -> TegraNova.nro
-cd ../diag  && make -j4        # -> TegraNovaDiag.nro
 ```
 
-Built with devkitA64 GCC 16.1.0 and libnx from `switch-dev`, plus deko3d 0.5.0 and UAM 1.1.0 for the diagnostic NRO. The Makefiles include
+Built with devkitA64 GCC 16.1.0 and libnx from `switch-dev`, plus deko3d 0.5.0 and UAM 1.1.0 for the integrated probe. The Makefile includes
 `$(DEVKITPRO)/libnx/switch_rules` at the top (the `LD := $(CXX)` export is required, otherwise the
 host `ld` is used and fails with "unrecognised emulation mode").
 
@@ -144,7 +142,7 @@ host `ld` is used and fails with "unrecognised emulation mode").
 2. Put a GGUF file into `sdmc:/switch/TegraNova/models/llm/`.
 3. Launch `TegraNova.nro` from hbmenu (Album) or via title override (hold R while starting a
    game) for full application memory.
-4. `TegraNovaDiag.nro` writes `diagnostics/report.json`. Press Y for the experimental GPU test
+4. Logs → A opens Diagnostics in `TegraNova.nro`. Press A to export the report and Y for the GPU test
    and `diagnostics/gpu-probe.json`. Press + to exit.
 
 Windows can also install the two verified NRO files and an optional local model onto a mounted SD
@@ -164,7 +162,7 @@ changes the CFW or touches other directories.
 
 ```
 sdmc:/switch/TegraNova/
-  TegraNova.nro  TegraNovaDiag.nro
+  TegraNova.nro
   config/  models/{llm,diffusion,video,vision,embeddings}/  loras/{llm,image,video}/
   vae/  controlnet/  upscalers/  extensions/  workflows/  chats/
   outputs/{images,videos,frames}/  cache/  downloads/  benchmarks/  logs/  diagnostics/
@@ -223,15 +221,9 @@ measured.
 
 ## Release artifacts
 
-`dist/TegraNova-Switch-v0.1.0.zip` (SD-ready), `dist/switch/TegraNova.nro`,
-`dist/switch/TegraNovaDiag.nro`, checksums in `dist/SHA256SUMS`:
-
-```
-f5789ce0886f783675c06122f374eb460f04ad9b5605cb7223be4b52fe18006e  switch/TegraNova.nro
-c1cf334093fabecd86ec50ef845812089febd4e8f7e3946dea482cb14cf8acc9  switch/TegraNovaDiag.nro
-# ZIP checksum: see dist/SHA256SUMS (the ZIP contains this README, so its own
-# hash cannot be listed here without changing the archive it describes).
-```
+`dist/TegraNova-Switch-v0.1.0.zip` contains a single launcher at
+`switch/TegraNova/TegraNova.nro`. The standalone binary and the archive
+are listed in `dist/SHA256SUMS`.
 
 Rebuild the ZIP with `bash scripts/package_switch.sh` (regenerates `dist/SHA256SUMS`).
 

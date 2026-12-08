@@ -2,14 +2,14 @@
 
 **Version:** 0.1.0 · **Ziel:** Nintendo Switch V1 (Erista, HAC-001), Atmosphère CFW, Horizon OS.
 
-> **Wichtig — ehrlicher Status:** Beide Programme (`TegraNova.nro`,
-> `TegraNovaDiag.nro`) lassen sich mit devkitA64/libnx **nachvollziehbar
-> cross-kompilieren** (nicht byte-identisch: Debug-Pfade stecken im NRO, siehe
-> `PROJECT_STATE.md`). Sie wurden **noch nicht auf einer echten Konsole
-> getestet** (kein Gerät verfügbar). Aussagen zur Laufzeit, zum Speicherbedarf
-> und zur Inferenzgeschwindigkeit auf Hardware sind daher Erwartungen, keine
-> Messungen. Die einzigen gemessenen Werte stammen vom Entwicklungs-PC
-> (x86-64) und stehen in `BENCHMARKS.md`.
+> Die einzelne `TegraNova.nro` enthält App und Diagnose. Der Build mit
+> devkitA64 und die Tests auf dem Entwicklungs-PC sind dokumentiert.
+> Die Prüfung auf einer echten Konsole steht aus.
+
+Mit **X** im Einrichtungsassistenten öffnest du die Modellbibliothek. Unter
+**Settings** wechselt **A** zwischen Englisch, Deutsch und Türkisch.
+Die [Anleitung zur Bibliothek](LIBRARY_AND_SANDBOX.md) beschreibt Download,
+Fortsetzen, Modellstart und Lua-Arbeitsbereich.
 
 ## 1. Voraussetzungen
 
@@ -28,7 +28,6 @@ richtige Ordnerstruktur:
 
 ```
 switch/TegraNova/TegraNova.nro
-switch/TegraNova/TegraNovaDiag.nro
 switch/TegraNova/config/
 switch/TegraNova/models/llm/ ...
 switch/TegraNova/logs/
@@ -102,7 +101,7 @@ Alles liegt unter `sdmc:/switch/TegraNova/`:
 | `logs/tegranova.log` | strukturiertes Laufzeitprotokoll, Token werden redigiert |
 | `chats/session.json` | letzte Chat-Sitzung |
 | `benchmarks/latest.json` | letzter Benchmark-Lauf |
-| `diagnostics/report.json` | Hardware-/Plattformbericht (Diagnose-NRO) |
+| `diagnostics/report.json` | Hardware-/Plattformbericht |
 | `outputs/images/`, `outputs/videos/`, `outputs/frames/` | Ausgaben (Bild/Video noch nicht implementiert) |
 | `downloads/` | Download-Queue und temporäre Dateien |
 | `cache/` | temporäre Dateien |
@@ -135,10 +134,9 @@ Unterstützte Endpunkte: `/api/version`, `/api/tags`, `/api/ps`, `/api/show`,
 `/v1/chat/completions` (SSE). `/v1/images/generations` antwortet bewusst mit
 `501 Not Implemented`, solange keine Diffusion-Inferenz existiert.
 
-## 7. Diagnose-NRO (M0)
+## 7. Diagnose in TegraNova
 
-`TegraNovaDiag.nro` starten. Das Programm zeigt den Bericht im Konsolenfenster
-und schreibt `sdmc:/switch/TegraNova/diagnostics/report.json`.
+Unter Logs mit A die Diagnose öffnen. Mit A den Bericht exportieren. Die App schreibt `sdmc:/switch/TegraNova/diagnostics/report.json`.
 
 Der Bericht kennzeichnet jede Zeile mit ihrer Quelle:
 

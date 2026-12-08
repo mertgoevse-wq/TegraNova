@@ -73,6 +73,14 @@ struct HttpOptions {
 
 using ChunkSink = std::function<bool(const void* data, size_t len)>;
 using CancelFn = std::function<bool()>;
+using HttpReadFn = std::function<int(char*, size_t)>;
+using HttpRequestFn = std::function<Result<HttpResponse>(const HttpRequest&)>;
+
+bool accepts_stream_body(const HttpResponse& response, const HttpOptions& options);
+Result<HttpResponse> follow_http_redirects(HttpRequest request, const HttpOptions& options,
+                                          const HttpRequestFn& once);
+Result<HttpResponse> read_http_stream(const HttpReadFn& read, const HttpOptions& options,
+                                      const ChunkSink& sink, const CancelFn& cancelled);
 
 class HttpTransport {
 public:

@@ -27,6 +27,7 @@ Result<std::vector<UiHubRow>> hub_search_hf(HttpTransport& transport, const std:
     f.search = query;
     f.limit = limit;
     f.task = "text-generation";
+    f.library = "gguf";
     auto found = client.search(f);
     if (!found.ok()) return Result<std::vector<UiHubRow>>::failure(found.status);
 
@@ -34,8 +35,9 @@ Result<std::vector<UiHubRow>> hub_search_hf(HttpTransport& transport, const std:
     for (const auto& m : found->models) {
         UiHubRow row;
         row.id = m.id;
-        row.meta = std::to_string(m.downloads) + " downloads · " + std::to_string(m.likes) + " likes · " +
-                   m.last_modified.substr(0, 10);
+        row.catalog_id = m.id;
+        row.meta = std::to_string(m.downloads) + " downloads · " + std::to_string(m.likes) + " likes";
+        if (!m.last_modified.empty()) row.meta += " · " + m.last_modified.substr(0, 10);
         row.badge = m.gated == "false" ? "open" : "gated";
         row.badge_level = m.gated == "false" ? 2 : 3;
         row.size_text = hub_param_hint(m.id);
@@ -58,6 +60,7 @@ Result<std::vector<UiHubRow>> hub_search_civitai(HttpTransport& transport, const
     for (const auto& m : *found) {
         UiHubRow row;
         row.id = m.name;
+        row.catalog_id = std::to_string(m.id);
         row.meta = m.type + " · " + m.creator + " · " + std::to_string(m.downloads) + " downloads";
         row.badge = m.versions.empty() ? "no versions" : m.versions.front().base_model;
         row.badge_level = 5;

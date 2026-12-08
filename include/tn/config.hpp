@@ -18,7 +18,7 @@ namespace tn {
 
 struct Settings {
     int schema = 1;
-    std::string language = "de";  // "de" | "en"
+    std::string language = "en";
     std::string theme = "midnight";
     bool simple_mode = false;  // expert layout on first run; one toggle switches
     bool setup_seen = false;
@@ -52,6 +52,8 @@ struct Settings {
     Status validate();  // clamps out-of-range values, returns notes
     std::string summary_de() const;
 };
+
+const char* next_language(const std::string& code);
 
 struct Credentials {
     std::string hf_token;

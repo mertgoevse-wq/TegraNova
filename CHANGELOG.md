@@ -6,6 +6,18 @@ from tested behaviour.
 
 ## [Unreleased] — 2026-12-08
 
+### Switch library and workspace
+
+- Packed hardware diagnostics and the GPU probe into the main NRO.
+- Added hardware-aware starter models, online file selection, SHA-256 downloads, resume from the
+  persisted queue and automatic chat activation after validation.
+- Reworked the dashboard and library. English is the default and Settings also offers German
+  and Turkish. Turkish uses English fallback for some strings.
+- Added a persistent offline Lua workspace with explicit run and edit controls and code import
+  from local chat.
+- Fixed the Switch HTTPS transport to send request bodies and stream redirects and model files
+  without accumulating the file in RAM.
+
 ### Added
 
 - Guided first launch and a reopenable setup walkthrough for models, local chat, providers and the gallery.

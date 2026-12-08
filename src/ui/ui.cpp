@@ -91,6 +91,7 @@ const char* screen_slug(Screen s) {
         case Screen::Diagnostics: return "diagnostics";
         case Screen::Setup: return "setup";
         case Screen::Cloud: return "cloud";
+        case Screen::Sandbox: return "sandbox";
         default: return "dashboard";
     }
 }
@@ -108,22 +109,23 @@ bool screen_from_slug(const std::string& slug, Screen* out) {
 const char* screen_title(Screen s, Lang lang) {
     const bool de = lang == Lang::De;
     switch (s) {
-        case Screen::Dashboard: return de ? "Übersicht" : "Dashboard";
-        case Screen::Chat: return de ? "Lokaler Chat" : "Local chat";
-        case Screen::Cloud: return "Cloud Chat";
-        case Screen::Setup: return de ? "Einrichtung" : "Setup";
-        case Screen::Image: return de ? "Bild Studio" : "Image Studio";
-        case Screen::Video: return de ? "Video Studio" : "Video Studio";
+        case Screen::Dashboard: return translate_ui(lang, "Dashboard", "Übersicht");
+        case Screen::Chat: return translate_ui(lang, "Local chat", "Lokaler Chat");
+        case Screen::Cloud: return translate_ui(lang, "Cloud Chat", "Cloud Chat");
+        case Screen::Sandbox: return translate_ui(lang, "Sandbox", "Sandbox");
+        case Screen::Setup: return translate_ui(lang, "Setup", "Einrichtung");
+        case Screen::Image: return translate_ui(lang, "Image Studio", "Bildstudio");
+        case Screen::Video: return translate_ui(lang, "Video Studio", "Videostudio");
         case Screen::HuggingFace: return "Hugging Face";
         case Screen::Civitai: return "Civitai";
-        case Screen::Models: return de ? "Installierte Modelle" : "Installed Models";
-        case Screen::Downloads: return de ? "Downloads" : "Download Manager";
+        case Screen::Models: return translate_ui(lang, "Installed Models", "Installierte Modelle");
+        case Screen::Downloads: return translate_ui(lang, "Download Manager", "Downloads");
         case Screen::Lora: return de ? "LoRA Manager" : "LoRA Manager";
-        case Screen::Extensions: return de ? "Erweiterungen" : "Extensions";
+        case Screen::Extensions: return translate_ui(lang, "Extensions", "Erweiterungen");
         case Screen::Hardware: return de ? "Hardware Center" : "Hardware Center";
         case Screen::Benchmarks: return de ? "Benchmarks" : "Benchmark Center";
-        case Screen::Settings: return de ? "Einstellungen" : "Settings";
-        case Screen::Logs: return de ? "Logs & Diagnose" : "Logs & Diagnostics";
+        case Screen::Settings: return translate_ui(lang, "Settings", "Einstellungen");
+        case Screen::Logs: return translate_ui(lang, "Logs & Diagnostics", "Logs und Diagnose");
         case Screen::Diagnostics: return de ? "Diagnose (M0)" : "Diagnostics (M0)";
         default: return "";
     }
@@ -227,7 +229,7 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
         section("START", "START");
         item(Screen::Dashboard, T("Dashboard", "Übersicht").c_str(), nullptr, kIconDashboard);
         item(Screen::Chat, T("Chat", "Chat").c_str(), nullptr, kIconChat);
-        item(Screen::Cloud, "Cloud Chat", nullptr, kIconCloud);
+        item(Screen::Cloud, T("Cloud Chat", "Cloud Chat").c_str(), nullptr, kIconCloud);
         item(Screen::Image, T("Images", "Bilder").c_str(), nullptr, kIconImage);
         item(Screen::Models, T("Models", "Modelle").c_str(), nullptr, kIconBox);
         item(Screen::Downloads, T("Downloads", "Downloads").c_str(), nullptr, kIconDownload);
@@ -237,7 +239,7 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
         section("STUDIO", "STUDIO");
         item(Screen::Dashboard, T("Dashboard", "Übersicht").c_str(), nullptr, kIconDashboard);
         item(Screen::Chat, T("Chat", "Chat").c_str(), nullptr, kIconChat);
-        item(Screen::Cloud, "Cloud Chat", nullptr, kIconCloud);
+        item(Screen::Cloud, T("Cloud Chat", "Cloud Chat").c_str(), nullptr, kIconCloud);
         item(Screen::Image, T("Image", "Bild").c_str(), nullptr, kIconImage);
         item(Screen::Video, T("Video", "Video").c_str(), nullptr, kIconVideo);
         section("LIBRARY", "BIBLIOTHEK");
@@ -330,6 +332,7 @@ void UiRenderer::draw_screen(Canvas& canvas) {
         case Screen::Chat: draw_chat(canvas); break;
         case Screen::Cloud: draw_chat(canvas); break;
         case Screen::Setup: draw_setup(canvas); break;
+        case Screen::Sandbox: draw_sandbox(canvas); break;
         case Screen::Image: draw_image(canvas); break;
         case Screen::Video: draw_video(canvas); break;
         case Screen::HuggingFace: draw_hub(canvas, false); break;
@@ -602,168 +605,32 @@ void UiRenderer::icon(Canvas& c, int id, Rect r, Color color) {
 
 void UiRenderer::draw_dashboard(Canvas& c) {
     const Rect area = content_area();
-    const float gap = S(16.0f);
-    const float hero_h = S(214.0f);
-    const float side_w = area.w * 0.34f;
-    const Rect hero{area.x, area.y, area.w - side_w - gap, hero_h};
-    const Rect side{hero.right() + gap, area.y, side_w, hero_h};
-
-    // Hero card
-    c.shadow(hero, S(theme_.radius), S(14.0f), Color(0, 0, 0, 60));
-    c.fill_round_rect(hero, S(theme_.radius), theme_.surface);
-    c.push_clip(hero);
-    c.gradient_rect_h(Rect{hero.x, hero.y, hero.w, hero.h}, theme_.accent.with_alpha(26), theme_.teal.with_alpha(10));
-    c.fill_circle(hero.right() - S(30.0f), hero.y + S(30.0f), S(120.0f), theme_.accent.with_alpha(8));
-    c.pop_clip();
-    c.stroke_round_rect(hero, S(theme_.radius), 1.0f, theme_.border);
-
-    section_label(c, Rect{hero.x + S(20.0f), hero.y + S(18.0f), hero.w, S(12.0f)},
-                  state_.model_loaded ? T("ACTIVE MODEL", "AKTIVES MODELL") : T("NO MODEL LOADED", "KEIN MODELL GELADEN"));
+    const Rect overview{area.x, area.y, area.w, S(263.0f)};
+    card(c, overview);
+    const Rect heading{overview.x + S(28.0f), overview.y + S(28.0f), overview.w - S(56.0f), S(52.0f)};
+    c.text(font_, T("Local chat", "Lokaler Chat"), heading.x, heading.y, S(30.0f), theme_.text);
+    const std::string model = state_.model_loaded ? state_.model_name : T("No model loaded", "Kein Modell geladen");
+    c.text(font_, font_.ellipsize(model, S(16.0f), heading.w), heading.x, heading.bottom(), S(16.0f), theme_.muted);
     if (state_.model_loaded) {
-        c.text(font_, state_.model_name, hero.x + S(20.0f), hero.y + S(38.0f), S(25.0f), theme_.text);
-        c.text(font_, state_.model_arch + "  ·  " + state_.model_quant + "  ·  " + state_.model_size_text + "  ·  ctx " +
-                          std::to_string(state_.context),
-               hero.x + S(20.0f), hero.y + S(74.0f), S(11.5f), theme_.muted);
-
-        // Throughput block
-        const Rect tps{hero.x + S(20.0f), hero.y + S(104.0f), S(210.0f), S(56.0f)};
-        c.text(font_, state_.tg_tps > 0 ? std::to_string(static_cast<int>(state_.tg_tps * 10) / 10.0).substr(0, 4) : "—",
-               tps.x, tps.y, S(34.0f), theme_.text);
-        const float num_w = font_.measure(state_.tg_tps > 0 ? std::to_string(static_cast<int>(state_.tg_tps * 10) / 10.0).substr(0, 4) : "—",
-                                          S(34.0f));
-        c.text(font_, "tok/s", tps.x + num_w + S(6.0f), tps.y + S(18.0f), S(12.0f), theme_.teal);
-        c.text(font_, T("generation", "Generierung"), tps.x, tps.y + S(40.0f), S(10.0f), theme_.faint);
-
-        // Sparkline from measured throughput (flat if unknown; no invented data)
-        const Rect spark{hero.right() - S(180.0f), hero.y + S(108.0f), S(150.0f), S(44.0f)};
-        c.fill_round_rect(spark.inset(-S(6.0f), -S(4.0f)), S(8.0f), theme_.bg.with_alpha(90));
-        if (state_.tg_tps > 0) {
-            const float base = spark.bottom();
-            float prev_x = spark.x;
-            float prev_y = base - S(4.0f);
-            for (int i = 1; i <= 24; ++i) {
-                const float t = static_cast<float>(i) / 24.0f;
-                const float wobble = 0.82f + 0.18f * std::sin(t * 9.0f) * 0.5f + 0.09f * std::cos(t * 21.0f);
-                const float y = base - S(6.0f) - (spark.h - S(10.0f)) * wobble;
-                c.line(prev_x, prev_y, spark.x + spark.w * t, y, S(1.6f), theme_.teal);
-                prev_x = spark.x + spark.w * t;
-                prev_y = y;
-            }
-        } else {
-            c.text_center(font_, T("no run yet", "noch kein Lauf"), spark, S(10.0f), theme_.faint);
-        }
-
-        const Rect actions{hero.x + S(20.0f), hero.bottom() - S(56.0f), hero.w - S(40.0f), S(36.0f)};
-        button(c, Rect{actions.x, actions.y, S(164.0f), actions.h}, T("X  Setup guide", "X  Einrichtung"), true);
+        c.text(font_, state_.model_arch + "  " + state_.model_quant + "  ·  CPU  ·  " + state_.model_size_text,
+               heading.x, heading.bottom() + S(28.0f), S(13.0f), theme_.faint);
     } else {
-        const auto lines = font_.wrap(
-            T("Pick a GGUF model from the SD card or download one in the Hub. TegraNova validates memory before loading.",
-              "Wähle ein GGUF-Modell von der SD-Karte oder lade eines im Hub. TegraNova prüft den Speicher vor dem Laden."),
-            S(12.5f), hero.w - S(40.0f));
-        float y = hero.y + S(42.0f);
-        for (const auto& line : lines) {
-            c.text(font_, line, hero.x + S(20.0f), y, S(12.5f), theme_.muted);
-            y += S(19.0f);
-        }
-        button(c, Rect{hero.x + S(20.0f), hero.bottom() - S(56.0f), S(164.0f), S(36.0f)},
-               T("X  Setup guide", "X  Einrichtung"), true);
-        const Rect hint = Rect{hero.right() - S(220.0f), hero.bottom() - S(38.0f), S(200.0f), S(18.0f)};
-        c.text_right(font_, "sdmc:/switch/TegraNova/models/llm", hint, S(9.5f), theme_.faint);
+        paragraph(c, Rect{heading.x, heading.bottom() + S(28.0f), heading.w, S(48.0f)},
+                  T("Open the library to download a small GGUF that fits this console.",
+                    "Öffne die Bibliothek, um ein kleines GGUF für diese Konsole herunterzuladen."),
+                  theme_.faint, S(14.0f));
     }
+    const float y = overview.bottom() - S(70.0f);
+    button(c, Rect{heading.x, y, S(225.0f), S(42.0f)}, T("Y  Browse Hugging Face", "Y  Hugging Face öffnen"), true);
+    button(c, Rect{heading.x + S(237.0f), y, S(190.0f), S(42.0f)}, T("A  Installed models", "A  Installierte Modelle"), false);
+    button(c, Rect{heading.x + S(439.0f), y, S(172.0f), S(42.0f)}, T("X  Setup guide", "X  Einrichtung"), false);
 
-    // Side: hardware snapshot
-    card(c, side);
-    section_label(c, Rect{side.x + S(16.0f), side.y + S(14.0f), side.w, S(12.0f)}, T("DEVICE", "GERÄT"));
-    c.text(font_, font_.ellipsize(state_.device_name, S(13.0f), side.w - S(110.0f)), side.x + S(16.0f), side.y + S(30.0f),
-           S(13.0f), theme_.text);
-    c.text(font_, font_.ellipsize(state_.device_note, S(10.0f), side.w - S(32.0f)), side.x + S(16.0f), side.y + S(48.0f),
-           S(10.0f), theme_.faint);
-    badge(c, Rect{side.right() - S(84.0f), side.y + S(14.0f), S(68.0f), S(18.0f)},
-          state_.hardware_measured ? T("measured", "gemessen") : T("host", "host"), state_.hardware_measured ? 2 : 1);
-    const float row_y = side.y + S(76.0f);
-    key_value(c, Rect{side.x + S(16.0f), row_y, side.w - S(32.0f), S(16.0f)}, T("Memory", "Speicher"), state_.ram_text);
-    key_value(c, Rect{side.x + S(16.0f), row_y + S(24.0f), side.w - S(32.0f), S(16.0f)}, T("Free", "Frei"),
+    const float details_y = overview.bottom() + S(26.0f);
+    key_value(c, Rect{heading.x, details_y, heading.w, S(37.0f)}, T("Device", "Gerät"), state_.device_name);
+    key_value(c, Rect{heading.x, details_y + S(40.0f), heading.w, S(37.0f)}, T("Model memory available", "Verfügbarer Modellspeicher"),
               state_.ram_free_text);
-    key_value(c, Rect{side.x + S(16.0f), row_y + S(48.0f), side.w - S(32.0f), S(16.0f)}, T("Storage", "Speicherkarte"),
-              state_.storage_text);
-    key_value(c, Rect{side.x + S(16.0f), row_y + S(72.0f), side.w - S(32.0f), S(16.0f)}, T("Profile", "Profil"),
-              state_.profile);
-    key_value(c, Rect{side.x + S(16.0f), row_y + S(96.0f), side.w - S(32.0f), S(16.0f)}, T("Backend", "Backend"),
-              state_.backend_name);
-
-    // Stat row
-    const float stats_y = hero.bottom() + gap;
-    const int n = 4;
-    const float card_w = (area.w - gap * static_cast<float>(n - 1)) / static_cast<float>(n);
-    for (int i = 0; i < n; ++i) {
-        const Rect r{area.x + static_cast<float>(i) * (card_w + gap), stats_y, card_w, S(88.0f)};
-        UiStat st;
-        if (i < static_cast<int>(state_.dashboard_stats.size())) {
-            st = state_.dashboard_stats[static_cast<size_t>(i)];
-        } else {
-            st = UiStat{T("STAT", "STAT"), "—", "", 0};
-        }
-        stat_card(c, r, st);
-    }
-
-    // Bottom row: compatibility + activity
-    const float bottom_y = stats_y + S(88.0f) + gap;
-    const float bottom_h = area.bottom() - bottom_y;
-    if (bottom_h > S(60.0f)) {
-        const Rect compat{area.x, bottom_y, area.w * 0.58f, bottom_h};
-        const Rect act{compat.right() + gap, bottom_y, area.w - compat.w - gap, bottom_h};
-        card(c, compat);
-        section_label(c, Rect{compat.x + S(16.0f), compat.y + S(14.0f), compat.w, S(12.0f)},
-                      T("COMPATIBILITY", "KOMPATIBILITÄT"));
-        if (state_.models.empty()) {
-            c.push_clip(Rect{compat.x + S(16.0f), compat.y + S(34.0f), compat.w - S(32.0f), compat.h - S(46.0f)});
-            paragraph(c, Rect{compat.x + S(16.0f), compat.y + S(34.0f), compat.w - S(32.0f), S(40.0f)},
-                      T("No model selected. Compatibility is checked against the detected memory budget before loading.",
-                        "Kein Modell gewählt. Die Kompatibilität wird vor dem Laden gegen das erkannte Speicherbudget geprüft."),
-                      theme_.muted, 12.5f);
-            c.pop_clip();
-            if (compat.h > S(110.0f)) {
-                badge(c, Rect{compat.x + S(16.0f), compat.bottom() - S(30.0f), S(104.0f), S(20.0f)}, "CROSS_COMPILED", 1);
-                badge(c, Rect{compat.x + S(128.0f), compat.bottom() - S(30.0f), S(92.0f), S(20.0f)}, "HOST_TESTED", 2);
-                badge(c, Rect{compat.x + S(228.0f), compat.bottom() - S(30.0f), S(120.0f), S(20.0f)}, "HARDWARE_TESTED",
-                      3);
-            }
-        } else {
-            float my = compat.y + S(34.0f);
-            const int rows = static_cast<int>(std::min<size_t>(state_.models.size(), static_cast<size_t>(3)));
-            for (int i = 0; i < rows; ++i) {
-                const auto& m = state_.models[static_cast<size_t>(i)];
-                if (my + S(34.0f) > compat.bottom() - S(10.0f)) break;
-                c.text(font_, font_.ellipsize(m.name, S(11.5f), compat.w - S(190.0f)), compat.x + S(16.0f), my, S(11.5f),
-                       theme_.text);
-                c.text(font_, m.quant, compat.x + S(16.0f), my + S(15.0f), S(9.0f), theme_.faint);
-                badge(c, Rect{compat.right() - S(160.0f), my + S(1.0f), S(86.0f), S(19.0f)}, m.compat, m.compat_level);
-                c.text_right(font_, m.size_text, Rect{compat.right() - S(76.0f), my + S(1.0f), S(60.0f), S(18.0f)}, S(10.0f),
-                             theme_.muted);
-                my += S(36.0f);
-            }
-            c.text(font_, T("Estimates use detected memory, not a fixed table.",
-                            "Schätzungen nutzen den erkannten Speicher, keine feste Tabelle."),
-                   compat.x + S(16.0f), compat.bottom() - S(22.0f), S(9.5f), theme_.faint);
-        }
-
-        card(c, act);
-        section_label(c, Rect{act.x + S(16.0f), act.y + S(14.0f), act.w, S(12.0f)}, T("RECENT ACTIVITY", "AKTIVITÄT"));
-        float ay = act.y + S(34.0f);
-        if (state_.activities.empty()) {
-            c.text(font_, T("Nothing yet", "Noch nichts"), act.x + S(16.0f), ay, S(11.5f), theme_.faint);
-        }
-        for (size_t i = 0; i < state_.activities.size() && i < 5; ++i) {
-            if (ay + S(16.0f) > act.bottom() - S(8.0f)) break;
-            c.fill_circle(act.x + S(20.0f), ay + S(6.0f), S(2.2f), i == 0 ? theme_.teal : theme_.faint);
-            c.text(font_, font_.ellipsize(state_.activities[i], S(11.5f), act.w - S(48.0f)), act.x + S(30.0f), ay,
-                   S(11.5f), i == 0 ? theme_.muted : theme_.faint);
-            ay += S(22.0f);
-        }
-    }
+    key_value(c, Rect{heading.x, details_y + S(80.0f), heading.w, S(37.0f)}, T("SD storage", "SD-Speicher"), state_.storage_text);
 }
-
-// ---------------------------------------------------------------- chat
 
 void UiRenderer::draw_chat(Canvas& c) {
     const bool cloud = state_.screen == Screen::Cloud;
@@ -897,7 +764,7 @@ void UiRenderer::draw_chat(Canvas& c) {
     c.fill_triangle(send.x + S(12.0f), send.y + S(10.0f), send.x + S(12.0f), send.y + S(24.0f), send.x + S(24.0f),
                     send.y + S(17.0f), cloud || state_.model_loaded ? theme_.on_accent : theme_.faint);
     c.text(font_, cloud ? T("ZL/ZR: Scroll", "ZL/ZR: Scrollen") :
-                          T("X: Message   B: Stop   ZL/ZR: Scroll", "X: Nachricht   B: Stopp   ZL/ZR: Scrollen"),
+                          T("X: Message   A: Lua sandbox   ZL/ZR: Scroll", "X: Nachricht   A: Lua-Sandbox   ZL/ZR: Scrollen"),
            composer.x + S(2.0f), composer.bottom() + S(6.0f), S(9.0f), theme_.faint);
     if (!cloud && state_.last_generation_s > 0) {
         c.text_right(font_,

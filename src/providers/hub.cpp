@@ -168,11 +168,13 @@ Result<HubPage> HuggingFaceClient::search(const HubFilters& filters) {
     q.emplace_back("search", filters.search);
     q.emplace_back("author", filters.author);
     q.emplace_back("filter", filters.task);
+    if (!filters.library.empty()) q.emplace_back("filter", filters.library);
     q.emplace_back("sort", filters.sort);
     q.emplace_back("direction", filters.direction);
     q.emplace_back("limit", std::to_string(filters.limit));
     q.emplace_back("cursor", filters.cursor);
     HttpOptions opt;
+    opt.max_body_bytes = 4 * 1024 * 1024;
     auto resp = transport_.request(make_request("/api/models", q), opt);
     if (!resp.ok()) return Result<HubPage>::failure(resp.status);
     if (const int a = auth_status(*resp)) {
@@ -182,6 +184,7 @@ Result<HubPage> HuggingFaceClient::search(const HubFilters& filters) {
     if (!resp->ok()) {
         return Result<HubPage>::failure(Code::Network, "Hugging Face HTTP " + std::to_string(resp->status));
     }
+    if (resp->truncated) return Result<HubPage>::failure(Code::Exhausted, "Hugging Face results exceeded 4 MiB");
     auto parsed = Json::parse(resp->body);
     if (!parsed.ok()) return Result<HubPage>::failure(Code::ParseError, parsed.status.message);
     HubPage page;

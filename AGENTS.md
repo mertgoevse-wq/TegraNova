@@ -40,10 +40,9 @@ export DEVKITPRO=/opt/devkitpro PORTLIBS_PATH=/opt/devkitpro/portlibs
 export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH"
 # devkitPro make cannot handle spaces in the path. Copy to /root/tnbuild and build there:
 cd /root/tnbuild/switch/app  && make -j4
-cd /root/tnbuild/switch/diag && make -j4
 ```
 
-Both NROs must build with **zero errors** before you claim a milestone.
+The single application NRO must build with **zero errors** before you claim a milestone.
 
 ## Repository map (short)
 
@@ -59,7 +58,7 @@ Both NROs must build with **zero errors** before you claim a milestone.
 - `src/ui` — canvas, font, theme, screens, state (pure input handling, testable).
 - `src/diag` — M0 report with evidence tags.
 - `src/platform/{desktop,horizon}` — the only OS-specific code.
-- `switch/app`, `switch/diag` — Makefiles + `source/main.cpp`.
+- `switch/app` — Makefile, application and diagnostic GPU probe.
 - `tests/*.cpp` — registration macros in `tests/test_framework.hpp`; `CMakeLists.txt` globs the dir.
 - `tools/cli/main.cpp` — every CLI command.
 

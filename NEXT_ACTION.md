@@ -3,6 +3,15 @@
 Ordered, executable. Each item has an acceptance check. Do the first unblocked item; update this
 file and PROJECT_STATE.md when it is done.
 
+## Single-NRO library acceptance
+
+- On a connected Switch, open Hugging Face through the dashboard. Download a starter model,
+  pause and resume the transfer across a restart, then generate a reply in Local Chat.
+- Run Civitai with an authorized token for a file that allows access. Verify its digest and
+  installation in the image workflow folder. Record the test with the provider response status.
+- Run a Lua script from the workspace. Restart and check the saved source and language.
+  Open Logs → A and export both diagnostic reports from the same NRO.
+
 ## Studio integration acceptance
 
 - Open the first-run guide on hardware, follow its model link, load Qwen3 and send a local prompt
@@ -17,13 +26,13 @@ file and PROJECT_STATE.md when it is done.
 The app reached its dashboard and model list in Eden 0.2.1. Inspect
 `sdmc:/switch/TegraNova/logs/tegranova.log` after the hardware run. An orderly exit records
 `Session ended`. When the process stops abruptly, share the log through its last recorded
-checkpoint. Use the diagnostic NRO's `logs/diag.log` with its JSON report.
+checkpoint. Use the application's diagnostic JSON reports with the same SD session log.
 
 ## 1. On-console acceptance of M0 + M1 + M2 (needs hardware)
 
 1. Copy `dist/TegraNova-Switch-v0.1.0.zip` contents to the SD root.
-2. Launch `TegraNovaDiag.nro`; wait for the report; press +.
-3. Press Y in TegraNovaDiag to run the GPU probe. Copy `sdmc:/switch/TegraNova/diagnostics/report.json` and `sdmc:/switch/TegraNova/diagnostics/gpu-probe.json` back to the PC.
+2. Launch `TegraNova.nro` and use Logs → A, then Diagnostics → A to export the report.
+3. Press Y in Diagnostics to run the GPU probe. Copy `sdmc:/switch/TegraNova/diagnostics/report.json` and `sdmc:/switch/TegraNova/diagnostics/gpu-probe.json` back to the PC.
 4. Launch `TegraNova.nro` in **applet mode** and again via **title override** (hold R on a game).
 5. Load `models/llm/SmolLM2-135M-Instruct-Q8_0.gguf`, open Chat, ask one question, press B during
    generation once, then Y for the benchmark.
@@ -78,7 +87,7 @@ LAN+token, loopback works while the app is open, server stops cleanly on exit.
 
 ## Known traps for the next agent
 
-- Build Switch from a space-free path (`/root/tnbuild`), copy NROs back, regenerate
+- Build Switch from a space-free path (`/root/tnbuild`), copy the NRO back, regenerate
   `dist/SHA256SUMS` via `scripts/package_switch.sh`.
 - `hosversionGet()` + `HOSVER_*` macros; no `hosversionGetMajor`.
 - Use `tn::Result`/`::Result` explicitly inside `switch/app`.

@@ -49,19 +49,15 @@ class PosixTransport : public HttpTransport {
 public:
     Result<HttpResponse> request(const HttpRequest& req, const HttpOptions& opt, const ChunkSink& sink,
                                  const CancelFn& cancelled) override {
-        auto url = parse_url(req.url);
-        if (!url.ok()) return Result<HttpResponse>::failure(url.status);
-        if (url->tls) {
+        return follow_http_redirects(req, opt, [&](const HttpRequest& next) {
+            const auto url = parse_url(next.url);
+            if (!url->tls) return request_plain(next, opt, *url, sink, cancelled);
 #ifndef TEGRANOVA_WITH_MBEDTLS
-            return Result<HttpResponse>::failure(
-                Code::Unsupported,
-                "HTTPS requires a TLS stack; this build has no mbedTLS (see docs/upstream-research.md). "
-                "Use the Windows harness or rebuild with TEGRANOVA_WITH_MBEDTLS.");
+            return Result<HttpResponse>::failure(Code::Unsupported, "HTTPS requires a TLS-enabled build.");
 #else
-            return request_tls(req, opt, *url, sink, cancelled);
+            return request_tls(next, opt, *url, sink, cancelled);
 #endif
-        }
-        return request_plain(req, opt, *url, sink, cancelled);
+        });
     }
 
     bool supports_tls() const override {
@@ -120,7 +116,13 @@ private:
             ::close(fd);
             return Result<HttpResponse>::failure(Code::Network, "send failed");
         }
-        Result<HttpResponse> result = read_response(fd, opt, sink, cancelled, false);
+        timeval timeout{};
+        timeout.tv_sec = opt.timeout_ms / 1000;
+        timeout.tv_usec = (opt.timeout_ms % 1000) * 1000;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        auto result = read_http_stream([fd](char* data, size_t count) {
+            return static_cast<int>(::recv(fd, data, count, 0));
+        }, opt, sink, cancelled);
         ::close(fd);
         return result;
     }
@@ -174,18 +176,23 @@ private:
         mbedtls_ssl_conf_ca_chain(&conf, &cacert, nullptr);
         mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &ctr_drbg);
         mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+        mbedtls_ssl_conf_read_timeout(&conf, static_cast<uint32_t>(opt.timeout_ms));
         if (mbedtls_ssl_setup(&ssl, &conf) != 0) {
             mbedtls_net_free(&net);
             cleanup();
             return Result<HttpResponse>::failure(Code::Internal, "mbedtls setup failed");
         }
-        mbedtls_ssl_set_hostname(&ssl, url.host.c_str());
+        if (mbedtls_ssl_set_hostname(&ssl, url.host.c_str()) != 0) {
+            mbedtls_net_free(&net);
+            cleanup();
+            return Result<HttpResponse>::failure(Code::Auth, "Could not configure TLS hostname verification");
+        }
         if (mbedtls_net_connect(&net, url.host.c_str(), std::to_string(url.port).c_str(), MBEDTLS_NET_PROTO_TCP) != 0) {
             mbedtls_net_free(&net);
             cleanup();
             return Result<HttpResponse>::failure(Code::Network, "TLS connect failed");
         }
-        mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, nullptr);
+        mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, mbedtls_net_recv_timeout);
         int rc = 0;
         while ((rc = mbedtls_ssl_handshake(&ssl)) != 0) {
             if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
@@ -195,7 +202,7 @@ private:
             }
         }
         std::string head = req.method + " " + url.path_and_query() + " HTTP/1.1\r\n";
-        head += "Host: " + url.host + "\r\nUser-Agent: " + opt.user_agent + "\r\nAccept: */*\r\n";
+        head += "Host: " + url.host + "\r\nUser-Agent: " + opt.user_agent + "\r\nAccept: */*\r\nConnection: close\r\n";
         for (const auto& kv : req.headers) head += kv.first + ": " + kv.second + "\r\n";
         if (!req.content_type.empty()) head += "Content-Type: " + req.content_type + "\r\n";
         if (opt.has_range) {
@@ -205,26 +212,30 @@ private:
         }
         if (!req.body.empty()) head += "Content-Length: " + std::to_string(req.body.size()) + "\r\n";
         head += "\r\n";
-        if (mbedtls_ssl_write(&ssl, reinterpret_cast<const unsigned char*>(head.data()), head.size()) < 0) {
-            mbedtls_net_free(&net);
-            cleanup();
-            return Result<HttpResponse>::failure(Code::Network, "TLS send failed");
-        }
-        std::string raw;
-        unsigned char buf[8192];
-        while (true) {
-            const int n = mbedtls_ssl_read(&ssl, buf, sizeof(buf));
-            if (n == 0) break;
-            if (n < 0) {
+        auto send_tls = [&](const std::string& data) {
+            size_t offset = 0;
+            while (offset < data.size()) {
+                const int n = mbedtls_ssl_write(&ssl, reinterpret_cast<const unsigned char*>(data.data() + offset),
+                                                std::min<size_t>(16384, data.size() - offset));
                 if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-                break;
+                if (n <= 0) return false;
+                offset += static_cast<size_t>(n);
             }
-            raw.append(reinterpret_cast<char*>(buf), static_cast<size_t>(n));
+            return true;
+        };
+        auto result = Result<HttpResponse>::failure(Code::Network, "TLS send failed");
+        if (send_tls(head) && send_tls(req.body)) {
+            result = read_http_stream([&](char* data, size_t count) {
+                int n;
+                do {
+                    n = mbedtls_ssl_read(&ssl, reinterpret_cast<unsigned char*>(data), count);
+                } while (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE);
+                return n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? 0 : n;
+            }, opt, sink, cancelled);
         }
         mbedtls_net_free(&net);
         cleanup();
-        // Reuse the same parsing path by feeding the buffered response.
-        return parse_buffer(raw, opt, sink, cancelled);
+        return result;
     }
 #endif
 
@@ -239,94 +250,7 @@ private:
         return true;
     }
 
-    static Result<HttpResponse> parse_buffer(const std::string& raw, const HttpOptions& opt, const ChunkSink& sink,
-                                             const CancelFn& cancelled) {
-        HttpResponse out;
-        const size_t head_end = raw.find("\r\n\r\n");
-        if (head_end == std::string::npos) return Result<HttpResponse>::failure(Code::ParseError, "no header end");
-        const std::string head = raw.substr(0, head_end);
-        std::string body = raw.substr(head_end + 4);
-        size_t pos = head.find("\r\n");
-        const std::string status_line = head.substr(0, pos);
-        const size_t sp = status_line.find(' ');
-        out.status = sp == std::string::npos ? 0 : std::atoi(status_line.c_str() + sp + 1);
-        while (pos != std::string::npos && pos + 2 < head.size()) {
-            pos += 2;
-            const size_t line_end = head.find("\r\n", pos);
-            if (line_end == std::string::npos) break;
-            const std::string line = head.substr(pos, line_end - pos);
-            const size_t colon = line.find(':');
-            if (colon != std::string::npos) out.headers.emplace_back(line.substr(0, colon), line.substr(colon + 2));
-            pos = line_end;
-        }
-        // Chunked decoding
-        std::string decoded;
-        const std::string te = out.header("transfer-encoding");
-        if (te.find("chunked") != std::string::npos) {
-            size_t i = 0;
-            while (i < body.size()) {
-                size_t line_end = body.find("\r\n", i);
-                if (line_end == std::string::npos) break;
-                const std::string hex = body.substr(i, line_end - i);
-                const size_t chunk = static_cast<size_t>(std::strtoul(hex.c_str(), nullptr, 16));
-                i = line_end + 2;
-                if (chunk == 0) break;
-                if (i + chunk > body.size()) break;
-                decoded.append(body, i, chunk);
-                i += chunk + 2;
-            }
-            body.swap(decoded);
-        }
-        if (body.size() > opt.max_body_bytes) {
-            body.resize(static_cast<size_t>(opt.max_body_bytes));
-            out.truncated = true;
-        }
-        if (sink) {
-            if (!body.empty() && !sink(body.data(), body.size())) {
-                return Result<HttpResponse>::failure(Code::Cancelled, "sink aborted");
-            }
-        } else {
-            out.body = std::move(body);
-        }
-        if (cancelled && cancelled()) return Result<HttpResponse>::failure(Code::Cancelled, "cancelled");
-        return Result<HttpResponse>::success(std::move(out));
-    }
 
-    Result<HttpResponse> read_response(int fd, const HttpOptions& opt, const ChunkSink& sink, const CancelFn& cancelled,
-                                       bool /*tls*/) {
-        std::string raw;
-        char buf[16384];
-        while (true) {
-            if (cancelled && cancelled()) return Result<HttpResponse>::failure(Code::Cancelled, "cancelled");
-            fd_set set;
-            FD_ZERO(&set);
-            FD_SET(fd, &set);
-            timeval tv{};
-            tv.tv_sec = 30;
-            const int ready = ::select(fd + 1, &set, nullptr, nullptr, &tv);
-            if (ready <= 0) break;
-            const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-            if (n <= 0) break;
-            raw.append(buf, static_cast<size_t>(n));
-            if (raw.size() > opt.max_body_bytes) break;
-            // Stop once the announced Content-Length arrived (no keep-alive).
-            const size_t head_end = raw.find("\r\n\r\n");
-            if (head_end != std::string::npos) {
-                std::string lower_head = raw.substr(0, head_end);
-                std::transform(lower_head.begin(), lower_head.end(), lower_head.begin(),
-                               [](unsigned char c) { return static_cast<char>(::tolower(c)); });
-                const size_t cl = lower_head.find("content-length: ");
-                const bool chunked = lower_head.find("transfer-encoding: chunked") != std::string::npos;
-                if (cl != std::string::npos && !chunked) {
-                    const size_t len = static_cast<size_t>(
-                        std::strtoul(lower_head.c_str() + cl + 16, nullptr, 10));
-                    if (raw.size() >= head_end + 4 + len) break;
-                }
-                if (chunked && raw.size() >= head_end + 4 + 5 && raw.find("0\r\n\r\n") != std::string::npos) break;
-            }
-        }
-        return parse_buffer(raw, opt, sink, cancelled);
-    }
 };
 
 }  // namespace

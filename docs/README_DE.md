@@ -9,7 +9,7 @@ gebaut und warten auf ihren ersten Lauf auf der Konsole.
 1. Kopiere den Ordner `switch/TegraNova` aus dem [Installationspaket](../dist/TegraNova-Switch-v0.1.0.zip)
    auf die SD-Karte. Verwende dafür einen Kartenleser oder einen bereits eingerichteten SD-Massenspeicher.
 2. Lege SmolLM2-135M-Instruct Q8_0 unter `switch/TegraNova/models/llm/` ab.
-3. Starte `TegraNovaDiag.nro`. Drücke Y für die experimentelle GPU-Messung, dann + zum Beenden.
+3. Öffne in TegraNova unter Logs mit A die Diagnose. A speichert den Hardwarebericht, Y startet den GPU-Test.
 4. Öffne `TegraNova.nro` und teste eine Chatnachricht. Für mehr App-Speicher kannst du das
    vorhandene Homebrew-Menü im Anwendungsmodus starten.
 

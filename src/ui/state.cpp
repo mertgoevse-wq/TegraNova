@@ -183,7 +183,7 @@ UiState build_ui_state(const UiStateInput& in) {
         s.simple_mode = in.settings->simple_mode;
         s.profile = profile_name(in.settings->profile);
         if (!s.profile.empty()) s.profile[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(s.profile[0])));
-        s.lang = in.settings->language == "de" ? Lang::De : Lang::En;
+        s.lang = parse_language(in.settings->language);
         s.context = static_cast<int>(in.settings->context);
         s.threads = static_cast<int>(in.settings->threads);
         s.api_port = in.settings->api_port;

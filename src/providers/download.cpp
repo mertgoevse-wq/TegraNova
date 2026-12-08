@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 
 #include "tn/fs.hpp"
 #include "tn/log.hpp"
@@ -103,7 +104,8 @@ bool DownloadManager::storage_preflight(const std::string& dir, uint64_t needed_
         if (error) *error = "cannot determine free space for " + dir;
         return false;
     }
-    if (sp.free_bytes < needed_bytes + reserve_bytes) {
+    if (needed_bytes > std::numeric_limits<uint64_t>::max() - reserve_bytes ||
+        sp.free_bytes < needed_bytes + reserve_bytes) {
         if (error) {
             char buf[256];
             std::snprintf(buf, sizeof(buf), "not enough space: need %.1f MiB, free %.1f MiB (reserve %.1f MiB)",
@@ -163,7 +165,17 @@ Result<size_t> DownloadManager::enqueue(DownloadTask task) {
             return Result<size_t>::success(tasks_.size() - 1);
         }
     }
-    const uint64_t needed = task.expected_bytes ? task.expected_bytes : 0;
+    if (fs::exists(task.dest_path))
+        return Result<size_t>::failure(Code::IoError, "A different file already occupies the destination.");
+    if (task.expected_bytes >= 0x100000000ull && fs::space(dir_).fs_type != "exfat") {
+        const std::string error = "Files over 4 GiB require a confirmed exFAT volume.";
+        task.state = DownloadState::Failed;
+        task.error = error;
+        tasks_.push_back(std::move(task));
+        return Result<size_t>::failure(Code::Exhausted, error);
+    }
+    const uint64_t part = fs::file_size(part_path(task.dest_path));
+    const uint64_t needed = part <= task.expected_bytes ? task.expected_bytes - part : task.expected_bytes;
     std::string err;
     if (needed > 0 && !storage_preflight(dir_, needed, 256ull * 1024 * 1024, &err)) {
         task.state = DownloadState::Failed;
@@ -191,7 +203,8 @@ Status DownloadManager::cancel(DownloadTask& task) {
     return Status::success();
 }
 
-Status DownloadManager::run(DownloadTask& task, const DownloadProgressFn& progress, const CancelFn& should_cancel) {
+Status DownloadManager::run(DownloadTask& task, const DownloadProgressFn& progress, const CancelFn& should_cancel,
+                            const std::string& bearer) {
     task.cancel_requested.store(false);
     task.pause_requested.store(false);
     task.error.clear();
@@ -250,14 +263,17 @@ Status DownloadManager::run(DownloadTask& task, const DownloadProgressFn& progre
             HttpRequest req;
             req.method = "GET";
             req.url = task.url;
+            if (!bearer.empty()) req.headers.emplace_back("Authorization", "Bearer " + bearer);
             HttpOptions opt;
             opt.timeout_ms = 60000;
-            if (task.expected_bytes > resumed_from) opt.max_body_bytes = task.expected_bytes - resumed_from;
-            if (resumed_from > 0) {
+            if (task.expected_bytes > written) opt.max_body_bytes = task.expected_bytes - written;
+            if (written > 0) {
                 opt.has_range = true;
-                opt.range_start = resumed_from;
+                opt.range_start = written;
             }
-            auto resp = transport_.request(req, opt, sink, should_cancel);
+            auto resp = transport_.request(req, opt, sink, [&] {
+                return (should_cancel && should_cancel()) || task.pause_requested.load() || task.cancel_requested.load();
+            });
             const bool paused = task.pause_requested.load();
             const bool cancelled = task.cancel_requested.load() || (should_cancel && should_cancel());
             if (paused) {
@@ -275,11 +291,30 @@ Status DownloadManager::run(DownloadTask& task, const DownloadProgressFn& progre
                 fs::remove_file(part);
                 return Status(Code::Cancelled, "cancelled");
             }
-            if (resp.ok() && (resp->status == 200 || resp->status == 206) && !resp->truncated) {
+            if (resp.ok() && accepts_stream_body(*resp, opt) && !resp->truncated) {
                 break;
             }
+            if (task.expected_bytes > 0 && written == task.expected_bytes) break;
             ++failures;
             ++task.attempts;
+            if (resp.ok() && (resp->status == 401 || resp->status == 403)) {
+                std::fclose(fp);
+                task.state = DownloadState::Failed;
+                task.error = "HTTP " + std::to_string(resp->status) + " — the provider denied this file request.";
+                return Status(Code::Auth, task.error);
+            }
+            if (resp.ok() && resp->status == 200 && opt.has_range) {
+                std::fclose(fp);
+                fp = std::fopen(part.c_str(), "wb");
+                if (!fp) {
+                    task.state = DownloadState::Failed;
+                    task.error = "Unable to restart the download";
+                    return Status(Code::IoError, task.error);
+                }
+                written = 0;
+                last_bytes = 0;
+                continue;
+            }
             if (resp.ok() && resp->status == 416) {
                 std::fclose(fp);
                 fs::remove_file(part);
