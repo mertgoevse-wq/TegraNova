@@ -8,7 +8,9 @@ Native Switch homebrew (Atmosphère/libnx) with a CPU GGUF engine, experimental 
 deko3d Q8_0/F32 hybrid offload, MCP Connector hub (ChatGPT/YouTube/GitHub/Notion/Slack/Brave/LAN),
 Higgsfield-style offline 2.5D Cinema `.avi`/`.gif` engine, 10-format native File Viewer, PDF 1.4,
 procedural Image & WAV Audio + `audout`, unified 16-tool agent runtime, and a controller/touch
-Pop-Up Virtual Keyboard (`VirtualKeyboard`).
+Pop-Up Virtual Keyboard (`VirtualKeyboard`), offline BM25 local RAG indexer, declarative 5-preset
+workflow runner (`Extensions` UI), zero-config Graphite Web Companion (`GET /ui` + REST endpoints),
+offline `/compact` chat compactor, and unified 21-tool agent runtime.
 **Host-tested and cross-compiled. Nintendo Switch hardware acceptance is pending.**
 
 ## Artifacts
@@ -19,6 +21,22 @@ and test runner under `build/host/Release`.
 
 ## Current cycle
 
+- Added **Offline BM25 RAG Knowledge Base** (`include/tn/rag.hpp`, `src/tools/rag_index.cpp`):
+  - Bounded local indexer (`kMaxFiles = 64`, `kMaxFileBytes = 128 KiB`, `kMaxChunks = 600`) scanning
+    `workspace/`, `outputs/documents/` (incl. PDF 1.4), `outputs/artifacts/`, and `chats/`, saved
+    atomically to `cache/rag_index.json`. Exposed via `rag_index_rebuild`/`rag_query`, `/reindex`,
+    `/rag`, `/ask`, CLI `rag`, and HTTP `/api/rag/*`.
+- Added **Declarative Multi-Step Workflows & Offline Chat Compactor** (`include/tn/workflows.hpp`,
+  `src/tools/workflows.cpp`, `include/tn/agent.hpp`, `src/tools/agent_chat.cpp`,
+  `src/ui/screens.cpp`, `src/ui/state.cpp`):
+  - Auto-seeds 5 presets (`cinema_trailer`, `research_report`, `code_lab`, `audio_pack`,
+    `daily_snapshot`) plus custom `workflows/*.json` specs, chained `ToolRegistry` execution
+    (21 built-in tools), 2-column `Extensions` UI (`ZL/ZR` select, `Y` run), `/workflow`,
+    CLI `workflow`, and `compact_chat_history` (`/compact`).
+- Added **Zero-Config Graphite Web Companion UI & Remote REST API** (`include/tn/api.hpp`,
+  `src/api/server.cpp`, `switch/app/source/main.cpp`, `tools/cli/main.cpp`):
+  - Offline `GET /ui` single-page companion plus Bearer-authenticated `/api/tools`, `/api/tools/run`,
+    `/api/rag/reindex`, `/api/rag/query`, `/api/workflows`, and `/api/workflows/run`.
 - Applied **unslop-anything UI Redesign, Source Consolidation & Dead-Code Cleanup** (`include/tn/theme.hpp`, `src/ui/ui.cpp`, `src/ui/screens.cpp`, `src/ui/virtual_keyboard.cpp`, `docs/upstream-research.md`):
   - Replaced dark-navy glow blobs, gradient banners, tinted `[icon-tile]` boxes, non-status dots, tracked ALL-CAPS eyebrows, nested card-in-card chrome, and empty `n/a` stat cards with flat Graphite Instrument monochrome surfaces (`radius = 6px`), `1px` hairline structural grouping, inline Switch hardware keycaps (`A`/`B`/`X`/`Y`/`L`/`R`/`ZL`/`ZR`/`-`), and WCAG AA >= 4.5:1 text contrast across all 4 themes (`tests/test_ui.cpp`).
   - Consolidated 8 small/fragmented source files into their domain owners (`time.cpp` -> `status.cpp`, `benchmark.cpp` -> `thread_pool.cpp`, `language.cpp` -> `state.cpp`, `hub_search.cpp` -> `hub.cpp`, `memory_store.cpp` -> `tool_registry.cpp`, `hybrid_planner.cpp` -> `backend_registry.cpp`, `http_stream.cpp` -> `http.cpp`, `cinema_engine.cpp` -> `video_gen.cpp`) and deleted unused scripts (`dkp_install.sh`, `update_counts.py`) plus dead C++ symbols (`last_error`, `format_bytes`, unused icon glyphs).
@@ -46,9 +64,10 @@ and test runner under `build/host/Release`.
     chat bubble accent styling, Connectors & Cinema views, plus controller (D-Pad/Stick + A/X/Y/L/R/ZL/ZR/+/B)
     AND direct-touch Pop-Up `VirtualKeyboard` (DE QWERTZ + umlauts, EN QWERTY, Symbols, suggestion chips)
     with optional `swkbd` toggle in Settings.
-- Host build: MSVC 2022, zero errors. **161 tests, 2179 checks, 0 failures** (`tn_tests.exe`).
-- Cross-compile: single `TegraNova.nro` (**2,864,270 bytes**) built cleanly with devkitA64 GCC 16.1.0,
-  libnx, deko3d, and UAM (`gpu_probe.dksh` + `gpu_q8_matvec.dksh`) with **zero errors and zero warnings**.
+- Host build: MSVC 2022, zero errors. **165 tests, 2293 checks, 0 failures** (`tn_tests.exe`).
+- Cross-compile: single `TegraNova.nro` (**3,007,630 bytes**) built cleanly with devkitA64 GCC 16.1.0,
+  libnx, deko3d, and UAM (`gpu_probe.dksh` + `gpu_q8_matvec.dksh`) with **zero errors and zero warnings**;
+  packaged in `dist/TegraNova-Switch-v0.1.0.zip` (**1,653,731 bytes**, `SHA256SUMS` OK).
 
 ## Earlier multimodal & agentic cycle
 

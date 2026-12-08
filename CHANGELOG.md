@@ -6,6 +6,40 @@ from tested behaviour.
 
 ## [Unreleased] — 2026-12-08
 
+### Offline BM25 RAG, Multi-Step Workflows, Graphite Web Companion UI & Context Compactor
+
+- Added **Offline Local BM25 RAG Knowledge Base** (`include/tn/rag.hpp`, `src/tools/rag_index.cpp`):
+  - Bounded indexer (`kMaxFiles = 64`, `kMaxFileBytes = 128 KiB`, `kMaxChunks = 600`) scanning
+    `workspace/`, `outputs/documents/` (including PDF 1.4 via `load_file_for_render`),
+    `outputs/artifacts/`, and `chats/`, persisting atomically to `cache/rag_index.json` with
+    BM25 (`k1 = 1.5`, `b = 0.75`) scoring and `format_context()` prompt grounding.
+  - Registered `rag_index_rebuild` and `rag_query` in `ToolRegistry` (`src/tools/tool_registry.cpp`),
+    added `/reindex`, `/rag <query>`, and `/ask <question>` in `src/tools/agent_chat.cpp`, plus
+    `tegranova rag [index|query]` CLI subcommands.
+- Added **Declarative Multi-Step Workflow & Skill Runner** (`include/tn/workflows.hpp`,
+  `src/tools/workflows.cpp`):
+  - Auto-seeds 5 offline presets (`cinema_trailer`, `research_report`, `code_lab`, `audio_pack`,
+    `daily_snapshot`) and loads custom `workflows/*.json` specs, executing chained `ToolRegistry`
+    steps with recursive `{{input}}`, `{{prev_output}}`, and `{{prev_file}}` substitution and
+    writing `workflows/last_run.json`.
+  - Registered `list_workflows` and `run_workflow` tools (`21` total built-in tools), added
+    `/workflow [list|run <id> [input]]`, `tegranova workflow [list|run]`, and redesigned
+    `Screen::Extensions` (`src/ui/screens.cpp`, `src/ui/state.cpp`, `switch/app/source/main.cpp`)
+    as a 2-column Graphite Instrument card view (`ZL/ZR` select + `Y` run workflow on left,
+    Prompt templates on right).
+- Added **Zero-Config Graphite Web Companion UI & Remote Tools/RAG/Workflow HTTP API**
+  (`include/tn/api.hpp`, `src/api/server.cpp`):
+  - Serves offline single-file HTML/JS companion on `GET /ui` (matching Graphite dark palette,
+    localStorage Bearer token) plus token-guarded `GET /api/tools`, `POST /api/tools/run`,
+    `POST /api/rag/reindex`, `POST /api/rag/query`, `GET /api/workflows`, and
+    `POST /api/workflows/run`, wired into both `tegranova serve` and Switch `api_start()`.
+- Added **Offline Chat Context Compactor** (`compact_chat_history` in `include/tn/agent.hpp` and
+  `src/tools/agent_chat.cpp`, `/compact` slash command) to condense older chat turns into a
+  concise recap while preserving the newest turns verbatim.
+- Evidence: `HOST_TESTED` (**165 tests, 2293 checks, 0 failures** across MSVC Release
+  `tn_tests.exe`), `CROSS_COMPILED` (`TegraNova.nro` **3,007,630 bytes**, devkitA64 GCC 16.1.0,
+  **0 warnings**).
+
 ### `unslop-anything` UI redesign, module consolidation & dead-code removal
 
 - Redesigned the **21-screen Switch & host UI** (`include/tn/theme.hpp`, `include/tn/ui.hpp`,

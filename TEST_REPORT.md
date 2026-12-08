@@ -3,6 +3,31 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
+## 2026-12-08 Offline BM25 RAG, Multi-Step Workflows, Graphite Web Companion & Chat Compactor
+
+- MSVC Release passed **165 tests, 2293 checks, 0 failures** (`tn_tests.exe`):
+  - `tests/test_rag_workflows.cpp` (3 tests): `RagIndex` indexing across `workspace/`, PDF 1.4
+    (`handbook.pdf` via `load_file_for_render`), `outputs/artifacts/`, and `chats/` with BM25
+    ranking & `cache/rag_index.json` persistence; `WorkflowManager` 5 built-in presets
+    (`cinema_trailer`, `research_report`, `code_lab`, `audio_pack`, `daily_snapshot`), custom JSON
+    roundtrip, `{{input}}`/`{{prev_output}}`/`{{prev_file}}` chaining, and `workflows/last_run.json`;
+    21-tool `ToolRegistry` (`rag_index_rebuild`, `rag_query`, `list_workflows`, `run_workflow`);
+    `compact_chat_history` and `/reindex`, `/rag`, `/ask`, `/workflow`, `/compact`, `/help` slash commands.
+  - `tests/test_api.cpp` (`api_web_companion_ui_and_tools_rag_workflow_routes`): verified `GET /ui`
+    Graphite Web Companion HTML shell, Bearer `401` enforcement on `/api/tools`, and live execution
+    of `/api/tools`, `/api/tools/run`, `/api/rag/reindex`, `/api/rag/query`, `/api/workflows`, and
+    `/api/workflows/run`.
+- Host CLI smoke checks (`tegranova.exe`):
+  - `rag index --root build/cli_smoke` (`Indexed 1 files (1 chunks, 90 bytes)`) and `rag query -p "Maxwell Tegra X1"`.
+  - `workflow list` (all 5 presets) and `workflow run research_report -p "Maxwell Tegra X1"`
+    (generated `outputs/documents/research_brief.pdf`).
+  - Regenerated all 21 EN + 21 DE screens + `vkb_overlay.png` via `tegranova.exe ui --root testdata/sd --all`
+    and visually inspected `docs/screens/extensions.png` & `docs/screens/de/extensions.png`.
+- Clean WSL2 devkitA64 GCC 16.1.0 cross-compile (`make clean` + `make -j4` in `/tmp/tnbuild/switch/app`):
+  - Built `TegraNova.nro` (**3,007,630 bytes**) with **0 errors and 0 warnings**.
+- Packaged `dist/TegraNova-Switch-v0.1.0.zip` (**1,653,731 bytes**) via `scripts/package_switch.sh`,
+  and verified `dist/SHA256SUMS` (`OK` on both ZIP and NRO).
+
 ## 2026-12-08 `unslop-anything` Graphite UI redesign, module consolidation & cleanup
 
 - MSVC Release passed **161 tests, 2179 checks, 0 failures** (`tn_tests.exe`) after consolidating

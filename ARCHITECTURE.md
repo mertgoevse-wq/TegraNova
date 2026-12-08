@@ -146,16 +146,20 @@ inference but have no dedicated numeric test yet.
 ## 7. API server
 
 `src/api/server.cpp` is transport-agnostic: `ApiServer::handle(method, path, query, headers,
-body, loopback)` returns `{status, headers, body, stream}`. The CLI wires it to a socket listener;
-tests call `handle()` directly.
+body, loopback)` returns `{status, headers, body, stream}`. Both the desktop CLI (`serve`) and Switch
+`api_start()` inject `Engine`, `Paths`, and `MemoryStore`.
 
-- Auth: token required for non-loopback peers; `Authorization: Bearer` or `X-API-Key`.
+- Auth: Bearer token required for non-loopback peers (or whenever enabled) across all `/api/*` and
+  `/v1/*` routes (`Authorization: Bearer` or `X-API-Key`). `GET /ui` serves the offline Graphite Web
+  Companion HTML shell without auth (still gated by LAN access control) so browsers can enter the
+  token.
 - Streaming: `/api/generate` and `/api/chat` emit NDJSON lines; `/v1/chat/completions` emits SSE
   `data:` chunks and `[DONE]`. Cancellation closes the stream.
+- Companion & Studio endpoints: `/api/tools`, `/api/tools/run`, `/api/rag/reindex`, `/api/rag/query`,
+  `/api/workflows`, `/api/workflows/run`.
 - Errors use Ollama's `{"error": "..."}` shape and OpenAI's `{"error": {"message": ...}}`.
 - `/v1/images/generations` → 501 with an explicit "diffusion engine not implemented".
-- `/api/pull` → 501 unless a hub client and download manager are injected (the CLI does not
-  inject them into the Switch build; on host it does).
+- `/api/pull` → 501 unless a hub client and download manager are injected.
 
 ## 8. UI
 

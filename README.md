@@ -36,10 +36,11 @@ browser engine, no leaked SDKs.
 | Offline Cinema Studio (`.avi` MJPEG + `.gif` + PNGs) & Image/WAV Audio | `HOST_TESTED` / `CROSS_COMPILED` | Higgsfield-style offline 12 camera presets, 6 LUT looks, 4 procedural 3D scenes, 2.5D keyframe morph & pure-C++17 RIFF MJPG `.avi` muxer (`tests/test_cinema.cpp`), 9 image presets (`tests/test_media.cpp`), WAV PCM + `audout` (`switch/app/source/audio_out.cpp`). Local neural video diffusion does not run on Switch 4 GB RAM (`docs/upstream-research.md`) |
 | 10-Format Native File Renderer (`render-file`, `Tools -> R`) | `HOST_TESTED` / `CROSS_COMPILED` | Native Switch/host canvas rendering for Markdown, Code, JSON, CSV/TSV, SVG vectors, PNG/JPG/BMP/PPM, WAV PCM waveforms, PDF 1.4 text preview, Hex dumps & text (`tests/test_renderers.cpp`) |
 | MCP Connectors (`mcp`, `/mcp`, `MCP Apps` screen) | `HOST_TESTED` / `CROSS_COMPILED` | Streamable-HTTP JSON-RPC 2.0 & SSE client with presets (`chatgpt`, `youtube`, `github`, `notion`, `slack`, `brave`, `higgsfield_lan`, `custom`), `Mcp-Session-Id`, token redaction & `ToolRegistry` bridge (`tests/test_mcp.cpp`) |
-| Sandboxed 16-tool Agent, Memory, Personas & Slash Commands | `HOST_TESTED` / `CROSS_COMPILED` | `MemoryStore` (`config/memory.json`), `ToolRegistry`, math evaluator, Lua sandbox, workspace read/write, `<tool_call>` & multi-step `cloud_chat_agent` (`tests/test_tools.cpp`) |
+| Sandboxed 21-tool Agent, Memory, Workflows & Compactor | `HOST_TESTED` / `CROSS_COMPILED` | `MemoryStore`, `ToolRegistry` (21 tools incl. `rag_*` and workflows), `WorkflowManager` (5 presets + `workflows/*.json`), `compact_chat_history`, `<tool_call>` & slash commands (`/rag`, `/ask`, `/workflow`, `/compact`, ...) (`tests/test_tools.cpp`, `tests/test_rag_workflows.cpp`) |
+| Offline BM25 Local RAG Index (`rag`, `/reindex`, `/rag`, `/ask`) | `HOST_TESTED` / `CROSS_COMPILED` | Bounded BM25 indexer over `workspace/`, PDF 1.4 docs, artifacts & chats (`include/tn/rag.hpp`, `src/tools/rag_index.cpp`, `cache/rag_index.json`) (`tests/test_rag_workflows.cpp`) |
 | Diagnostics (M0): measured vs documented vs unavailable | `CROSS_COMPILED` | Logs → A opens Diagnostics. A writes `diagnostics/report.json` on SD. |
 | Hugging Face + Civitai search and verified downloads | `HOST_TESTED` | Switch TLS streams files to SD. Inference, architecture and memory checks run before activation. |
-| Ollama-compatible API (`/api/*`, `/v1/*`) | `HOST_TESTED` | Loopback only by default; LAN requires token; `/api/pull` requires a hub client |
+| Ollama-compatible API & Web Companion (`/ui`, `/api/*`, `/v1/*`) | `HOST_TESTED` / `CROSS_COMPILED` | Loopback only by default; LAN requires Bearer token; includes offline Web Companion (`GET /ui`), `/api/tools*`, `/api/rag/*`, and `/api/workflows*` (`tests/test_api.cpp`) |
 | deko3d GPU diagnostics & experimental Q8_0 hybrid planner | `EXPERIMENTAL` / `CROSS_COMPILED` | Diagnostics → Y tests FP32 + Q8_0 deko3d parity; `CpuOnly` stays default, opt-in `Hybrid (Exp.)` / `GPU (Exp.)` in Settings gated by self-parity (`tests/test_hybrid.cpp`) |
 | Chat archive | `HOST_TESTED` / `CROSS_COMPILED` | Separate local transcripts, active-chat restore, legacy migration and SD backup recovery. |
 | Windows chat providers | `HOST_TESTED` | Local Ollama, TegraNova's token-protected loopback API and hosted provider integration. See [provider setup](docs/CLOUD_CHAT.md). |
@@ -81,7 +82,7 @@ TegraNova/
   src/core/              status/Result, log, JSON, SHA-256, fs, clock, thread pool
   src/engines/llm/       GGUF reader, tokenizer, chat templates, transformer engine
   src/engines/media/     offline procedural image, Stage-A GIF89a video, WAV audio generators
-  src/tools/             PDF 1.4 writer, MemoryStore, sandboxed ToolRegistry, agent/slash parsers
+  src/tools/             PDF 1.4 writer, MemoryStore, BM25 RAG indexer, workflows, sandboxed 21-tool ToolRegistry, agent/slash & compactor
   src/backends/cpu/      quant kernels (portable + NEON), backend registry, hybrid planner
   src/runtime/           scheduler, memory budget, profiles
   src/memory/            arena, preflight, kv-cache estimate

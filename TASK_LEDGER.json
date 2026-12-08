@@ -743,6 +743,69 @@
       ],
       "blocked_by": ["Switch hardware unavailable"],
       "acceptance": "Open multi-format files in Tools -> R and type on the built-in DE/EN VirtualKeyboard via touch and Joy-Con on Switch."
+    },
+    {
+      "id": "OFFLINE-BM25-RAG",
+      "title": "Offline local BM25 RAG indexer & retriever over workspace, PDF 1.4 documents, artifacts & chats",
+      "milestone": "M8",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/rag.hpp",
+        "src/tools/rag_index.cpp",
+        "src/tools/tool_registry.cpp",
+        "src/tools/agent_chat.cpp",
+        "tests/test_rag_workflows.cpp"
+      ],
+      "verified_by": [
+        "test_rag_workflows (rag_bm25_index_and_pdf_markdown_persistence): PDF/MD/code/artifact/chat indexing, BM25 ranking, cache/rag_index.json roundtrip",
+        "CLI smoke: tegranova rag index & tegranova rag query",
+        "devkitA64 GCC 16.1.0 NRO link (3,007,630 bytes, 0 warnings)"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Run /reindex and /ask on Switch to ground local GGUF prompts with on-SD BM25 excerpts."
+    },
+    {
+      "id": "WORKFLOWS-AND-COMPACTOR",
+      "title": "Declarative multi-step workflow runner (5 built-ins + custom JSON), Extensions UI & offline /compact chat compactor",
+      "milestone": "M8",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/workflows.hpp",
+        "src/tools/workflows.cpp",
+        "include/tn/agent.hpp",
+        "src/tools/agent_chat.cpp",
+        "src/ui/state.cpp",
+        "src/ui/screens.cpp",
+        "switch/app/source/main.cpp",
+        "tools/cli/main.cpp",
+        "tests/test_rag_workflows.cpp"
+      ],
+      "verified_by": [
+        "test_rag_workflows (2 tests): 5 built-in presets, custom JSON roundtrip, {{input}}/{{prev_output}}/{{prev_file}} substitution, /workflow, /compact",
+        "CLI smoke: tegranova workflow list & tegranova workflow run research_report; inspected docs/screens/extensions.png & docs/screens/de/extensions.png",
+        "devkitA64 GCC 16.1.0 NRO link (3,007,630 bytes, 0 warnings)"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Select a workflow via ZL/ZR and press Y to execute in Extensions on physical Switch, and compact long chats with /compact."
+    },
+    {
+      "id": "WEB-COMPANION-AND-REST-API",
+      "title": "Zero-config Graphite Web Companion UI (/ui) & Bearer-authenticated tools, RAG, and workflow HTTP API",
+      "milestone": "M10",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/api.hpp",
+        "src/api/server.cpp",
+        "tools/cli/main.cpp",
+        "switch/app/source/main.cpp",
+        "tests/test_api.cpp"
+      ],
+      "verified_by": [
+        "test_api (api_web_companion_ui_and_tools_rag_workflow_routes): /ui HTML shell, 401 guard, /api/tools, /api/tools/run, /api/rag/reindex, /api/rag/query, /api/workflows, /api/workflows/run",
+        "165 host tests (2293 checks, 0 failures) + devkitA64 NRO link (3,007,630 bytes, 0 warnings)"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Open http://<switch-ip>:11434/ui on a LAN browser, authenticate with the Switch Bearer token, and query RAG or trigger workflows."
     }
   ]
 }
