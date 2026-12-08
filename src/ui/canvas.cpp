@@ -351,4 +351,19 @@ bool Canvas::write_png(const std::string& path, std::string* error) const {
     return true;
 }
 
+std::vector<uint8_t> Canvas::encode_jpeg(int quality) const {
+    std::vector<uint8_t> jpg;
+    if (width_ <= 0 || height_ <= 0 || pixels_.empty()) return jpg;
+    const int q = std::clamp(quality, 1, 100);
+    std::vector<uint8_t> rgb(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 3);
+    const size_t total = static_cast<size_t>(width_) * static_cast<size_t>(height_);
+    for (size_t i = 0; i < total; ++i) {
+        rgb[i * 3 + 0] = pixels_[i * 4 + 0];
+        rgb[i * 3 + 1] = pixels_[i * 4 + 1];
+        rgb[i * 3 + 2] = pixels_[i * 4 + 2];
+    }
+    stbi_write_jpg_to_func(png_write_callback, &jpg, width_, height_, 3, rgb.data(), q);
+    return jpg;
+}
+
 }  // namespace tn

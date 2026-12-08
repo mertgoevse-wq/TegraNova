@@ -32,20 +32,20 @@ inline Theme theme_by_name(const char* name) {
     t.radius = 12.0f;
     if (name && (name[0] == 'a' || name[0] == 'A')) {  // aurora
         t.name = "aurora";
-        t.bg = Color::rgb(0x06100E);
-        t.sidebar = Color::rgb(0x081613);
-        t.surface = Color::rgb(0x0D1F1B);
-        t.surface_hi = Color::rgb(0x123029);
-        t.border = Color::rgb(0x1C3A33);
-        t.text = Color::rgb(0xE6F5EF);
-        t.muted = Color::rgb(0x8FB3A8);
-        t.faint = Color::rgb(0x5A7A70);
-        t.accent = Color::rgb(0x3DDC97);
-        t.accent_hi = Color::rgb(0x6BEBb4);
-        t.teal = Color::rgb(0x38D6E0);
-        t.warn = Color::rgb(0xF3BF5C);
-        t.danger = Color::rgb(0xFF7A8A);
-        t.success = Color::rgb(0x3DDC97);
+        t.bg = Color::rgb(0x050E0C);
+        t.sidebar = Color::rgb(0x081512);
+        t.surface = Color::rgb(0x0E221D);
+        t.surface_hi = Color::rgb(0x15352D);
+        t.border = Color::rgb(0x1F443B);
+        t.text = Color::rgb(0xE9F7F2);
+        t.muted = Color::rgb(0x94B9AE);
+        t.faint = Color::rgb(0x5E8278);
+        t.accent = Color::rgb(0x3EE39C);
+        t.accent_hi = Color::rgb(0x74F2BC);
+        t.teal = Color::rgb(0x36DCE8);
+        t.warn = Color::rgb(0xF6C25E);
+        t.danger = Color::rgb(0xFF7B8C);
+        t.success = Color::rgb(0x3EE39C);
         t.on_accent = Color::rgb(0x04140F);
         return t;
     }
@@ -89,21 +89,21 @@ inline Theme theme_by_name(const char* name) {
     }
     // midnight (default)
     t.name = "midnight";
-    t.bg = Color::rgb(0x0A0C10);
-    t.sidebar = Color::rgb(0x0D1017);
-    t.surface = Color::rgb(0x131822);
-    t.surface_hi = Color::rgb(0x1A2130);
-    t.border = Color::rgb(0x232B3A);
-    t.text = Color::rgb(0xE9EEF7);
-    t.muted = Color::rgb(0x98A3B8);
-    t.faint = Color::rgb(0x5E6A80);
-    t.accent = Color::rgb(0x5B8CFF);
-    t.accent_hi = Color::rgb(0x7CA4FF);
-    t.teal = Color::rgb(0x2BD9A6);
-    t.warn = Color::rgb(0xF2B24C);
-    t.danger = Color::rgb(0xFF6B7D);
-    t.success = Color::rgb(0x35D07F);
-    t.on_accent = Color::rgb(0x0A0C10);
+    t.bg = Color::rgb(0x080B12);
+    t.sidebar = Color::rgb(0x0C101B);
+    t.surface = Color::rgb(0x131928);
+    t.surface_hi = Color::rgb(0x1B2438);
+    t.border = Color::rgb(0x27334C);
+    t.text = Color::rgb(0xEEF3FB);
+    t.muted = Color::rgb(0x9EABC2);
+    t.faint = Color::rgb(0x667591);
+    t.accent = Color::rgb(0x5E8BFF);
+    t.accent_hi = Color::rgb(0x86A9FF);
+    t.teal = Color::rgb(0x2AE2B2);
+    t.warn = Color::rgb(0xF5B64C);
+    t.danger = Color::rgb(0xFF6B81);
+    t.success = Color::rgb(0x38D989);
+    t.on_accent = Color::rgb(0x070A11);
     return t;
 }
 

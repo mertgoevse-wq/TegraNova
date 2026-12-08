@@ -90,6 +90,7 @@ public:
 
     void blend_pixel(int x, int y, Color c);
     bool write_png(const std::string& path, std::string* error = nullptr) const;
+    std::vector<uint8_t> encode_jpeg(int quality = 85) const;
 
 private:
     void blend_span(int x0, int x1, int y, Color c);

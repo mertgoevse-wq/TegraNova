@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tn/ui.hpp"
+#include "tn/vkb.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,7 @@ constexpr int kIconCheck = 17;
 constexpr int kIconSpark = 18;
 constexpr int kIconAudio = 19;
 constexpr int kIconTools = 20;
+constexpr int kIconConnectors = 21;
 
 std::string display_message(const UiChatMessage& message) {
     const auto& text = message.text;
@@ -64,14 +66,14 @@ std::string display_message(const UiChatMessage& message) {
 
 std::vector<Screen> visible_screens(const UiState& state) {
     if (state.simple_mode) {
-        return {Screen::Dashboard, Screen::Chat, Screen::Cloud, Screen::Image,
-                Screen::Audio, Screen::Tools, Screen::Models, Screen::Downloads, Screen::Settings};
+        return {Screen::Dashboard, Screen::Chat, Screen::Cloud, Screen::Image, Screen::Audio,
+                Screen::Tools, Screen::Connectors, Screen::Models, Screen::Downloads, Screen::Settings};
     }
     // Setup opens from the dashboard. Diagnostics can render on demand.
     return {Screen::Dashboard, Screen::Chat, Screen::Cloud, Screen::Image, Screen::Video,
-            Screen::Audio,     Screen::Tools, Screen::HuggingFace, Screen::Civitai, Screen::Models,
-            Screen::Downloads, Screen::Lora,  Screen::Extensions,  Screen::Hardware, Screen::Benchmarks,
-            Screen::Settings,  Screen::Logs};
+            Screen::Audio,     Screen::Tools, Screen::Connectors, Screen::HuggingFace, Screen::Civitai,
+            Screen::Models,    Screen::Downloads, Screen::Lora, Screen::Extensions, Screen::Hardware,
+            Screen::Benchmarks, Screen::Settings, Screen::Logs};
 }
 
 const char* screen_slug(Screen s) {
@@ -82,6 +84,7 @@ const char* screen_slug(Screen s) {
         case Screen::Video: return "video";
         case Screen::Audio: return "audio";
         case Screen::Tools: return "tools";
+        case Screen::Connectors: return "connectors";
         case Screen::HuggingFace: return "huggingface";
         case Screen::Civitai: return "civitai";
         case Screen::Models: return "models";
@@ -119,9 +122,10 @@ const char* screen_title(Screen s, Lang lang) {
         case Screen::Sandbox: return translate_ui(lang, "Sandbox", "Sandbox");
         case Screen::Setup: return translate_ui(lang, "Setup", "Einrichtung");
         case Screen::Image: return translate_ui(lang, "Image Studio", "Bildstudio");
-        case Screen::Video: return translate_ui(lang, "Video Studio", "Videostudio");
+        case Screen::Video: return translate_ui(lang, "Cinema Studio", "Kino-Studio");
         case Screen::Audio: return translate_ui(lang, "Audio Studio", "Audiostudio");
-        case Screen::Tools: return translate_ui(lang, "Tools & Docs", "Tools & Docs");
+        case Screen::Tools: return translate_ui(lang, "Tools & Viewer", "Tools & Viewer");
+        case Screen::Connectors: return translate_ui(lang, "MCP Connectors", "MCP-Konnektoren");
         case Screen::HuggingFace: return "Hugging Face";
         case Screen::Civitai: return "Civitai";
         case Screen::Models: return translate_ui(lang, "Installed Models", "Installierte Modelle");
@@ -151,15 +155,16 @@ void UiRenderer::render(Canvas& canvas) {
         if (screens[i] == state_.screen) focus_index_ = static_cast<int>(i);
 
     canvas.clear(theme_.bg);
+    canvas.gradient_rect(Rect{0, 0, width_, height_}, theme_.bg, theme_.bg.mix(theme_.surface, 0.25f));
     // Soft accent glow for depth (subtle, cheap, resolution independent).
     canvas.push_clip(Rect{0, 0, width_, height_});
     for (int i = 5; i >= 1; --i) {
         const float r = S(320.0f) + static_cast<float>(i) * S(70.0f);
-        canvas.fill_circle(width_ - S(120.0f), -S(90.0f), r, theme_.accent.with_alpha(3));
+        canvas.fill_circle(width_ - S(120.0f), -S(90.0f), r, theme_.accent.with_alpha(5));
     }
     for (int i = 4; i >= 1; --i) {
         const float r = S(220.0f) + static_cast<float>(i) * S(60.0f);
-        canvas.fill_circle(S(60.0f), height_ - S(40.0f), r, theme_.teal.with_alpha(2));
+        canvas.fill_circle(S(60.0f), height_ - S(40.0f), r, theme_.teal.with_alpha(3));
     }
     canvas.pop_clip();
 
@@ -172,11 +177,15 @@ void UiRenderer::render(Canvas& canvas) {
         const Color tone = state_.notice_tone == "danger" ? theme_.danger :
                            state_.notice_tone == "warn" ? theme_.warn :
                            state_.notice_tone == "success" ? theme_.success : theme_.accent;
+        canvas.shadow(notice, S(10.0f), S(8.0f), Color(0, 0, 0, 70));
         canvas.fill_round_rect(notice, S(10.0f), theme_.surface_hi);
         canvas.stroke_round_rect(notice, S(10.0f), 1.0f, tone);
         status_dot(canvas, notice.x + S(16.0f), notice.cy(), tone);
         canvas.text(font_, font_.ellipsize(state_.notice, S(13.0f), notice.w - S(42.0f)),
                     notice.x + S(30.0f), notice.y + S(13.0f), S(13.0f), theme_.text);
+    }
+    if (state_.vkb && state_.vkb->is_open()) {
+        state_.vkb->render(canvas, font_, theme_, width_, height_);
     }
 }
 
@@ -221,9 +230,9 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
     canvas.text(font_, "AI STUDIO", logo.right() + S(11.0f), logo.y + S(22.0f), S(8.5f), theme_.faint);
 
     float y = S(74.0f);
-    const float sec_step = S(16.0f);
-    const float item_h = state_.simple_mode ? S(30.0f) : S(26.0f);
-    const float item_step = state_.simple_mode ? S(32.0f) : S(28.0f);
+    const float sec_step = state_.simple_mode ? S(16.0f) : S(15.0f);
+    const float item_h = state_.simple_mode ? S(30.0f) : S(25.0f);
+    const float item_step = state_.simple_mode ? S(32.0f) : S(27.0f);
     const auto section = [&](const char* en, const char* de) {
         canvas.text(font_, T(en, de), S(28.0f), y, S(8.5f), theme_.faint);
         y += sec_step;
@@ -242,6 +251,7 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
         item(Screen::Image, T("Images", "Bilder").c_str(), nullptr, kIconImage);
         item(Screen::Audio, T("Audio", "Audio").c_str(), nullptr, kIconAudio);
         item(Screen::Tools, T("Tools", "Tools").c_str(), nullptr, kIconTools);
+        item(Screen::Connectors, T("Connectors", "Konnektoren").c_str(), nullptr, kIconConnectors);
         item(Screen::Models, T("Models", "Modelle").c_str(), nullptr, kIconBox);
         item(Screen::Downloads, T("Downloads", "Downloads").c_str(), nullptr, kIconDownload);
         section("SYSTEM", "SYSTEM");
@@ -252,9 +262,10 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
         item(Screen::Chat, T("Chat", "Chat").c_str(), nullptr, kIconChat);
         item(Screen::Cloud, T("Cloud Chat", "Cloud Chat").c_str(), nullptr, kIconCloud);
         item(Screen::Image, T("Image", "Bild").c_str(), nullptr, kIconImage);
-        item(Screen::Video, T("Video", "Video").c_str(), nullptr, kIconVideo);
+        item(Screen::Video, T("Cinema", "Kino").c_str(), nullptr, kIconVideo);
         item(Screen::Audio, T("Audio", "Audio").c_str(), nullptr, kIconAudio);
         item(Screen::Tools, T("Tools", "Tools").c_str(), nullptr, kIconTools);
+        item(Screen::Connectors, T("MCP Apps", "MCP-Apps").c_str(), nullptr, kIconConnectors);
         section("LIBRARY", "BIBLIOTHEK");
         item(Screen::HuggingFace, "Hugging Face", "Hugging Face", kIconCloud);
         item(Screen::Civitai, "Civitai", "Civitai", kIconFlame);
@@ -300,9 +311,10 @@ void UiRenderer::draw_topbar(Canvas& canvas) {
         case Screen::Dashboard: subtitle = T("local inference runtime", "lokale Inferenz-Laufzeit"); break;
         case Screen::Chat: subtitle = T("streaming GGUF chat", "streaming GGUF-Chat"); break;
         case Screen::Image: subtitle = T("procedural & Nano Banana", "prozedural & Nano Banana"); break;
-        case Screen::Video: subtitle = T("Stage-A GIF89a & PNG frames", "Stage-A GIF89a & PNG-Frames"); break;
+        case Screen::Video: subtitle = T("Higgsfield-style offline Cinema + AVI/GIF", "Higgsfield-Style Offline-Kino + AVI/GIF"); break;
         case Screen::Audio: subtitle = T("WAV synth & audout playback", "WAV-Synthese & Switch-Audio"); break;
-        case Screen::Tools: subtitle = T("PDF, memory & artifacts", "PDF, Speicher & Artefakte"); break;
+        case Screen::Tools: subtitle = T("PDF, 10-format Viewer & Memory", "PDF, 10-Format-Viewer & Speicher"); break;
+        case Screen::Connectors: subtitle = T("MCP: ChatGPT, YouTube, GitHub & LAN", "MCP: ChatGPT, YouTube, GitHub & LAN"); break;
         case Screen::HuggingFace: subtitle = T("model hub", "Modell-Hub"); break;
         case Screen::Civitai: subtitle = T("checkpoints and LoRAs", "Checkpoints und LoRAs"); break;
         case Screen::Models: subtitle = T("on SD storage", "auf der SD-Karte"); break;
@@ -335,6 +347,13 @@ void UiRenderer::draw_topbar(Canvas& canvas) {
     chip_right(state_.mode_label, theme_.muted, theme_.surface, 1.0f);
     if (state_.model_loaded) chip_right(state_.backend_name, theme_.teal, theme_.teal.with_alpha(18), 1.0f);
     chip_right(std::string("RAM ") + state_.ram_text, theme_.muted, theme_.surface, 1.0f);
+    if (!state_.connectors.empty()) {
+        size_t active_mcp = 0;
+        for (const auto& m : state_.connectors) if (m.enabled) ++active_mcp;
+        chip_right("MCP " + std::to_string(active_mcp) + "/" + std::to_string(state_.connectors.size()),
+                   active_mcp > 0 ? theme_.teal : theme_.faint,
+                   active_mcp > 0 ? theme_.teal.with_alpha(20) : theme_.surface, 1.0f);
+    }
     if (state_.screen == Screen::Cloud) chip_right("HTTPS", theme_.accent, theme_.surface, 1.0f);
     else if (state_.screen == Screen::Chat || state_.screen == Screen::Setup)
         chip_right("Offline", theme_.success, theme_.success.with_alpha(16), 1.0f);
@@ -352,6 +371,7 @@ void UiRenderer::draw_screen(Canvas& canvas) {
         case Screen::Video: draw_video(canvas); break;
         case Screen::Audio: draw_audio(canvas); break;
         case Screen::Tools: draw_tools(canvas); break;
+        case Screen::Connectors: draw_connectors(canvas); break;
         case Screen::HuggingFace: draw_hub(canvas, false); break;
         case Screen::Civitai: draw_hub(canvas, true); break;
         case Screen::Models: draw_models(canvas); break;
@@ -371,9 +391,10 @@ void UiRenderer::draw_screen(Canvas& canvas) {
 // ---------------------------------------------------------------- widgets
 
 void UiRenderer::card(Canvas& c, Rect r, bool raised, bool interactive) {
-    if (raised) c.shadow(r, S(theme_.radius), S(10.0f), Color(0, 0, 0, 40));
+    c.shadow(r, S(theme_.radius), raised ? S(12.0f) : S(6.0f), Color(0, 0, 0, raised ? 55 : 28));
     c.fill_round_rect(r, S(theme_.radius), raised ? theme_.surface_hi : theme_.surface);
-    c.stroke_round_rect(r, S(theme_.radius), 1.0f, interactive ? theme_.accent.with_alpha(120) : theme_.border);
+    c.fill_rect(Rect{r.x + S(12.0f), r.y + 1.0f, std::max(0.0f, r.w - S(24.0f)), 1.0f}, theme_.text.with_alpha(18));
+    c.stroke_round_rect(r, S(theme_.radius), 1.0f, interactive ? theme_.accent.with_alpha(135) : theme_.border);
 }
 
 void UiRenderer::section_label(Canvas& c, Rect r, const std::string& text) {
@@ -625,6 +646,14 @@ void UiRenderer::icon(Canvas& c, int id, Rect r, Color color) {
             ln(5.0f, 8.5f, 11.0f, 8.5f, 1.4f);
             ln(5.0f, 11.5f, 9.0f, 11.5f, 1.4f);
             break;
+        case kIconConnectors:
+            c.fill_circle(x + 4.0f * u, y + 4.5f * u, 2.2f * u, color);
+            c.fill_circle(x + 12.0f * u, y + 4.5f * u, 2.2f * u, color);
+            c.fill_circle(x + 8.0f * u, y + 12.0f * u, 2.4f * u, color);
+            ln(4.0f, 4.5f, 8.0f, 12.0f, 1.5f);
+            ln(12.0f, 4.5f, 8.0f, 12.0f, 1.5f);
+            ln(4.0f, 4.5f, 12.0f, 4.5f, 1.3f);
+            break;
         default:
             c.fill_circle(r.cx(), r.cy(), r.w * 0.4f, color);
             break;
@@ -635,31 +664,98 @@ void UiRenderer::icon(Canvas& c, int id, Rect r, Color color) {
 
 void UiRenderer::draw_dashboard(Canvas& c) {
     const Rect area = content_area();
-    const Rect overview{area.x, area.y, area.w, S(263.0f)};
-    card(c, overview);
-    const Rect heading{overview.x + S(28.0f), overview.y + S(28.0f), overview.w - S(56.0f), S(52.0f)};
-    c.text(font_, T("Local chat", "Lokaler Chat"), heading.x, heading.y, S(30.0f), theme_.text);
-    const std::string model = state_.model_loaded ? state_.model_name : T("No model loaded", "Kein Modell geladen");
-    c.text(font_, font_.ellipsize(model, S(16.0f), heading.w), heading.x, heading.bottom(), S(16.0f), theme_.muted);
-    if (state_.model_loaded) {
-        c.text(font_, state_.model_arch + "  " + state_.model_quant + "  ·  CPU  ·  " + state_.model_size_text,
-               heading.x, heading.bottom() + S(28.0f), S(13.0f), theme_.faint);
-    } else {
-        paragraph(c, Rect{heading.x, heading.bottom() + S(28.0f), heading.w, S(48.0f)},
-                  T("Open the library to download a small GGUF that fits this console.",
-                    "Öffne die Bibliothek, um ein kleines GGUF für diese Konsole herunterzuladen."),
-                  theme_.faint, S(14.0f));
-    }
-    const float y = overview.bottom() - S(70.0f);
-    button(c, Rect{heading.x, y, S(225.0f), S(42.0f)}, T("Y  Browse Hugging Face", "Y  Hugging Face öffnen"), true);
-    button(c, Rect{heading.x + S(237.0f), y, S(190.0f), S(42.0f)}, T("A  Installed models", "A  Installierte Modelle"), false);
-    button(c, Rect{heading.x + S(439.0f), y, S(172.0f), S(42.0f)}, T("X  Setup guide", "X  Einrichtung"), false);
+    const Rect overview{area.x, area.y, area.w, S(228.0f)};
+    card(c, overview, true, false);
+    c.push_clip(overview.inset(S(2.0f)));
+    c.gradient_rect_h(Rect{overview.x, overview.y, overview.w, S(70.0f)}, theme_.accent.with_alpha(28),
+                      theme_.teal.with_alpha(12));
+    c.pop_clip();
 
-    const float details_y = overview.bottom() + S(26.0f);
-    key_value(c, Rect{heading.x, details_y, heading.w, S(37.0f)}, T("Device", "Gerät"), state_.device_name);
-    key_value(c, Rect{heading.x, details_y + S(40.0f), heading.w, S(37.0f)}, T("Model memory available", "Verfügbarer Modellspeicher"),
-              state_.ram_free_text);
-    key_value(c, Rect{heading.x, details_y + S(80.0f), heading.w, S(37.0f)}, T("SD storage", "SD-Speicher"), state_.storage_text);
+    const Rect heading{overview.x + S(26.0f), overview.y + S(22.0f), overview.w - S(120.0f), S(46.0f)};
+    c.text(font_, T("TegraNova AI Studio", "TegraNova AI Studio"), heading.x, heading.y, S(28.0f), theme_.text);
+    const std::string model = state_.model_loaded ? state_.model_name : T("No model loaded", "Kein Modell geladen");
+    c.text(font_, font_.ellipsize(model, S(15.0f), heading.w), heading.x, heading.bottom() - S(4.0f), S(15.0f),
+           state_.model_loaded ? theme_.teal : theme_.muted);
+    if (state_.model_loaded) {
+        c.text(font_,
+               state_.model_arch + "  " + state_.model_quant + "  ·  " + state_.compute_mode + "  ·  " +
+                   state_.model_size_text,
+               heading.x, heading.bottom() + S(24.0f), S(12.5f), theme_.faint);
+    } else {
+        paragraph(c, Rect{heading.x, heading.bottom() + S(24.0f), heading.w, S(44.0f)},
+                  T("Run GGUF models, Higgsfield-style Cinema AVI/GIF, Audio WAV, PDF & MCP connectors natively.",
+                    "GGUF-Modelle, Higgsfield-Style Kino-AVI/GIF, Audio-WAV, PDF & MCP-Konnektoren nativ nutzen."),
+                  theme_.faint, S(13.0f));
+    }
+
+    const Rect hero_mark{overview.right() - S(82.0f), overview.y + S(24.0f), S(56.0f), S(56.0f)};
+    c.fill_round_rect(hero_mark, S(14.0f), theme_.accent.with_alpha(32));
+    paint_brand_mark(c, hero_mark.inset(S(6.0f)));
+
+    const float btn_y = overview.bottom() - S(58.0f);
+    button(c, Rect{heading.x, btn_y, S(225.0f), S(40.0f)}, T("Y  Browse Hugging Face", "Y  Hugging Face öffnen"), true);
+    button(c, Rect{heading.x + S(237.0f), btn_y, S(190.0f), S(40.0f)}, T("A  Installed models", "A  Installierte Modelle"), false);
+    button(c, Rect{heading.x + S(439.0f), btn_y, S(172.0f), S(40.0f)}, T("X  Setup guide", "X  Einrichtung"), false);
+
+    // 6 Quick-Launch Studio Tiles
+    const float tile_gap = S(12.0f);
+    const float tiles_y = overview.bottom() + S(14.0f);
+    const float tile_w = (area.w - tile_gap * 5.0f) / 6.0f;
+    const float tile_h = S(108.0f);
+    struct TileSpec {
+        const char* title_en;
+        const char* title_de;
+        const char* sub_en;
+        const char* sub_de;
+        int icon_id;
+        Color tint;
+    };
+    const TileSpec tiles[6] = {
+        {"AI Chat", "KI Chat", "GGUF + Tools", "GGUF + Tools", kIconChat, theme_.accent},
+        {"Cinema Studio", "Kino-Studio", "AVI / GIF / FX", "AVI / GIF / FX", kIconVideo, theme_.warn},
+        {"Image Studio", "Bildstudio", "9 Presets + AI", "9 Presets + KI", kIconImage, theme_.teal},
+        {"Audio DSP", "Audio DSP", "WAV + audout", "WAV + audout", kIconAudio, theme_.success},
+        {"MCP Apps", "MCP-Apps", "ChatGPT / YT", "ChatGPT / YT", kIconConnectors, theme_.accent_hi},
+        {"File Viewer", "Datei-Viewer", "10 Formats", "10 Formate", kIconTools, theme_.muted},
+    };
+    for (int i = 0; i < 6; ++i) {
+        const Rect tr{area.x + static_cast<float>(i) * (tile_w + tile_gap), tiles_y, tile_w, tile_h};
+        card(c, tr, false, i == 1 || i == 4);
+        const Rect ibox{tr.x + S(14.0f), tr.y + S(14.0f), S(32.0f), S(32.0f)};
+        c.fill_round_rect(ibox, S(8.0f), tiles[i].tint.with_alpha(30));
+        icon(c, tiles[i].icon_id, ibox.inset(S(7.0f)), tiles[i].tint);
+        c.text(font_, T(tiles[i].title_en, tiles[i].title_de), tr.x + S(14.0f), tr.y + S(56.0f), S(12.5f), theme_.text);
+        c.text(font_, T(tiles[i].sub_en, tiles[i].sub_de), tr.x + S(14.0f), tr.y + S(77.0f), S(10.0f), theme_.faint);
+    }
+
+    // Stat Strip
+    const float stats_y = tiles_y + tile_h + S(14.0f);
+    const float stat_w = (area.w - tile_gap * 3.0f) / 4.0f;
+    const float stat_h = S(104.0f);
+    for (size_t i = 0; i < state_.dashboard_stats.size() && i < 4; ++i) {
+        const Rect sr{area.x + static_cast<float>(i) * (stat_w + tile_gap), stats_y, stat_w, stat_h};
+        stat_card(c, sr, state_.dashboard_stats[i]);
+    }
+
+    // Bottom hardware summary strip
+    const float strip_y = stats_y + stat_h + S(14.0f);
+    const Rect strip{area.x, strip_y, area.w, std::max(S(64.0f), area.bottom() - strip_y)};
+    card(c, strip);
+    const float cw = (strip.w - S(56.0f)) / 3.0f;
+    c.text(font_, T("DEVICE", "GERÄT"), strip.x + S(18.0f), strip.y + S(16.0f), S(9.5f), theme_.faint);
+    c.text(font_, font_.ellipsize(state_.device_name, S(12.5f), cw), strip.x + S(18.0f), strip.y + S(36.0f), S(12.5f),
+           theme_.text);
+
+    c.text(font_, T("MODEL MEMORY", "MODELLSPEICHER"), strip.x + S(26.0f) + cw, strip.y + S(16.0f), S(9.5f), theme_.faint);
+    c.text(font_, font_.ellipsize(state_.ram_free_text, S(12.5f), cw), strip.x + S(26.0f) + cw, strip.y + S(36.0f),
+           S(12.5f), theme_.teal);
+
+    c.text(font_, T("SD STORAGE & KEYBOARD", "SD-SPEICHER & TASTATUR"), strip.x + S(34.0f) + cw * 2.0f,
+           strip.y + S(16.0f), S(9.5f), theme_.faint);
+    c.text(font_,
+           font_.ellipsize(state_.storage_text + (state_.use_builtin_keyboard ? "  |  VKB" : "  |  swkbd"), S(12.0f),
+                           cw),
+           strip.x + S(34.0f) + cw * 2.0f, strip.y + S(36.0f), S(12.0f), theme_.muted);
 }
 
 void UiRenderer::draw_chat(Canvas& c) {
@@ -768,6 +864,8 @@ void UiRenderer::draw_chat(Canvas& c) {
             c.stroke_round_rect(bubble, S(12.0f), 1.0f, theme_.accent.with_alpha(60));
         } else {
             c.fill_round_rect(bubble, S(12.0f), theme_.surface_hi);
+            c.fill_round_rect(Rect{bubble.x + S(2.0f), bubble.y + S(10.0f), S(3.0f), std::max(0.0f, bubble.h - S(20.0f))},
+                              S(1.5f), msg.meta == "tool" ? theme_.teal : theme_.accent);
             c.stroke_round_rect(bubble, S(12.0f), 1.0f, theme_.border);
         }
         float ly = bubble.y + S(12.0f);
@@ -789,7 +887,9 @@ void UiRenderer::draw_chat(Canvas& c) {
     const Rect composer{right.x + S(16.0f), right.bottom() - S(84.0f), right.w - S(32.0f), S(48.0f)};
     c.fill_round_rect(composer, S(12.0f), theme_.bg);
     c.stroke_round_rect(composer, S(12.0f), 1.0f, theme_.border);
-    const auto composer_hint = cloud ? T("X  Write a message", "X  Nachricht schreiben") : state_.composer;
+    const auto composer_hint =
+        cloud ? T("X / Tap: Keyboard  (/mcp, /cinema, /pdf)", "X / Tippen: Tastatur  (/mcp, /cinema, /pdf)")
+              : state_.composer;
     c.text(font_, font_.ellipsize(composer_hint, S(12.0f), composer.w - S(64.0f)), composer.x + S(14.0f),
            composer.y + S(14.0f), S(12.0f), theme_.faint);
     const Rect send{composer.right() - S(38.0f), composer.y + S(7.0f), S(34.0f), S(34.0f)};
@@ -797,7 +897,7 @@ void UiRenderer::draw_chat(Canvas& c) {
     c.fill_triangle(send.x + S(12.0f), send.y + S(10.0f), send.x + S(12.0f), send.y + S(24.0f), send.x + S(24.0f),
                     send.y + S(17.0f), cloud || state_.model_loaded ? theme_.on_accent : theme_.faint);
     c.text(font_, cloud ? T("ZL/ZR: Scroll", "ZL/ZR: Scrollen") :
-                          T("X: Message   A: Lua sandbox   ZL/ZR: Scroll", "X: Nachricht   A: Lua-Sandbox   ZL/ZR: Scrollen"),
+                          T("X/Tap: Pop-up Keyboard   A: Lua sandbox   ZL/ZR: Scroll", "X/Tippen: Tastatur   A: Lua-Sandbox   ZL/ZR: Scrollen"),
            composer.x + S(2.0f), composer.bottom() + S(6.0f), S(9.0f), theme_.faint);
     if (!cloud && state_.last_generation_s > 0) {
         c.text_right(font_,

@@ -164,3 +164,30 @@ endpoints covered by protocol tests.
 5. Whether Mesa/NVK-based ggml Vulkan could ever beat the CPU path on a
    25.6 GB/s memory-bound device (likely not for token generation; possibly for
    prompt processing).
+
+## 5. Higgsfield-style Cinema Studio & MCP Connector Research
+
+Reviewed open-source Higgsfield / AI cinema ecosystems for offline feasibility
+on Nintendo Switch V1 (Erista, 4 GiB LPDDR4 shared memory, no CUDA):
+
+- **higgsfield-ai/higgsfield-video-engineer**: code-driven film pipeline where
+  virtual camera moves, lighting, and set-pieces are scripted parametrically and
+  rendered into frames.
+- **higgsfield-ai/skills**: documents the structured **MCSLA** prompt/shot spec
+  (*Model, Camera, Subject, Look, Action*) and named camera choreography presets
+  (`bullet_time`, `dolly_in`, `crash_zoom`, `fpv_drone`, `crane_up`, `whip_pan`,
+  `vertigo_dolly`, `arc_orbit`, etc.).
+- **Open-Higgsfield / Wan2.1 / LTX-Video / CameraCtrl** wrappers: neural diffusion
+  video backbones require 8–24 GiB dedicated GPU VRAM and PyTorch/CUDA stacks.
+  Running neural video diffusion locally inside Horizon OS's ~3.2 GiB Title Mode
+  RAM budget is **not feasible**.
+
+TegraNova therefore adopts a two-tier honest architecture:
+1. **Offline Cinema Studio (`cinema_engine.cpp`)**: deterministic C++17 2.5D
+   projective homography, multi-tap motion blur, procedural 3D set-pieces,
+   color LUT looks (`teal_orange`, `cyberpunk`, `noir`, `vintage_35mm`,
+   `anamorphic`), 2.39:1 letterbox, and pure-C++17 RIFF AVI1 / MJPG + GIF89a +
+   PNG export runnable completely offline on Switch.
+2. **Optional LAN MCP Bridge (`higgsfield_lan`)**: via `McpManager` (JSON-RPC 2.0
+   Streamable-HTTP / SSE), users can optionally point TegraNova at an
+   Open-Higgsfield / ComfyUI / Wan2.1 server running on a PC on their local network.

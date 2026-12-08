@@ -19,6 +19,7 @@
 #include "tn/benchmark.hpp"
 #include "tn/chat.hpp"
 #include "tn/chat_history.hpp"
+#include "tn/cinema.hpp"
 #include "tn/cloud_chat.hpp"
 #include "tn/compat.hpp"
 #include "tn/config.hpp"
@@ -31,16 +32,19 @@
 #include "tn/json.hpp"
 #include "tn/library.hpp"
 #include "tn/log.hpp"
+#include "tn/mcp.hpp"
 #include "tn/media.hpp"
 #include "tn/memory_store.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
+#include "tn/renderers.hpp"
 #include "tn/sandbox.hpp"
 #include "tn/smoke_test.hpp"
 #include "tn/studio_image.hpp"
 #include "tn/tools.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
+#include "tn/vkb.hpp"
 #include "audio_out.hpp"
 #include "gpu_probe.hpp"
 
@@ -79,6 +83,18 @@ std::vector<std::string> g_images;
 size_t g_image_selection = 0;
 std::unique_ptr<StudioRaster> g_image_preview;
 MemoryStore g_memory;
+McpManager g_mcp;
+VirtualKeyboard g_vkb;
+RenderedDocument g_viewer_doc;
+bool g_viewer_open = false;
+float g_viewer_scroll = 0.0f;
+size_t g_connector_selection = 0;
+int g_mcp_preset_idx = 0;
+std::string g_cinema_camera = "bullet_time";
+std::string g_cinema_look = "teal_orange";
+std::string g_cinema_scene = "cyber_grid";
+std::string g_cinema_last_avi;
+std::vector<float> g_audio_waveform;
 SwitchGpuAccelerator g_gpu_accel;
 std::vector<std::string> g_audio_files;
 size_t g_audio_selection = 0;
@@ -155,7 +171,77 @@ bool init_framebuffer() {
     return true;
 }
 
-std::string ask_text(const std::string& guide, const std::string& draft = "", bool multiline = false) {
+Canvas* g_modal_canvas = nullptr;
+
+std::string ask_text(const std::string& guide, const std::string& draft = "", bool multiline = false,
+                     const std::vector<std::string>& suggestions = {}) {
+    if (!g_settings || g_settings->use_builtin_keyboard) {
+        if (g_modal_canvas) {
+            std::vector<std::string> sugg = suggestions;
+            if (sugg.empty() && g_screen == Screen::Chat) {
+                sugg = {"/help", "/cinema ", "/pdf ", "/img ", "/audio ", "/mcp list"};
+            }
+            const bool de = !g_settings || g_settings->language == "de";
+            g_vkb.open(guide, draft, sugg, multiline ? 2000 : 512, de);
+            g_state.vkb = &g_vkb;
+            draw_frame(*g_modal_canvas);
+
+            bool touch_held = true;
+            uint64_t last_rep_ns = Clock::monotonic_ns();
+            while (g_vkb.is_open() && appletMainLoop()) {
+                padUpdate(&g_pad);
+                const u64 down = padGetButtonsDown(&g_pad);
+                const u64 held = padGetButtons(&g_pad);
+                const uint64_t now_ns = Clock::monotonic_ns();
+
+                InputState in;
+                const HidAnalogStickState stick = padGetStickPos(&g_pad, 0);
+                const bool allow_rep = (now_ns - last_rep_ns) >= 165ull * 1000 * 1000;
+                in.a = (down & HidNpadButton_A) != 0;
+                in.b = (down & HidNpadButton_B) != 0;
+                in.x = (down & HidNpadButton_X) != 0;
+                in.y = (down & HidNpadButton_Y) != 0;
+                in.l = (down & HidNpadButton_L) != 0;
+                in.r = (down & HidNpadButton_R) != 0;
+                in.zl = (down & HidNpadButton_ZL) != 0;
+                in.zr = (down & HidNpadButton_ZR) != 0;
+                in.plus = (down & HidNpadButton_Plus) != 0;
+                in.up = (down & HidNpadButton_Up) != 0 ||
+                        (allow_rep && ((held & HidNpadButton_Up) || stick.y > 22000));
+                in.down = (down & HidNpadButton_Down) != 0 ||
+                          (allow_rep && ((held & HidNpadButton_Down) || stick.y < -22000));
+                in.left = (down & HidNpadButton_Left) != 0 ||
+                          (allow_rep && ((held & HidNpadButton_Left) || stick.x < -22000));
+                in.right = (down & HidNpadButton_Right) != 0 ||
+                           (allow_rep && ((held & HidNpadButton_Right) || stick.x > 22000));
+                if (in.up || in.down || in.left || in.right) last_rep_ns = now_ns;
+
+                HidTouchScreenState touch = {0};
+                const bool touching = hidGetTouchScreenStates(&touch, 1) > 0 && touch.count > 0;
+                if (touching && !touch_held) {
+                    in.touch_down = true;
+                    in.touch_x = static_cast<float>(touch.touches[0].x);
+                    in.touch_y = static_cast<float>(touch.touches[0].y);
+                }
+                touch_held = touching;
+
+                if (g_vkb.handle_input(in, kWidth, kHeight)) {
+                    draw_frame(*g_modal_canvas);
+                }
+                svcSleepThread(16666667ull);
+            }
+            g_state.vkb = nullptr;
+            std::string submitted;
+            if (g_vkb.consume_submitted(&submitted)) {
+                draw_frame(*g_modal_canvas);
+                return submitted;
+            }
+            (void)g_vkb.consume_cancelled();
+            draw_frame(*g_modal_canvas);
+            return {};
+        }
+    }
+
     SwkbdConfig kbd;
     const ::Result opened = swkbdCreate(&kbd, 0);
     if (R_FAILED(opened)) {
@@ -247,15 +333,26 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     g_state.audio_files = g_audio_files;
     g_state.audio_selection = g_audio_selection;
     g_state.audio_playing = g_audio_playing;
+    g_state.audio_waveform_peaks = g_audio_waveform;
     g_state.video_clips = g_video_clips;
     g_state.video_selection = g_video_selection;
     g_state.video_frame_count = g_video_frames.size();
     g_state.video_frame_index = g_video_frames.empty() ? 0 : (g_video_frame_index % g_video_frames.size());
     g_state.video_preview = g_video_frames.empty() ? nullptr : &g_video_frames[g_state.video_frame_index];
     g_state.video_playing = g_video_playing;
+    g_state.cinema_camera = g_cinema_camera;
+    g_state.cinema_look = g_cinema_look;
+    g_state.cinema_scene = g_cinema_scene;
+    g_state.cinema_last_avi = g_cinema_last_avi;
     g_state.doc_files = g_doc_files;
     g_state.doc_selection = g_doc_selection;
     g_state.artifact_files = g_artifact_files;
+    g_state.viewer_open = g_viewer_open;
+    g_state.viewer_scroll = g_viewer_scroll;
+    g_state.viewer_doc = g_viewer_open ? &g_viewer_doc : nullptr;
+    g_state.connector_selection = g_connector_selection;
+    g_state.use_builtin_keyboard = settings.use_builtin_keyboard;
+    g_state.vkb = &g_vkb;
     g_state.memory_items.clear();
     for (const auto& entry : g_memory.entries()) {
         g_state.memory_items.push_back(entry.key + ": " + entry.value);
@@ -602,12 +699,23 @@ int console_ui(const HardwareProfile& hw) {
     return 0;
 }
 
+void refresh_audio_waveform(const Paths& paths) {
+    g_audio_waveform.clear();
+    if (g_audio_files.empty()) return;
+    const std::string wav_path =
+        fs::join(fs::join(paths.outputs, "audio"), g_audio_files[g_audio_selection % g_audio_files.size()]);
+    g_audio_waveform = extract_wav_waveform_peaks(wav_path, 48);
+}
+
 void scan_audio(const Paths& paths, const std::string& selected = "") {
     const std::string dir = fs::join(paths.outputs, "audio");
     const auto entries = fs::list_dir(dir);
     g_audio_files.clear();
     g_audio_selection = 0;
-    if (!entries.ok()) return;
+    if (!entries.ok()) {
+        g_audio_waveform.clear();
+        return;
+    }
     for (const auto& e : *entries) {
         if (fs::extension(e) == "wav" && !fs::is_dir(fs::join(dir, e))) g_audio_files.push_back(e);
     }
@@ -620,6 +728,7 @@ void scan_audio(const Paths& paths, const std::string& selected = "") {
             }
         }
     }
+    refresh_audio_waveform(paths);
 }
 
 void load_selected_video(const Paths& paths) {
@@ -678,7 +787,11 @@ void scan_docs_and_artifacts(const Paths& paths) {
 void generate_reply(Canvas& canvas, const Paths& paths) {
     if (!g_engine) return;
     const Settings& cfg = *g_settings;
+    Credentials mcp_creds;
+    mcp_creds.load(fs::join(paths.config, "credentials.json"));
+    auto mcp_http = make_http_transport();
     ToolRegistry registry(paths, &g_memory);
+    registry.set_mcp(&g_mcp, mcp_http.get(), &mcp_creds);
     const std::string mem_prompt = cfg.memory_enabled ? g_memory.format_for_prompt() : std::string();
     const std::string sys_prompt =
         persona_system_prompt(cfg.persona, cfg.tools_enabled, mem_prompt, registry.compact_prompt_catalog());
@@ -1065,10 +1178,13 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
     if (key.empty() && !kilo)
         return show_error(Status(Code::Auth, std::string("config/credentials.json → cloud_keys → ") + provider.id));
 
-    const std::string text = ask_text(std::string("Send to ") + provider.id + " (online or /command)");
+    const std::string text = ask_text(std::string("Send to ") + provider.id + " (online or /command)", "", false,
+                                      {"/help", "/mcp list", "/cinema ", "/pdf "});
     if (text.empty()) return;
 
     ToolRegistry registry(paths, &g_memory);
+    auto mcp_http = make_http_transport();
+    registry.set_mcp(&g_mcp, mcp_http.get(), &creds);
     std::vector<std::pair<std::string, std::string>> pairs;
     for (const auto& m : g_cloud_messages) pairs.emplace_back(m.role, m.text);
     const auto slash = dispatch_slash_command(text, paths, registry, g_memory, pairs, &settings.persona);
@@ -1213,39 +1329,35 @@ void generate_offline_image(Canvas& canvas, const Paths& paths) {
     g_state.notice_tone = "success";
 }
 
-void generate_offline_video(Canvas& canvas, const Paths& paths, bool ken_burns) {
-    VideoGenRequest req;
-    if (ken_burns) {
+void generate_offline_video(Canvas& canvas, const Paths& paths, bool from_image) {
+    CinemaRequest req;
+    req.camera = g_cinema_camera;
+    req.look = g_cinema_look;
+    req.scene = g_cinema_scene;
+    if (from_image) {
         if (g_images.empty())
             return show_error(Status(Code::NotFound, "Generate or add an image in Image Studio first."));
-        req.preset = "ken_burns";
         req.source_image = fs::join(fs::join(paths.outputs, "images"), g_images[g_image_selection]);
         req.title = g_images[g_image_selection];
     } else {
-        const auto prompt = ask_text("Preset (aurora, plasma, starfield, orbit, matrix, title_card)", "aurora");
-        if (prompt.empty()) return;
-        const auto space = prompt.find(' ');
-        if (space == std::string::npos) {
-            req.preset = prompt;
-            req.title = "TegraNova Stage A";
-        } else {
-            req.preset = prompt.substr(0, space);
-            req.title = prompt.substr(space + 1);
-        }
+        const auto title = ask_text("Cinema Title / Prompt (optional)", "TEGRANOVA", false,
+                                    {"TEGRANOVA", "Cyber Switch", "Neon Shot", "Orbital"});
+        if (!title.empty()) req.title = title;
     }
     req.width = 320;
     req.height = 180;
     req.frames = 20;
     req.fps = 12;
-    g_state.notice = "Rendering Stage-A GIF89a + PNG frames …";
+    g_state.notice = "Rendering Offline Cinema (" + req.camera + " / " + req.look + ") ...";
     g_state.notice_tone = "info";
     draw_frame(canvas);
-    auto res = generate_local_video(paths, req);
+    auto res = generate_cinema_video(req, paths);
     if (!res.ok()) return show_error(res.status);
+    g_cinema_last_avi = res->avi_path;
     scan_videos(paths, fs::stem(res->gif_path));
     g_video_playing = !g_video_frames.empty();
     g_video_last_tick_ns = Clock::monotonic_ns();
-    g_state.notice = fs::basename(res->gif_path) + " (" + std::to_string(res->frames) + " frames)";
+    g_state.notice = res->summary;
     g_state.notice_tone = "success";
 }
 
@@ -1370,6 +1482,7 @@ int main(int argc, char** argv) {
     scan_models(paths);
     scan_loras(paths);
     g_memory.load(fs::join(paths.config, "memory.json"));
+    g_mcp.load(fs::join(paths.config, "mcp_servers.json"));
     scan_audio(paths);
     scan_videos(paths);
     scan_docs_and_artifacts(paths);
@@ -1417,6 +1530,7 @@ int main(int argc, char** argv) {
     }
 
     Canvas canvas(kWidth, kHeight);
+    g_modal_canvas = &canvas;
     refresh_state(hw, paths, settings);
     if (!api_boot_error.empty()) {
         g_state.notice = "API not started: " + api_boot_error;
@@ -1464,6 +1578,9 @@ int main(int argc, char** argv) {
         in.l = (down & HidNpadButton_L) != 0;
         in.r = (down & HidNpadButton_R) != 0;
         in.x = (down & HidNpadButton_X) != 0;
+        in.y = (down & HidNpadButton_Y) != 0;
+        in.zl = (down & HidNpadButton_ZL) != 0;
+        in.zr = (down & HidNpadButton_ZR) != 0;
         if (in.b && is_library_screen(g_screen) && g_library_open) {
             g_library_open = false;
             g_library_files.clear();
@@ -1503,6 +1620,11 @@ int main(int argc, char** argv) {
             if (g_screen == Screen::Video && previous_screen != Screen::Video) scan_videos(paths);
             if (g_screen == Screen::Audio && previous_screen != Screen::Audio) scan_audio(paths);
             if (g_screen == Screen::Tools && previous_screen != Screen::Tools) scan_docs_and_artifacts(paths);
+            if (g_screen == Screen::Connectors) g_connector_selection = g_state.connector_selection;
+            if (g_screen == Screen::Tools) {
+                g_viewer_open = g_state.viewer_open;
+                g_viewer_scroll = g_state.viewer_scroll;
+            }
             if (g_screen == Screen::Civitai && previous_screen != Screen::Civitai && g_civitai_rows.empty())
                 search_hub(canvas, paths, settings, false);
             dirty = true;
@@ -1517,6 +1639,9 @@ int main(int argc, char** argv) {
             dirty = true;
         }
 
+        const bool tapped_composer =
+            in.touch_down && (g_screen == Screen::Chat || g_screen == Screen::Cloud) &&
+            in.touch_x > 504.0f && in.touch_x < 1240.0f && in.touch_y >= 596.0f && in.touch_y <= 670.0f;
         if (previous_screen == g_screen && g_screen == Screen::Cloud) {
             if (down & (HidNpadButton_L | HidNpadButton_R)) select_cloud_provider(in.r);
             if (down & HidNpadButton_Y) {
@@ -1535,7 +1660,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            if (in.x) send_cloud_message(canvas, paths, settings);
+            if (in.x || tapped_composer) send_cloud_message(canvas, paths, settings);
             if (down & (HidNpadButton_ZL | HidNpadButton_ZR))
                 g_cloud_scroll = std::max(0.0f, g_cloud_scroll + ((down & HidNpadButton_ZL) ? 250.0f : -250.0f));
             if (down != 0) dirty = true;
@@ -1554,7 +1679,9 @@ int main(int argc, char** argv) {
 
         if (previous_screen == g_screen && g_screen == Screen::Video) {
             if (in.x) generate_offline_video(canvas, paths, false);
-            if (down & HidNpadButton_Y) generate_offline_video(canvas, paths, true);
+            if (in.y) generate_offline_video(canvas, paths, true);
+            if (in.zl) g_cinema_camera = next_cinema_camera(g_cinema_camera);
+            if (in.zr) g_cinema_look = next_cinema_look(g_cinema_look);
             if (in.a && !g_video_frames.empty()) {
                 g_video_playing = !g_video_playing;
                 g_video_last_tick_ns = Clock::monotonic_ns();
@@ -1568,17 +1695,44 @@ int main(int argc, char** argv) {
 
         if (previous_screen == g_screen && g_screen == Screen::Audio) {
             if (in.x) generate_offline_audio(canvas, paths, false);
-            if (down & HidNpadButton_Y) generate_offline_audio(canvas, paths, true);
+            if (in.y) generate_offline_audio(canvas, paths, true);
             if (in.a && !g_audio_files.empty()) play_selected_audio(canvas, paths);
             if ((in.l || in.r) && !g_audio_files.empty()) {
                 g_audio_selection = (g_audio_selection + (in.r ? 1 : g_audio_files.size() - 1)) % g_audio_files.size();
+                refresh_audio_waveform(paths);
             }
             if (down != 0) dirty = true;
         }
 
         if (previous_screen == g_screen && g_screen == Screen::Tools) {
-            ToolRegistry registry(paths, &g_memory);
-            if (in.x) {
+            if (g_viewer_open) {
+                dirty = true;
+            } else {
+                ToolRegistry registry(paths, &g_memory);
+                if (in.r) {
+                    std::string target;
+                    if (!g_doc_files.empty()) {
+                        target = fs::join(fs::join(paths.outputs, "documents"),
+                                          g_doc_files[g_doc_selection % g_doc_files.size()]);
+                    } else if (!g_artifact_files.empty()) {
+                        target = fs::join(fs::join(paths.outputs, "artifacts"), g_artifact_files.front());
+                    } else if (!g_audio_files.empty()) {
+                        target = fs::join(fs::join(paths.outputs, "audio"), g_audio_files.front());
+                    } else if (!g_images.empty()) {
+                        target = fs::join(fs::join(paths.outputs, "images"), g_images.front());
+                    } else {
+                        target = fs::join(paths.logs, "tegranova.log");
+                    }
+                    auto doc = load_file_for_render(target);
+                    if (doc.ok()) {
+                        g_viewer_doc = std::move(*doc);
+                        g_viewer_open = true;
+                        g_viewer_scroll = 0.0f;
+                    } else {
+                        show_error(doc.status);
+                    }
+                }
+                if (in.x) {
                 const auto text = ask_text("PDF content (Markdown)", "# TegraNova Notes\n\n- Offline PDF 1.4", true);
                 if (!text.empty()) {
                     Json args = Json::object();
@@ -1630,10 +1784,73 @@ int main(int argc, char** argv) {
                     g_state.notice_tone = exec.ok ? "success" : "danger";
                 }
             }
-            if ((in.l || in.r) && !g_doc_files.empty()) {
-                g_doc_selection = (g_doc_selection + (in.r ? 1 : g_doc_files.size() - 1)) % g_doc_files.size();
+                if ((in.l || in.r) && !g_doc_files.empty()) {
+                    g_doc_selection = (g_doc_selection + (in.r ? 1 : g_doc_files.size() - 1)) % g_doc_files.size();
+                }
             }
             if (down != 0) dirty = true;
+        }
+
+        if (previous_screen == g_screen && g_screen == Screen::Connectors) {
+            const auto& srvs = g_mcp.servers();
+            if ((in.l || in.r) && !srvs.empty()) {
+                g_connector_selection =
+                    (g_connector_selection + (in.r ? 1 : srvs.size() - 1)) % srvs.size();
+                dirty = true;
+            }
+            if (!srvs.empty()) {
+                const std::string sid = srvs[g_connector_selection % srvs.size()].id;
+                if (in.a) {
+                    const bool cur = srvs[g_connector_selection % srvs.size()].enabled;
+                    const Status st = g_mcp.set_enabled(sid, !cur);
+                    g_state.notice = st.ok() ? (sid + (!cur ? " enabled" : " disabled")) : st.message;
+                    g_state.notice_tone = st.ok() ? "success" : "danger";
+                    dirty = true;
+                } else if (in.x) {
+                    Credentials creds;
+                    creds.load(fs::join(paths.config, "credentials.json"));
+                    g_state.notice = "Syncing MCP tools for " + sid + " ...";
+                    g_state.notice_tone = "info";
+                    draw_frame(canvas);
+                    auto http = make_http_transport();
+                    auto res = g_mcp.sync_tools(sid, *http, creds);
+                    g_state.notice = res.ok() ? ("Synced " + std::to_string(res->size()) + " tools from " + sid)
+                                              : res.status.message;
+                    g_state.notice_tone = res.ok() ? "success" : "danger";
+                    dirty = true;
+                } else if (in.y) {
+                    McpServerConfig cfg = srvs[g_connector_selection % srvs.size()];
+                    const std::string new_url = ask_text("MCP Endpoint URL (HTTPS or LAN HTTP)", cfg.url);
+                    if (!new_url.empty()) {
+                        cfg.url = new_url;
+                        const Status st = g_mcp.upsert_server(cfg);
+                        g_state.notice = st.ok() ? ("Updated " + sid + " URL") : st.message;
+                        g_state.notice_tone = st.ok() ? "success" : "danger";
+                    }
+                    dirty = true;
+                } else if (in.zl) {
+                    Credentials creds;
+                    creds.load(fs::join(paths.config, "credentials.json"));
+                    const std::string tok = ask_text("Bearer / API Token for " + sid);
+                    if (!tok.empty()) {
+                        if (!creds.mcp_tokens.is_object()) creds.mcp_tokens = Json::object();
+                        creds.mcp_tokens[sid] = tok;
+                        const Status st = creds.save(fs::join(paths.config, "credentials.json"));
+                        g_state.notice = st.ok() ? ("Saved token for " + sid) : st.message;
+                        g_state.notice_tone = st.ok() ? "success" : "danger";
+                    }
+                    dirty = true;
+                }
+            }
+            if (in.zr) {
+                const auto& presets = mcp_presets();
+                const auto& p = presets[g_mcp_preset_idx % presets.size()];
+                ++g_mcp_preset_idx;
+                const Status st = g_mcp.add_preset(p.id);
+                g_state.notice = st.ok() ? ("Added MCP preset: " + p.name) : st.message;
+                g_state.notice_tone = st.ok() ? "success" : "info";
+                dirty = true;
+            }
         }
 
         if (previous_screen == g_screen && g_screen == Screen::Chat) {
@@ -1653,10 +1870,14 @@ int main(int argc, char** argv) {
                 g_chat_scroll = std::max(0.0f, g_chat_scroll + ((down & HidNpadButton_ZL) ? 250.0f : -250.0f));
                 dirty = true;
             }
-            if (down & HidNpadButton_X) {
+            if ((down & HidNpadButton_X) || tapped_composer) {
                 const std::string text = ask_text("Message or /command (/help for tools)");
                 if (!text.empty()) {
+                    Credentials mcp_creds;
+                    mcp_creds.load(fs::join(paths.config, "credentials.json"));
+                    auto mcp_http = make_http_transport();
                     ToolRegistry registry(paths, &g_memory);
+                    registry.set_mcp(&g_mcp, mcp_http.get(), &mcp_creds);
                     std::vector<std::pair<std::string, std::string>> pairs;
                     for (const auto& m : g_chat) pairs.emplace_back(m.role, m.text);
                     const auto slash = dispatch_slash_command(text, paths, registry, g_memory, pairs, &settings.persona);
@@ -1687,6 +1908,13 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (g_screen == Screen::Settings && (in.left || in.right)) {
+            settings.use_builtin_keyboard = !settings.use_builtin_keyboard;
+            save_settings(settings, paths);
+            g_state.notice = settings.use_builtin_keyboard ? "Keyboard: Built-in Pop-Up VKB" : "Keyboard: System swkbd";
+            g_state.notice_tone = "info";
+            dirty = true;
+        }
         if (g_screen == Screen::Settings && (down & HidNpadButton_X)) {
             api_toggle(paths, settings);
             dirty = true;

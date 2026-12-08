@@ -48,6 +48,7 @@ struct Settings {
     bool memory_enabled = true;
     std::string persona = "agent";
     bool show_thinking = false;
+    bool use_builtin_keyboard = true;
 
     Json extra = Json::object();
 
@@ -67,6 +68,7 @@ struct Credentials {
     std::string api_token;  // bearer token for the local API; generated on first enable
     std::string gemini_api_key;
     Json cloud_keys = Json::object();  // provider ID to API key
+    Json mcp_tokens = Json::object();  // MCP server ID to bearer token / key
     bool hf_token_set() const { return !hf_token.empty(); }
     bool civitai_token_set() const { return !civitai_token.empty(); }
     Status load(const std::string& path);

@@ -29,6 +29,7 @@ enum class Screen : int {
     Video,
     Audio,
     Tools,
+    Connectors,
     HuggingFace,
     Civitai,
     Models,
@@ -104,6 +105,18 @@ struct UiLogRow {
     std::string message;
 };
 
+struct UiConnectorRow {
+    std::string id;
+    std::string name;
+    std::string url;
+    std::string preset;
+    std::string status;
+    bool enabled = false;
+    bool has_token = false;
+    size_t tool_count = 0;
+    std::vector<std::string> tool_names;
+};
+
 struct UiStat {
     std::string label;
     std::string value;
@@ -172,12 +185,24 @@ struct UiState {
     size_t video_frame_index = 0;
     size_t video_frame_count = 0;
     bool video_playing = false;
+    std::string cinema_camera = "bullet_time";
+    std::string cinema_look = "teal_orange";
+    std::string cinema_scene = "cyber_grid";
+    std::string cinema_last_avi;
     std::vector<std::string> audio_files;
     size_t audio_selection = 0;
     bool audio_playing = false;
+    std::vector<float> audio_waveform_peaks;
     std::vector<std::string> doc_files;
     size_t doc_selection = 0;
     std::vector<std::string> artifact_files;
+    bool viewer_open = false;
+    float viewer_scroll = 0.0f;
+    const struct RenderedDocument* viewer_doc = nullptr;
+    std::vector<UiConnectorRow> connectors;
+    size_t connector_selection = 0;
+    bool use_builtin_keyboard = true;
+    class VirtualKeyboard* vkb = nullptr;
     std::vector<std::string> memory_items;
     std::string persona = "agent";
     std::string compute_mode = "CPU";
@@ -239,7 +264,8 @@ struct InputState {
     bool touch_down = false, touch_up = false;
     float touch_x = 0.0f, touch_y = 0.0f;
     bool l = false, r = false;
-    bool x = false;
+    bool x = false, y = false;
+    bool zl = false, zr = false;
 };
 
 class UiRenderer {
@@ -265,6 +291,7 @@ private:
     void draw_video(Canvas& c);
     void draw_audio(Canvas& c);
     void draw_tools(Canvas& c);
+    void draw_connectors(Canvas& c);
     void draw_hub(Canvas& c, bool civitai);
     void draw_models(Canvas& c);
     void draw_downloads(Canvas& c);

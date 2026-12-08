@@ -26,6 +26,7 @@ const char* translate_ui(Lang lang, const char* english, const char* german) {
         {"Images", "Görseller"}, {"Image", "Görsel"}, {"Image Studio", "Görsel stüdyosu"},
         {"Video Studio", "Video stüdyosu"}, {"Audio", "Ses"}, {"Audio Studio", "Ses stüdyosu"},
         {"Tools", "Araçlar"}, {"Tools & Docs", "Araçlar ve Belgeler"},
+        {"Connectors", "Bağlayıcılar"}, {"MCP Connectors", "MCP Bağlayıcılar"},
         {"Models", "Modeller"}, {"Installed", "Yüklü modeller"},
         {"Installed Models", "Yüklü modeller"}, {"Download Manager", "İndirme yöneticisi"},
         {"Downloads", "İndirmeler"}, {"Extensions", "Uzantılar"}, {"Settings", "Ayarlar"},

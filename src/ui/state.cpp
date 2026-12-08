@@ -12,6 +12,7 @@
 #include "tn/fs.hpp"
 #include "tn/hybrid.hpp"
 #include "tn/log.hpp"
+#include "tn/mcp.hpp"
 #include "tn/memory.hpp"
 #include "tn/memory_store.hpp"
 #include "tn/sha256.hpp"
@@ -196,6 +197,7 @@ UiState build_ui_state(const UiStateInput& in) {
         s.tools_enabled = in.settings->tools_enabled;
         s.memory_enabled = in.settings->memory_enabled;
         s.show_thinking = in.settings->show_thinking;
+        s.use_builtin_keyboard = in.settings->use_builtin_keyboard;
     }
     s.api_running = in.api_running;
     if (in.hw) {
@@ -355,6 +357,25 @@ UiState build_ui_state(const UiStateInput& in) {
         if (mem.load(fs::join(in.paths->config, "memory.json")).ok()) {
             for (const auto& entry : mem.entries()) {
                 s.memory_items.push_back(entry.key + ": " + entry.value);
+            }
+        }
+        McpManager mcp;
+        Credentials creds;
+        creds.load(fs::join(in.paths->config, "credentials.json"));
+        if (mcp.load(fs::join(in.paths->config, "mcp_servers.json")).ok()) {
+            for (const auto& srv : mcp.servers()) {
+                UiConnectorRow row;
+                row.id = srv.id;
+                row.name = srv.name;
+                row.url = srv.url;
+                row.preset = srv.preset;
+                row.status = srv.last_status;
+                row.enabled = srv.enabled;
+                row.has_token = creds.mcp_tokens.is_object() && creds.mcp_tokens.contains(srv.id) &&
+                                !creds.mcp_tokens[srv.id].as_string("").empty();
+                row.tool_count = srv.cached_tools.size();
+                for (const auto& t : srv.cached_tools) row.tool_names.push_back(t.name);
+                s.connectors.push_back(std::move(row));
             }
         }
         if (!s.models.empty() && !s.model_loaded) {

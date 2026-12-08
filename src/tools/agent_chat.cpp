@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "tn/fs.hpp"
+#include "tn/mcp.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
 
@@ -169,6 +170,7 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
             "/md-chat         - Export current chat to Markdown\n"
             "/img <prompt>    - Generate offline procedural PNG\n"
             "/vid <preset>    - Generate Stage-A GIF + PNG frames\n"
+            "/cinema <cam> [look] [title] - Render offline Cinema AVI + GIF\n"
             "/audio <mode>    - Generate WAV (melody|sfx|ambient|speech)\n"
             "/lua <code>      - Run sandboxed Lua 5.4\n"
             "/calc <expr>     - Evaluate scientific math\n"
@@ -176,8 +178,99 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
             "/ls | /read <p> | /write <p> <txt> | /artifact <f> <txt>\n"
             "/persona [name]  - Switch persona (agent/coder/planner/creative/fast)\n"
             "/plan <goal>     - Draft structured step-by-step plan via LLM\n"
+            "/mcp [list|add|enable|disable|sync|call] - Manage & run MCP connectors\n"
             "/tools           - List all active agent tools";
         res.notice = "Displayed slash command reference.";
+        return res;
+    }
+
+    if (cmd == "/mcp") {
+        McpManager* mgr = registry.mcp();
+        if (!mgr) {
+            res.response_text = "MCP Manager unavailable.";
+            return res;
+        }
+        std::string sub, rest;
+        split_first_word(arg, &sub, &rest);
+        const std::string lsub = to_lower(sub);
+        if (lsub.empty() || lsub == "list") {
+            res.response_text = mgr->summary();
+            res.notice = "Listed MCP connectors.";
+            return res;
+        }
+        if (lsub == "add") {
+            std::string id, url_and_preset;
+            split_first_word(rest, &id, &url_and_preset);
+            std::string url, preset;
+            split_first_word(url_and_preset, &url, &preset);
+            if (id.empty() || url.empty()) {
+                res.response_text = "Usage: /mcp add <id> <url> [preset]";
+                return res;
+            }
+            McpServerConfig cfg;
+            cfg.id = id;
+            cfg.name = id;
+            cfg.url = url;
+            cfg.preset = preset.empty() ? "custom" : preset;
+            const Status st = mgr->upsert_server(cfg);
+            if (st.ok()) registry.refresh_mcp_specs();
+            res.response_text = st.ok() ? ("Added MCP server '" + id + "' -> " + url) : ("Error: " + st.message);
+            res.notice = res.response_text;
+            return res;
+        }
+        if (lsub == "enable" || lsub == "disable") {
+            const bool en = (lsub == "enable");
+            const Status st = mgr->set_enabled(rest, en);
+            if (st.ok()) registry.refresh_mcp_specs();
+            res.response_text = st.ok() ? ("MCP '" + rest + "' " + (en ? "enabled." : "disabled.")) : ("Error: " + st.message);
+            res.notice = res.response_text;
+            return res;
+        }
+        if (lsub == "sync") {
+            HttpTransport* http = registry.mcp_http();
+            if (!http) {
+                res.response_text = "MCP HTTP transport unavailable (offline).";
+                return res;
+            }
+            Credentials empty_creds;
+            const Credentials& c = registry.mcp_creds() ? *registry.mcp_creds() : empty_creds;
+            auto tools = mgr->sync_tools(rest, *http, c);
+            if (!tools.ok()) {
+                res.response_text = "MCP sync error: " + tools.status.message;
+                return res;
+            }
+            registry.refresh_mcp_specs();
+            res.response_text = "Synced " + std::to_string(tools->size()) + " tools from MCP '" + rest + "'.";
+            res.notice = res.response_text;
+            return res;
+        }
+        if (lsub == "call") {
+            std::string sid, t_and_args;
+            split_first_word(rest, &sid, &t_and_args);
+            std::string tname, jstr;
+            split_first_word(t_and_args, &tname, &jstr);
+            if (sid.empty() || tname.empty()) {
+                res.response_text = "Usage: /mcp call <server_id> <tool_name> [json_args]";
+                return res;
+            }
+            HttpTransport* http = registry.mcp_http();
+            if (!http) {
+                res.response_text = "MCP HTTP transport unavailable (offline).";
+                return res;
+            }
+            Json jargs = Json::object();
+            if (!jstr.empty()) {
+                auto parsed = Json::parse(jstr);
+                if (parsed.ok() && parsed->is_object()) jargs = std::move(*parsed);
+            }
+            Credentials empty_creds;
+            const Credentials& c = registry.mcp_creds() ? *registry.mcp_creds() : empty_creds;
+            auto out = mgr->call_tool(sid, tname, jargs, *http, c);
+            res.response_text = out.ok() ? *out : ("MCP error: " + out.status.message);
+            res.notice = out.ok() ? ("MCP call " + tname + " ok.") : out.status.message;
+            return res;
+        }
+        res.response_text = "Usage: /mcp [list|add|enable|disable|sync|call]";
         return res;
     }
 
@@ -302,6 +395,23 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
         args["title"] = is_preset ? (rest.empty() ? std::string("TegraNova") : rest)
                                   : (arg.empty() ? std::string("TegraNova") : arg);
         const auto exec = registry.execute("generate_video", args, chat_history.size());
+        res.response_text = exec.output;
+        res.created_file = exec.created_file;
+        res.notice = exec.output;
+        return res;
+    }
+
+    if (cmd == "/cinema") {
+        std::string cam, rest, look, title;
+        split_first_word(arg, &cam, &rest);
+        split_first_word(rest, &look, &title);
+        Json args = Json::object();
+        args["camera"] = cam.empty() ? std::string("bullet_time") : to_lower(cam);
+        args["look"] = look.empty() ? std::string("teal_orange") : to_lower(look);
+        args["scene"] = "cyber_grid";
+        args["title"] = title;
+        args["frames"] = 16;
+        const auto exec = registry.execute("generate_cinema_video", args, chat_history.size());
         res.response_text = exec.output;
         res.created_file = exec.created_file;
         res.notice = exec.output;

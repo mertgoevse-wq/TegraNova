@@ -10,7 +10,9 @@
 #include <string>
 #include <vector>
 
+#include "tn/cinema.hpp"
 #include "tn/fs.hpp"
+#include "tn/mcp.hpp"
 #include "tn/media.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
@@ -317,6 +319,34 @@ ToolRegistry::ToolRegistry(const Paths& paths, MemoryStore* memory) : paths_(pat
     register_defaults();
 }
 
+void ToolRegistry::set_mcp(McpManager* mcp, HttpTransport* http, const Credentials* creds) {
+    mcp_ = mcp;
+    mcp_http_ = http;
+    mcp_creds_ = creds;
+    refresh_mcp_specs();
+}
+
+void ToolRegistry::refresh_mcp_specs() {
+    register_defaults();
+    mcp_bindings_.clear();
+    if (!mcp_) return;
+    for (const auto& srv : mcp_->servers()) {
+        if (!srv.enabled) continue;
+        const std::string sid = sanitize_mcp_ident(srv.id);
+        for (const auto& t : srv.cached_tools) {
+            const std::string tid = sanitize_mcp_ident(t.name);
+            if (sid.empty() || tid.empty()) continue;
+            std::string full = "mcp_" + sid + "_" + tid;
+            if (has_tool(full)) continue;
+            ToolSpec spec = t;
+            spec.name = full;
+            spec.description = "[MCP:" + srv.id + "] " + t.description;
+            specs_.push_back(std::move(spec));
+            mcp_bindings_.push_back({full, srv.id, t.name});
+        }
+    }
+}
+
 void ToolRegistry::register_defaults() {
     specs_ = {
         {"generate_pdf", "Render Markdown text into a multi-page PDF 1.4 file under outputs/documents/.",
@@ -330,6 +360,18 @@ void ToolRegistry::register_defaults() {
          "Generate an offline Stage-A GIF89a + PNG frame sequence under outputs/videos/.",
          make_schema({{"preset", "string"}, {"title", "string"}, {"source_image", "string"}, {"frames", "integer"},
                       {"fps", "integer"}})},
+        {"generate_cinema_video",
+         "Render Higgsfield-style offline Cinema video (.avi MJPEG + .gif + PNG) with virtual camera & LUT look.",
+         make_schema({{"camera", "string"},
+                      {"look", "string"},
+                      {"scene", "string"},
+                      {"title", "string"},
+                      {"source_image", "string"},
+                      {"end_image", "string"},
+                      {"frames", "integer"},
+                      {"fps", "integer"},
+                      {"width", "integer"},
+                      {"height", "integer"}})},
         {"generate_audio",
          "Synthesize an offline 16-bit WAV file (modes: melody, sfx, ambient, speech).",
          make_schema({{"mode", "string"}, {"content", "string"}, {"waveform", "string"}, {"duration_s", "number"}},
@@ -352,6 +394,7 @@ void ToolRegistry::register_defaults() {
         {"memory_delete", "Delete a saved memory by key or id.", make_schema({{"key", "string"}}, {"key"})},
         {"save_artifact", "Save code, markdown, html, json, or csv under outputs/artifacts/.",
          make_schema({{"filename", "string"}, {"content", "string"}, {"kind", "string"}}, {"filename", "content"})},
+        {"mcp_list_connectors", "List configured MCP connectors and cached external tools.", make_schema({})},
         {"chat_message_count", "Count messages in the active chat session.", make_schema({})},
     };
 }
@@ -436,6 +479,43 @@ ToolExecution ToolRegistry::execute(const std::string& name, const Json& args, s
         exec.data["frames"] = res->frames;
         exec.output = "Video created: " + fs::basename(res->gif_path) + " (" + std::to_string(res->frames) +
                       " frames @ " + std::to_string(res->fps) + " fps)";
+        return exec;
+    }
+
+    if (name == "generate_cinema_video") {
+        CinemaRequest req;
+        req.camera = args["camera"].as_string("bullet_time");
+        req.look = args["look"].as_string("teal_orange");
+        req.scene = args["scene"].as_string("cyber_grid");
+        req.title = args["title"].as_string("");
+        req.subject = args["subject"].as_string("");
+        req.action = args["action"].as_string("");
+        req.width = static_cast<int>(args["width"].as_int(320));
+        req.height = static_cast<int>(args["height"].as_int(180));
+        req.frames = static_cast<int>(args["frames"].as_int(24));
+        req.fps = static_cast<int>(args["fps"].as_int(12));
+        req.lens_mm = static_cast<int>(args["lens_mm"].as_int(35));
+        req.seed = args["seed"].as_uint(42);
+        const std::string src_rel = args["source_image"].as_string("");
+        if (!src_rel.empty()) {
+            auto safe_img = resolve_sandbox_path(fs::join(paths_.outputs, "images"), src_rel);
+            if (!safe_img.ok()) return fail_exec(safe_img.status.message);
+            req.source_image = *safe_img;
+        }
+        const std::string end_rel = args["end_image"].as_string("");
+        if (!end_rel.empty()) {
+            auto safe_end = resolve_sandbox_path(fs::join(paths_.outputs, "images"), end_rel);
+            if (!safe_end.ok()) return fail_exec(safe_end.status.message);
+            req.end_image = *safe_end;
+        }
+        auto res = generate_cinema_video(req, paths_);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.created_file = res->avi_path;
+        exec.data["avi_path"] = res->avi_path;
+        exec.data["gif_path"] = res->gif_path;
+        exec.data["frames_dir"] = res->frames_dir;
+        exec.data["frames"] = res->frame_count;
+        exec.output = res->summary;
         return exec;
     }
 
@@ -594,10 +674,33 @@ ToolExecution ToolRegistry::execute(const std::string& name, const Json& args, s
         return exec;
     }
 
+    if (name == "mcp_list_connectors") {
+        if (!mcp_) {
+            exec.output = "MCP Manager not attached.";
+            return exec;
+        }
+        exec.output = mcp_->summary();
+        return exec;
+    }
+
     if (name == "chat_message_count") {
         exec.output = std::to_string(chat_message_count);
         exec.data["count"] = static_cast<uint64_t>(chat_message_count);
         return exec;
+    }
+
+    for (const auto& b : mcp_bindings_) {
+        if (b.full_name == name) {
+            if (!mcp_ || !mcp_http_) return fail_exec("MCP HTTP transport unavailable (offline).");
+            Credentials empty_creds;
+            const Credentials& c = mcp_creds_ ? *mcp_creds_ : empty_creds;
+            auto res = mcp_->call_tool(b.server_id, b.tool_name, args, *mcp_http_, c);
+            if (!res.ok()) return fail_exec(res.status.message);
+            exec.output = std::move(*res);
+            exec.data["mcp_server"] = b.server_id;
+            exec.data["mcp_tool"] = b.tool_name;
+            return exec;
+        }
     }
 
     return fail_exec("Unknown tool: " + name);
@@ -619,21 +722,28 @@ Json ToolRegistry::openai_tools_schema() const {
 }
 
 std::string ToolRegistry::compact_prompt_catalog() const {
-    return "Tools (use <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call>):\n"
-           "generate_pdf(filename,title,markdown)\n"
-           "generate_image(prompt,preset)\n"
-           "generate_video(preset,title,frames,fps)\n"
-           "generate_audio(mode,content,duration_s)\n"
-           "run_lua(code)\n"
-           "calculate(expression)\n"
-           "workspace_list(area,subdir)\n"
-           "workspace_read(path)\n"
-           "workspace_write(path,content)\n"
-           "workspace_search(query)\n"
-           "memory_save(key,value)\n"
-           "memory_list()\n"
-           "memory_delete(key)\n"
-           "save_artifact(filename,content,kind)";
+    std::string out =
+        "Tools (use <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call>):\n"
+        "generate_pdf(filename,title,markdown)\n"
+        "generate_image(prompt,preset)\n"
+        "generate_video(preset,title,frames,fps)\n"
+        "generate_cinema_video(camera,look,scene,title,frames,fps)\n"
+        "generate_audio(mode,content,duration_s)\n"
+        "run_lua(code)\n"
+        "calculate(expression)\n"
+        "workspace_list(area,subdir)\n"
+        "workspace_read(path)\n"
+        "workspace_write(path,content)\n"
+        "workspace_search(query)\n"
+        "memory_save(key,value)\n"
+        "memory_list()\n"
+        "memory_delete(key)\n"
+        "save_artifact(filename,content,kind)\n"
+        "mcp_list_connectors()";
+    for (size_t i = 0; i < mcp_bindings_.size() && i < 12; ++i) {
+        out += "\n" + mcp_bindings_[i].full_name + "(...)";
+    }
+    return out;
 }
 
 }  // namespace tn

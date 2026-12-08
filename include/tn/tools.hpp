@@ -14,6 +14,10 @@
 
 namespace tn {
 
+class HttpTransport;
+class McpManager;
+struct Credentials;
+
 // Validates that `relative` is a safe relative path (no '..', no leading slash,
 // no drive colon, no control chars, <= 180 chars) and resolves it under `base_dir`.
 Result<std::string> resolve_sandbox_path(const std::string& base_dir, const std::string& relative);
@@ -39,6 +43,12 @@ class ToolRegistry {
 public:
     ToolRegistry(const Paths& paths, MemoryStore* memory = nullptr);
 
+    void set_mcp(McpManager* mcp, HttpTransport* http = nullptr, const Credentials* creds = nullptr);
+    void refresh_mcp_specs();
+    McpManager* mcp() const { return mcp_; }
+    HttpTransport* mcp_http() const { return mcp_http_; }
+    const Credentials* mcp_creds() const { return mcp_creds_; }
+
     const std::vector<ToolSpec>& specs() const { return specs_; }
     bool has_tool(const std::string& name) const;
 
@@ -55,6 +65,15 @@ private:
 
     Paths paths_;
     MemoryStore* memory_ = nullptr;
+    McpManager* mcp_ = nullptr;
+    HttpTransport* mcp_http_ = nullptr;
+    const Credentials* mcp_creds_ = nullptr;
+    struct McpBinding {
+        std::string full_name;
+        std::string server_id;
+        std::string tool_name;
+    };
+    std::vector<McpBinding> mcp_bindings_;
     std::vector<ToolSpec> specs_;
 };
 

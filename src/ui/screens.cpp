@@ -5,8 +5,10 @@
 #include <cstdio>
 
 #include "tn/fs.hpp"
-#include "tn/ui.hpp"
+#include "tn/renderers.hpp"
 #include "tn/studio_image.hpp"
+#include "tn/ui.hpp"
+#include "tn/vkb.hpp"
 
 namespace tn {
 namespace {
@@ -21,6 +23,32 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
     width_ = width;
     height_ = height;
     scale_ = std::clamp(height_ / 720.0f, 0.75f, 1.75f);
+    if (state_.vkb && state_.vkb->is_open()) {
+        return state_.vkb->handle_input(in, width_, height_);
+    }
+    if (state_.screen == Screen::Tools && state_.viewer_open) {
+        if (in.b) {
+            state_.viewer_open = false;
+            return true;
+        }
+        if (in.zl || in.up) {
+            state_.viewer_scroll = std::max(0.0f, state_.viewer_scroll - S(160.0f));
+            return true;
+        }
+        if (in.zr || in.down) {
+            const float max_s = state_.viewer_doc ? std::max(0.0f, state_.viewer_doc->content_height - S(300.0f)) : 800.0f;
+            state_.viewer_scroll = std::min(max_s, state_.viewer_scroll + S(160.0f));
+            return true;
+        }
+        if (in.touch_down) {
+            const Rect area = content_area();
+            const Rect close_btn{area.right() - S(114.0f), area.y + S(12.0f), S(96.0f), S(28.0f)};
+            if (close_btn.contains(in.touch_x, in.touch_y)) {
+                state_.viewer_open = false;
+                return true;
+            }
+        }
+    }
     if (state_.screen == Screen::Dashboard && in.x) {
         state_.screen = Screen::Setup;
         state_.setup_page = 0;
@@ -108,9 +136,20 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
             state_.exit_requested = true;
             return true;
         }
+        if (state_.screen == Screen::Connectors && !state_.connectors.empty()) {
+            const Rect area = content_area();
+            const Rect list{area.x, area.y, area.w * 0.56f, area.h};
+            if (list.contains(in.touch_x, in.touch_y) && in.touch_y >= list.y + S(44.0f)) {
+                const size_t idx = static_cast<size_t>((in.touch_y - (list.y + S(44.0f))) / S(56.0f));
+                if (idx < state_.connectors.size() && state_.connector_selection != idx) {
+                    state_.connector_selection = idx;
+                    return true;
+                }
+            }
+        }
         if (state_.screen == Screen::Dashboard) {
             const auto area = content_area();
-            const Rect library{area.x + S(28.0f), area.y + S(193.0f), S(225.0f), S(42.0f)};
+            const Rect library{area.x + S(26.0f), area.y + S(170.0f), S(225.0f), S(40.0f)};
             const Rect models{library.x + S(237.0f), library.y, S(190.0f), library.h};
             const Rect setup{library.x + S(439.0f), library.y, S(172.0f), library.h};
             if (library.contains(in.touch_x, in.touch_y)) state_.screen = Screen::HuggingFace;
@@ -118,6 +157,16 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
             else if (setup.contains(in.touch_x, in.touch_y)) {
                 state_.setup_page = 0;
                 state_.screen = Screen::Setup;
+            }
+            const float tile_gap = S(12.0f);
+            const float tiles_y = area.y + S(242.0f);
+            const float tile_w = (area.w - tile_gap * 5.0f) / 6.0f;
+            const float tile_h = S(108.0f);
+            const Screen targets[6] = {Screen::Chat, Screen::Video, Screen::Image, Screen::Audio,
+                                       Screen::Connectors, Screen::Tools};
+            for (int i = 0; i < 6; ++i) {
+                const Rect tr{area.x + static_cast<float>(i) * (tile_w + tile_gap), tiles_y, tile_w, tile_h};
+                if (tr.contains(in.touch_x, in.touch_y)) state_.screen = targets[i];
             }
             if (state_.screen != Screen::Dashboard) return true;
         }
@@ -128,12 +177,12 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
             size_t index = 0;
             // Section labels precede each group; the per-group counts mirror draw_sidebar().
             const int groups = state_.simple_mode ? 2 : 3;
-            const float sec_step = S(16.0f);
-            const float item_h = state_.simple_mode ? S(30.0f) : S(26.0f);
-            const float item_step = state_.simple_mode ? S(32.0f) : S(28.0f);
+            const float sec_step = state_.simple_mode ? S(16.0f) : S(15.0f);
+            const float item_h = state_.simple_mode ? S(30.0f) : S(25.0f);
+            const float item_step = state_.simple_mode ? S(32.0f) : S(27.0f);
             for (int g = 0; g < groups && index < screens.size(); ++g) {
                 y += sec_step;  // section label
-                const int per_group = state_.simple_mode ? (g == 0 ? 8 : 1) : (g == 0 ? 7 : (g == 1 ? 6 : 4));
+                const int per_group = state_.simple_mode ? (g == 0 ? 9 : 1) : (g == 0 ? 8 : (g == 1 ? 6 : 4));
                 for (int i = 0; i < per_group && index < screens.size(); ++i, ++index) {
                     const Rect r{S(14.0f), y, sidebar_w - S(26.0f), item_h};
                     if (in.touch_y >= r.y && in.touch_y < r.bottom()) {
@@ -266,44 +315,53 @@ void UiRenderer::draw_image(Canvas& c) {
 
 void UiRenderer::draw_video(Canvas& c) {
     const Rect area = content_area();
-    const Rect controls{area.x, area.y, S(310.0f), area.h};
+    const Rect controls{area.x, area.y, S(330.0f), area.h};
     const Rect stage{controls.right() + S(16.0f), area.y, area.w - controls.w - S(16.0f), area.h};
     card(c, controls);
     card(c, stage);
 
-    const Rect heading{controls.x + S(18.0f), controls.y + S(20.0f), controls.w - S(36.0f), S(28.0f)};
-    title(c, heading, T("Video Studio", "Videostudio"), 20.0f);
-    badge(c, Rect{controls.right() - S(116.0f), controls.y + S(20.0f), S(98.0f), S(20.0f)}, "STAGE A", 1);
-    paragraph(c, Rect{heading.x, heading.bottom() + S(10.0f), heading.w, S(72.0f)},
-              T("Generates looping GIF89a + PNG frame sequences offline under outputs/videos & outputs/frames.",
-                "Erzeugt offline GIF89a-Loops & PNG-Frame-Sequenzen unter outputs/videos & outputs/frames."),
-              theme_.muted, S(11.5f));
+    const Rect heading{controls.x + S(18.0f), controls.y + S(18.0f), controls.w - S(36.0f), S(28.0f)};
+    title(c, heading, T("Cinema Studio", "Kino-Studio"), 20.0f);
+    badge(c, Rect{controls.right() - S(116.0f), controls.y + S(18.0f), S(98.0f), S(20.0f)}, "CINEMA AVI", 5);
+    paragraph(c, Rect{heading.x, heading.bottom() + S(6.0f), heading.w, S(54.0f)},
+              T("Higgsfield-style offline 2.5D camera kinematics, LUT looks & MJPEG .avi + .gif.",
+                "Higgsfield-Style Offline-Kamera-Kinematik, LUT-Looks & MJPEG-.avi + .gif."),
+              theme_.muted, S(11.0f));
 
-    const Rect btn_gen{heading.x, controls.y + S(124.0f), heading.w, S(36.0f)};
-    button(c, btn_gen, T("X  Generate animation (GIF)", "X  Animation erzeugen (GIF)"), true);
-    const Rect btn_kb{heading.x, btn_gen.bottom() + S(10.0f), heading.w, S(36.0f)};
-    button(c, btn_kb, T("Y  Ken Burns from image", "Y  Ken Burns aus Bild"), false);
-    const Rect btn_play{heading.x, btn_kb.bottom() + S(10.0f), heading.w, S(36.0f)};
+    // Active MCSLA chips
+    const Rect cam_chip{heading.x, controls.y + S(92.0f), heading.w, S(24.0f)};
+    chip(c, cam_chip, "ZL  Camera: " + state_.cinema_camera, true, false);
+    const Rect look_chip{heading.x, cam_chip.bottom() + S(6.0f), heading.w, S(24.0f)};
+    chip(c, look_chip, "ZR  Look: " + state_.cinema_look + "  ·  " + state_.cinema_scene, false, false);
+
+    const Rect btn_gen{heading.x, look_chip.bottom() + S(12.0f), heading.w, S(36.0f)};
+    button(c, btn_gen, T("X  Render Cinema (.avi + .gif)", "X  Kino-Video rendern (.avi/.gif)"), true);
+    const Rect btn_kb{heading.x, btn_gen.bottom() + S(8.0f), heading.w, S(34.0f)};
+    button(c, btn_kb, T("Y  Animate Gallery Image", "Y  Galeriebild animieren"), false);
+    const Rect btn_play{heading.x, btn_kb.bottom() + S(8.0f), heading.w, S(34.0f)};
     button(c, btn_play,
            state_.video_playing ? T("A  Pause preview", "A  Vorschau pausieren")
                                 : T("A  Play preview", "A  Vorschau abspielen"),
            false, !state_.video_clips.empty());
 
-    section_label(c, Rect{heading.x, btn_play.bottom() + S(18.0f), heading.w, S(12.0f)},
+    section_label(c, Rect{heading.x, btn_play.bottom() + S(14.0f), heading.w, S(12.0f)},
                   T("CLIPS (L / R)", "CLIPS (L / R)"));
-    float ly = btn_play.bottom() + S(36.0f);
+    float ly = btn_play.bottom() + S(32.0f);
     if (state_.video_clips.empty()) {
         c.text(font_, T("No clips generated yet.", "Noch keine Clips erstellt."), heading.x, ly, S(11.0f),
                theme_.faint);
     } else {
-        const size_t page = std::max<size_t>(1, static_cast<size_t>((controls.bottom() - S(16.0f) - ly) / S(28.0f)));
+        const size_t page = std::max<size_t>(1, static_cast<size_t>((controls.bottom() - S(16.0f) - ly) / S(27.0f)));
         const size_t first = (state_.video_selection / page) * page;
         for (size_t i = first; i < std::min(state_.video_clips.size(), first + page); ++i) {
             const Rect r{heading.x - S(4.0f), ly, heading.w + S(8.0f), S(24.0f)};
-            if (i == state_.video_selection) c.fill_round_rect(r, S(6.0f), theme_.surface_hi);
-            c.text(font_, font_.ellipsize(state_.video_clips[i], S(11.0f), r.w - S(12.0f)), r.x + S(8.0f),
+            if (i == state_.video_selection) {
+                c.fill_round_rect(r, S(6.0f), theme_.surface_hi);
+                c.fill_rect(Rect{r.x + S(2.0f), r.y + S(4.0f), S(3.0f), r.h - S(8.0f)}, theme_.teal);
+            }
+            c.text(font_, font_.ellipsize(state_.video_clips[i], S(11.0f), r.w - S(16.0f)), r.x + S(10.0f),
                    r.y + S(5.0f), S(11.0f), i == state_.video_selection ? theme_.text : theme_.muted);
-            ly += S(28.0f);
+            ly += S(27.0f);
         }
     }
 
@@ -313,22 +371,22 @@ void UiRenderer::draw_video(Canvas& c) {
     if (state_.video_preview) {
         draw_studio_image(c, *state_.video_preview, media.inset(S(6.0f)));
     } else {
-        empty_state(c, media, T("Stage-A Frame Preview", "Stage-A Frame-Vorschau"),
-                    T("Press X to generate a procedural animation or Y to animate an image from your gallery.",
-                      "Drücke X für eine prozedurale Animation oder Y für Ken-Burns auf einem Galeriebild."));
+        empty_state(c, media, T("Offline Cinema Stage (2.5D + AVI/GIF)", "Offline Kino-Stage (2.5D + AVI/GIF)"),
+                    T("Cycle Camera (ZL) & Look (ZR), then press X for procedural 3D Cinema or Y to animate an image.",
+                      "Wähle Kamera (ZL) & Look (ZR), drücke X für 3D-Kino oder Y zum Animieren eines Bildes."));
     }
     const std::string clip_label =
         state_.video_clips.empty()
             ? T("No clip selected", "Kein Clip gewählt")
             : state_.video_clips[std::min(state_.video_selection, state_.video_clips.size() - 1)];
-    c.text(font_, font_.ellipsize(clip_label, S(13.0f), preview.w - S(180.0f)), preview.x,
+    c.text(font_, font_.ellipsize(clip_label, S(13.0f), preview.w - S(190.0f)), preview.x,
            preview.bottom() - S(32.0f), S(13.0f), theme_.text);
     const std::string frame_info =
         state_.video_frame_count > 0
-            ? ("Frame " + std::to_string(state_.video_frame_index + 1) + " / " + std::to_string(state_.video_frame_count))
+            ? ("Frame " + std::to_string(state_.video_frame_index + 1) + "/" + std::to_string(state_.video_frame_count))
             : "0 frames";
-    badge(c, Rect{preview.right() - S(168.0f), preview.bottom() - S(34.0f), S(168.0f), S(24.0f)}, frame_info,
-          state_.video_playing ? 2 : 1);
+    badge(c, Rect{preview.right() - S(176.0f), preview.bottom() - S(34.0f), S(176.0f), S(24.0f)},
+          frame_info + " · " + state_.cinema_camera, state_.video_playing ? 2 : 1);
 }
 
 void UiRenderer::draw_audio(Canvas& c) {
@@ -365,15 +423,20 @@ void UiRenderer::draw_audio(Canvas& c) {
                   T("GENERATED AUDIO (outputs/audio/)", "ERZEUGTE AUDIODATEIEN (outputs/audio/)"));
     const Rect wave_box{tracks.x + S(18.0f), tracks.bottom() - S(96.0f), tracks.w - S(36.0f), S(74.0f)};
     c.fill_round_rect(wave_box, S(10.0f), theme_.bg);
-    const int bars = 32;
+    const size_t bars = state_.audio_waveform_peaks.empty() ? 48 : state_.audio_waveform_peaks.size();
     const float bw = (wave_box.w - S(24.0f)) / static_cast<float>(bars);
-    for (int i = 0; i < bars; ++i) {
-        const float phase = static_cast<float>(i + state_.audio_selection * 5) * 0.45f;
-        const float h_frac = state_.audio_files.empty() ? 0.15f : (0.25f + 0.65f * std::fabs(std::sin(phase)));
+    for (size_t i = 0; i < bars; ++i) {
+        float h_frac = 0.14f;
+        if (!state_.audio_waveform_peaks.empty()) {
+            h_frac = std::clamp(state_.audio_waveform_peaks[i], 0.08f, 1.0f);
+        } else if (!state_.audio_files.empty()) {
+            const float phase = static_cast<float>(i + state_.audio_selection * 5) * 0.45f;
+            h_frac = 0.25f + 0.65f * std::fabs(std::sin(phase));
+        }
         const float bh = (wave_box.h - S(18.0f)) * h_frac;
-        const Rect bar{wave_box.x + S(12.0f) + static_cast<float>(i) * bw + bw * 0.2f,
-                       wave_box.cy() - bh * 0.5f, std::max(S(3.0f), bw * 0.6f), bh};
-        c.fill_round_rect(bar, S(2.0f), state_.audio_playing ? theme_.teal : theme_.accent.with_alpha(170));
+        const Rect bar{wave_box.x + S(12.0f) + static_cast<float>(i) * bw + bw * 0.15f,
+                       wave_box.cy() - bh * 0.5f, std::max(S(2.5f), bw * 0.68f), bh};
+        c.fill_round_rect(bar, S(2.0f), state_.audio_playing ? theme_.teal : theme_.accent.with_alpha(185));
     }
 
     const Rect list_box{tracks.x + S(18.0f), tracks.y + S(42.0f), tracks.w - S(36.0f), wave_box.y - tracks.y - S(54.0f)};
@@ -401,41 +464,60 @@ void UiRenderer::draw_audio(Canvas& c) {
 
 void UiRenderer::draw_tools(Canvas& c) {
     const Rect area = content_area();
+    if (state_.viewer_open && state_.viewer_doc) {
+        card(c, area, true);
+        const RenderedDocument& doc = *state_.viewer_doc;
+        c.text(font_, font_.ellipsize(doc.filename, S(16.0f), area.w - S(380.0f)), area.x + S(18.0f),
+               area.y + S(14.0f), S(16.0f), theme_.text);
+        badge(c, Rect{area.right() - S(238.0f), area.y + S(14.0f), S(112.0f), S(24.0f)},
+              file_render_kind_name(doc.kind), 5);
+        button(c, Rect{area.right() - S(114.0f), area.y + S(12.0f), S(96.0f), S(28.0f)}, T("B  Close", "B  Zu"), false);
+        c.text(font_, doc.summary, area.x + S(18.0f), area.y + S(37.0f), S(10.5f), theme_.muted);
+
+        const Rect view_box{area.x + S(14.0f), area.y + S(56.0f), area.w - S(28.0f), area.h - S(86.0f)};
+        render_document_canvas(c, font_, theme_, doc, view_box, state_.viewer_scroll);
+        c.text(font_, T("Up/Down or ZL/ZR: Scroll   B: Close viewer", "Hoch/Runter oder ZL/ZR: Scrollen   B: Schließen"),
+               area.x + S(18.0f), area.bottom() - S(22.0f), S(10.0f), theme_.faint);
+        return;
+    }
+
     const float gap = S(16.0f);
     const Rect actions{area.x, area.y, S(310.0f), area.h};
     const float right_w = area.w - actions.w - gap;
-    const Rect docs{actions.right() + gap, area.y, right_w, area.h * 0.54f - gap * 0.5f};
+    const Rect docs{actions.right() + gap, area.y, right_w, area.h * 0.56f - gap * 0.5f};
     const Rect mem{actions.right() + gap, docs.bottom() + gap, right_w, area.bottom() - docs.bottom() - gap};
     card(c, actions);
     card(c, docs);
     card(c, mem);
 
     const Rect heading{actions.x + S(18.0f), actions.y + S(20.0f), actions.w - S(36.0f), S(28.0f)};
-    title(c, heading, T("Tools & Docs", "Tools & Docs"), 20.0f);
+    title(c, heading, T("Tools & Viewer", "Tools & Viewer"), 20.0f);
     paragraph(c, Rect{heading.x, heading.bottom() + S(8.0f), heading.w, S(54.0f)},
-              T("Offline PDF 1.4, chat export, persistent memory, sandbox & workspace.",
-                "Offline PDF 1.4, Chat-Export, Dauerspeicher, Sandbox & Workspace."),
-              theme_.muted, S(11.5f));
+              T("PDF 1.4, 10-format Viewer (MD, Code, JSON, CSV, SVG, WAV, PDF, Hex), memory & sandbox.",
+                "PDF 1.4, 10-Format-Viewer (MD, Code, JSON, CSV, SVG, WAV, PDF, Hex), Speicher & Sandbox."),
+              theme_.muted, S(11.0f));
 
-    float by = actions.y + S(114.0f);
-    const float bh = S(36.0f);
-    const float bstep = S(46.0f);
+    float by = actions.y + S(106.0f);
+    const float bh = S(34.0f);
+    const float bstep = S(42.0f);
     button(c, Rect{heading.x, by, heading.w, bh}, T("X  Create PDF document", "X  PDF-Dokument erstellen"), true);
     by += bstep;
     button(c, Rect{heading.x, by, heading.w, bh}, T("Y  Export chat to PDF", "Y  Chat als PDF exportieren"), false);
     by += bstep;
     button(c, Rect{heading.x, by, heading.w, bh}, T("A  Add persistent memory", "A  Erinnerung speichern"), false);
     by += bstep;
+    button(c, Rect{heading.x, by, heading.w, bh}, T("R  Open file in Viewer", "R  Datei im Viewer öffnen"), false);
+    by += bstep;
     button(c, Rect{heading.x, by, heading.w, bh}, T("ZL  Open Lua sandbox", "ZL  Lua-Sandbox öffnen"), false);
     by += bstep;
     button(c, Rect{heading.x, by, heading.w, bh}, T("ZR  Write workspace note", "ZR  Workspace-Notiz"), false);
 
-    c.text(font_, T("Slash commands in Chat: /pdf /img /vid /audio /calc /lua /plan",
-                    "Slash-Befehle im Chat: /pdf /img /vid /audio /calc /lua /plan"),
-           heading.x, actions.bottom() - S(28.0f), S(9.5f), theme_.faint);
+    c.text(font_, T("Slash: /pdf /cinema /img /audio /mcp /lua /calc",
+                    "Slash: /pdf /cinema /img /audio /mcp /lua /calc"),
+           heading.x, actions.bottom() - S(26.0f), S(9.5f), theme_.faint);
 
     section_label(c, Rect{docs.x + S(18.0f), docs.y + S(16.0f), docs.w, S(12.0f)},
-                  T("DOCUMENTS & ARTIFACTS (outputs/documents)", "DOKUMENTE & ARTEFAKTE (outputs/documents)"));
+                  T("DOCUMENTS & FILES (L/R select, R view)", "DOKUMENTE & DATEIEN (L/R wählen, R ansehen)"));
     badge(c, Rect{docs.right() - S(130.0f), docs.y + S(12.0f), S(112.0f), S(20.0f)},
           std::to_string(state_.artifact_files.size()) + T(" artifacts", " Artefakte"), 1);
     float dy = docs.y + S(42.0f);
@@ -449,10 +531,10 @@ void UiRenderer::draw_tools(Canvas& c) {
         for (size_t i = first; i < std::min(state_.doc_files.size(), first + page); ++i) {
             const Rect r{docs.x + S(14.0f), dy, docs.w - S(28.0f), S(26.0f)};
             if (i == state_.doc_selection) c.fill_round_rect(r, S(6.0f), theme_.surface_hi);
-            c.text(font_, font_.ellipsize(state_.doc_files[i], S(11.5f), r.w - S(70.0f)), r.x + S(10.0f),
+            c.text(font_, font_.ellipsize(state_.doc_files[i], S(11.5f), r.w - S(90.0f)), r.x + S(10.0f),
                    r.y + S(5.0f), S(11.5f), theme_.text);
-            badge(c, Rect{r.right() - S(52.0f), r.y + S(3.0f), S(44.0f), S(20.0f)},
-                  fs::extension(state_.doc_files[i]) == "pdf" ? "PDF" : "MD", 2);
+            badge(c, Rect{r.right() - S(76.0f), r.y + S(3.0f), S(68.0f), S(20.0f)},
+                  file_render_kind_name(detect_file_render_kind(state_.doc_files[i])), 2);
             dy += S(30.0f);
         }
     }
@@ -472,6 +554,92 @@ void UiRenderer::draw_tools(Canvas& c) {
             my += S(24.0f);
         }
     }
+}
+
+void UiRenderer::draw_connectors(Canvas& c) {
+    const Rect area = content_area();
+    const float gap = S(16.0f);
+    const float list_w = area.w * 0.56f;
+    const Rect list{area.x, area.y, list_w, area.h};
+    const Rect inspector{list.right() + gap, area.y, area.w - list_w - gap, area.h};
+    card(c, list);
+    card(c, inspector);
+
+    section_label(c, Rect{list.x + S(18.0f), list.y + S(16.0f), list.w, S(12.0f)},
+                  T("MCP CONNECTORS (JSON-RPC 2.0 / SSE)", "MCP-KONNEKTOREN (JSON-RPC 2.0 / SSE)"));
+    size_t on_count = 0;
+    for (const auto& m : state_.connectors) if (m.enabled) ++on_count;
+    badge(c, Rect{list.right() - S(128.0f), list.y + S(12.0f), S(110.0f), S(20.0f)},
+          std::to_string(on_count) + " / " + std::to_string(state_.connectors.size()) + " ON", on_count > 0 ? 2 : 0);
+
+    if (state_.connectors.empty()) {
+        empty_state(c, list, T("No MCP servers configured", "Keine MCP-Server konfiguriert"),
+                    T("Press ZR to add ChatGPT, YouTube, GitHub, Notion, Higgsfield LAN or custom MCP.",
+                      "Drücke ZR für ChatGPT, YouTube, GitHub, Notion, Higgsfield-LAN oder eigene MCPs."));
+    } else {
+        const size_t page = std::max<size_t>(1, static_cast<size_t>((list.h - S(80.0f)) / S(56.0f)));
+        const size_t sel = std::min(state_.connector_selection, state_.connectors.size() - 1);
+        const size_t first = (sel / page) * page;
+        float ry = list.y + S(44.0f);
+        for (size_t i = first; i < std::min(state_.connectors.size(), first + page); ++i) {
+            const auto& row = state_.connectors[i];
+            const Rect r{list.x + S(12.0f), ry, list.w - S(24.0f), S(50.0f)};
+            if (i == sel) {
+                c.fill_round_rect(r, S(8.0f), theme_.surface_hi);
+                c.fill_rect(Rect{r.x + S(2.0f), r.y + S(8.0f), S(3.0f), r.h - S(16.0f)},
+                            row.enabled ? theme_.teal : theme_.accent);
+            }
+            c.text(font_, font_.ellipsize(row.name, S(13.0f), r.w - S(160.0f)), r.x + S(14.0f), r.y + S(7.0f),
+                   S(13.0f), theme_.text);
+            c.text(font_, font_.ellipsize(row.url, S(10.0f), r.w - S(160.0f)), r.x + S(14.0f), r.y + S(27.0f),
+                   S(10.0f), theme_.faint);
+            badge(c, Rect{r.right() - S(142.0f), r.y + S(14.0f), S(68.0f), S(20.0f)},
+                  std::to_string(row.tool_count) + " tools", row.tool_count > 0 ? 1 : 0);
+            badge(c, Rect{r.right() - S(66.0f), r.y + S(14.0f), S(54.0f), S(20.0f)},
+                  row.enabled ? "ON" : "OFF", row.enabled ? 2 : 0);
+            ry += S(56.0f);
+        }
+    }
+    c.text(font_, T("L / R or Tap: Select Connector", "L / R oder Tippen: Konnektor wählen"),
+           list.x + S(18.0f), list.bottom() - S(24.0f), S(10.0f), theme_.faint);
+
+    const Rect head{inspector.x + S(18.0f), inspector.y + S(18.0f), inspector.w - S(36.0f), S(28.0f)};
+    title(c, head, T("Inspector & Controls", "Inspektor & Steuerung"), 18.0f);
+
+    float cy = inspector.y + S(54.0f);
+    if (!state_.connectors.empty()) {
+        const auto& sel_row = state_.connectors[std::min(state_.connector_selection, state_.connectors.size() - 1)];
+        c.text(font_, sel_row.name + (sel_row.has_token ? "  [Token OK]" : "  [No Token]"), head.x, cy, S(12.5f),
+               theme_.accent_hi);
+        cy += S(20.0f);
+        c.text(font_, font_.ellipsize(sel_row.status, S(10.5f), head.w), head.x, cy, S(10.5f), theme_.muted);
+        cy += S(22.0f);
+        section_label(c, Rect{head.x, cy, head.w, S(12.0f)}, T("DISCOVERED TOOLS", "ERKANNTE TOOLS"));
+        cy += S(16.0f);
+        if (sel_row.tool_names.empty()) {
+            c.text(font_, T("Press X to sync tools from server.", "Drücke X zum Synchronisieren der Tools."),
+                   head.x, cy, S(10.5f), theme_.faint);
+            cy += S(22.0f);
+        } else {
+            for (size_t t = 0; t < sel_row.tool_names.size() && t < 4; ++t) {
+                c.fill_circle(head.x + S(4.0f), cy + S(6.0f), S(2.5f), theme_.teal);
+                c.text(font_, font_.ellipsize("mcp_" + sel_row.id + "_" + sel_row.tool_names[t], S(10.5f), head.w - S(16.0f)),
+                       head.x + S(14.0f), cy, S(10.5f), theme_.text);
+                cy += S(18.0f);
+            }
+        }
+    }
+
+    float by = inspector.bottom() - S(220.0f);
+    button(c, Rect{head.x, by, head.w, S(34.0f)}, T("A  Toggle Enable / Disable", "A  Aktivieren / Deaktivieren"), true);
+    by += S(40.0f);
+    button(c, Rect{head.x, by, head.w, S(34.0f)}, T("X  Sync MCP Tools (online)", "X  MCP-Tools laden (online)"), false);
+    by += S(40.0f);
+    button(c, Rect{head.x, by, head.w, S(34.0f)}, T("Y  Edit Endpoint URL (Keyboard)", "Y  Server-URL ändern (Tastatur)"), false);
+    by += S(40.0f);
+    button(c, Rect{head.x, by, head.w, S(34.0f)}, T("ZL  Set Bearer Token", "ZL  API-Token setzen"), false);
+    by += S(40.0f);
+    button(c, Rect{head.x, by, head.w, S(34.0f)}, T("ZR  Add Preset (ChatGPT/YT/...)", "ZR  Preset hinzufügen (ChatGPT/YT)"), false);
 }
 
 // ---------------------------------------------------------------- hub
@@ -872,7 +1040,8 @@ void UiRenderer::draw_settings(Canvas& c) {
     row(general, 0, T("A  Change language", "A  Sprache wechseln"), language_name(state_.lang), 0);
     row(general, 1, T("Y  Theme", "Y  Design"), state_.theme_name, 0);
     row(general, 2, T("-  Simple mode", "-  Einfacher Modus"), state_.simple_mode ? "on" : "off", 1);
-    row(general, 3, T("Docked layout", "Docked-Layout"), state_.docked ? "on" : "off", 1);
+    row(general, 3, T("< / >  On-Screen Keyboard", "< / >  Bildschirmtastatur"),
+        state_.use_builtin_keyboard ? "Built-in VKB" : "System swkbd", 0);
 
     const Rect perf{area.x, general.bottom() + gap, col_w, S(214.0f)};
     panel(perf, T("COMPUTE & AGENT", "RECHENWERK & AGENT"));

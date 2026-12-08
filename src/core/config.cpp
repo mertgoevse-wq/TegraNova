@@ -39,6 +39,7 @@ Json Settings::to_json() const {
     j["memory_enabled"] = memory_enabled;
     j["persona"] = persona;
     j["show_thinking"] = show_thinking;
+    j["use_builtin_keyboard"] = use_builtin_keyboard;
     j["extra"] = extra;
     return j;
 }
@@ -77,6 +78,7 @@ Settings Settings::from_json(const Json& j) {
     s.memory_enabled = j["memory_enabled"].as_bool(true);
     s.persona = j["persona"].as_string("agent");
     s.show_thinking = j["show_thinking"].as_bool(false);
+    s.use_builtin_keyboard = j["use_builtin_keyboard"].as_bool(true);
     s.extra = j["extra"];
     return s;
 }
@@ -147,6 +149,8 @@ Status Credentials::load(const std::string& path) {
     gemini_api_key = (*parsed)["gemini_api_key"].as_string();
     const Json& keys = (*parsed)["cloud_keys"];
     cloud_keys = keys.is_object() ? keys : Json::object();
+    const Json& mcp = (*parsed)["mcp_tokens"];
+    mcp_tokens = mcp.is_object() ? mcp : Json::object();
     return Status::success();
 }
 
@@ -157,6 +161,7 @@ Status Credentials::save(const std::string& path) const {
     j["api_token"] = api_token;
     j["gemini_api_key"] = gemini_api_key;
     j["cloud_keys"] = cloud_keys;
+    j["mcp_tokens"] = mcp_tokens;
     j["warning"] = "plain text on SD card; not encrypted";
     return j.write_file(path, 2);
 }
@@ -167,6 +172,7 @@ void Credentials::clear() {
     api_token.clear();
     gemini_api_key.clear();
     cloud_keys = Json::object();
+    mcp_tokens = Json::object();
 }
 
 Paths Paths::from_root(const std::string& root) {

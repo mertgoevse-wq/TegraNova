@@ -4,7 +4,9 @@
 #include <string>
 
 #include "test_framework.hpp"
+#include "tn/renderers.hpp"
 #include "tn/ui.hpp"
+#include "tn/vkb.hpp"
 #include "tn/config.hpp"
 #include "tn/fs.hpp"
 #include "tn/platform.hpp"
@@ -12,7 +14,7 @@
 using namespace tn;
 
 TEST_CASE(ui_screen_table_is_complete_and_roundtrips) {
-    CHECK_EQ(static_cast<int>(Screen::Count), 20);
+    CHECK_EQ(static_cast<int>(Screen::Count), 21);
     std::set<std::string> slugs;
     for (int i = 0; i < static_cast<int>(Screen::Count); ++i) {
         const Screen s = static_cast<Screen>(i);
@@ -34,17 +36,22 @@ TEST_CASE(ui_visible_screens_simple_and_expert) {
     UiState expert;
     expert.simple_mode = false;
     auto full = visible_screens(expert);
-    CHECK_EQ(full.size(), static_cast<size_t>(17));
+    CHECK_EQ(full.size(), static_cast<size_t>(18));
     CHECK_EQ(static_cast<int>(full.front()), static_cast<int>(Screen::Dashboard));
     CHECK_EQ(static_cast<int>(full.back()), static_cast<int>(Screen::Logs));
     bool has_diagnostics = false;
-    for (Screen s : full) has_diagnostics = has_diagnostics || s == Screen::Diagnostics;
+    bool has_connectors = false;
+    for (Screen s : full) {
+        has_diagnostics = has_diagnostics || s == Screen::Diagnostics;
+        has_connectors = has_connectors || s == Screen::Connectors;
+    }
     CHECK(!has_diagnostics);
+    CHECK(has_connectors);
 
     UiState simple;
     simple.simple_mode = true;
     auto reduced = visible_screens(simple);
-    CHECK_EQ(reduced.size(), static_cast<size_t>(9));
+    CHECK_EQ(reduced.size(), static_cast<size_t>(10));
     CHECK_EQ(static_cast<int>(reduced[1]), static_cast<int>(Screen::Chat));
     CHECK_EQ(static_cast<int>(reduced.back()), static_cast<int>(Screen::Settings));
 }
@@ -266,7 +273,10 @@ TEST_CASE(ui_renders_audio_tools_video_and_settings_screens) {
 
     Canvas canvas(1280, 720);
     UiRenderer renderer(state, *font);
-    for (Screen scr : {Screen::Audio, Screen::Tools, Screen::Video, Screen::Settings}) {
+    state.connectors = {{"chatgpt", "ChatGPT MCP", "http://192.168.1.10:3001/mcp", "chatgpt", "Ready", true, true, 1,
+                         {"ask"}}};
+    state.audio_waveform_peaks = {0.2f, 0.7f, 0.4f, 0.9f};
+    for (Screen scr : {Screen::Audio, Screen::Tools, Screen::Connectors, Screen::Video, Screen::Settings}) {
         state.screen = scr;
         canvas.clear(Color{0, 0, 0, 255});
         renderer.render(canvas);
@@ -279,4 +289,35 @@ TEST_CASE(ui_renders_audio_tools_video_and_settings_screens) {
         }
         CHECK(non_zero);
     }
+
+    // Viewer overlay inside Tools scrolls & closes on B
+    RenderedDocument vdoc;
+    vdoc.filename = "guide.md";
+    vdoc.kind = FileRenderKind::Markdown;
+    vdoc.content_height = 900.0f;
+    vdoc.lines.push_back({1, "", "Title"});
+    state.screen = Screen::Tools;
+    state.viewer_doc = &vdoc;
+    state.viewer_open = true;
+    renderer.render(canvas);
+    InputState scroll_dn;
+    scroll_dn.zr = true;
+    CHECK(renderer.handle_input(scroll_dn, 1280.0f, 720.0f));
+    CHECK(state.viewer_scroll > 0.0f);
+    InputState close_b;
+    close_b.b = true;
+    CHECK(renderer.handle_input(close_b, 1280.0f, 720.0f));
+    CHECK(!state.viewer_open);
+    CHECK(state.screen == Screen::Tools);
+
+    // Pop-up VirtualKeyboard intercepts input without navigating underlying screens
+    VirtualKeyboard vkb;
+    vkb.open("Prompt", "abc");
+    state.vkb = &vkb;
+    state.screen = Screen::Chat;
+    InputState vkb_nav;
+    vkb_nav.b = true;
+    CHECK(renderer.handle_input(vkb_nav, 1280.0f, 720.0f));
+    CHECK(!vkb.is_open());
+    CHECK(state.screen == Screen::Chat);  // did NOT exit Chat to Dashboard!
 }

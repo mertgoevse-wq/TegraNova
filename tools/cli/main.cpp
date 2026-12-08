@@ -14,6 +14,7 @@
 #include "tn/api.hpp"
 #include "tn/backend.hpp"
 #include "tn/benchmark.hpp"
+#include "tn/cinema.hpp"
 #include "tn/compat.hpp"
 #include "tn/cloud_chat.hpp"
 #include "tn/config.hpp"
@@ -27,12 +28,14 @@
 #include "tn/json.hpp"
 #include "tn/library.hpp"
 #include "tn/log.hpp"
+#include "tn/mcp.hpp"
 #include "tn/media.hpp"
 #include "tn/memory.hpp"
 #include "tn/memory_store.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
 #include "tn/quant.hpp"
+#include "tn/renderers.hpp"
 #include "tn/sha256.hpp"
 #include "tn/sandbox.hpp"
 #include "tn/smoke_test.hpp"
@@ -40,6 +43,7 @@
 #include "tn/tools.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
+#include "tn/vkb.hpp"
 
 namespace {
 
@@ -89,6 +93,12 @@ struct Args {
     std::string preset;
     std::string mode;
     std::string title;
+    std::string camera;
+    std::string look;
+    std::string scene;
+    std::string end_image;
+    int frames = 24;
+    int fps = 12;
     bool register_ref = false;
     double timeout_s = 30.0;
 
@@ -146,6 +156,12 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--preset") a.preset = a.next(i, argc, argv, ok);
         else if (s == "--mode") a.mode = a.next(i, argc, argv, ok);
         else if (s == "--title") a.title = a.next(i, argc, argv, ok);
+        else if (s == "--camera") a.camera = a.next(i, argc, argv, ok);
+        else if (s == "--look") a.look = a.next(i, argc, argv, ok);
+        else if (s == "--scene") a.scene = a.next(i, argc, argv, ok);
+        else if (s == "--end-image") a.end_image = a.next(i, argc, argv, ok);
+        else if (s == "--frames") a.frames = std::atoi(a.next(i, argc, argv, ok).c_str());
+        else if (s == "--fps") a.fps = std::atoi(a.next(i, argc, argv, ok).c_str());
         else if (s == "--register") a.register_ref = true;
         else if (s == "--timeout") a.timeout_s = std::atof(a.next(i, argc, argv, ok).c_str());
         else if (s == "--no-chat") a.chat = false;
@@ -185,7 +201,10 @@ void usage() {
         "  pdf --out FILE [-p TEXT] [--file MD] [--title T]  generate PDF 1.4 offline\n"
         "  image-local [-p PROMPT] [--preset P] [--root DIR] generate procedural PNG\n"
         "  video-local [--preset P] [--file PNG] [--root DIR] generate Stage-A GIF89a + PNGs\n"
+        "  cinema [--camera C] [--look L] [--scene S] [--file PNG] [--end-image PNG] [--frames N] [--root DIR]\n"
         "  audio-local [--mode M] [-p CONTENT] [--root DIR]  synthesize 16-bit WAV\n"
+        "  mcp [list|add ID URL|enable ID|disable ID|sync ID] [--root DIR]\n"
+        "  render-file --file IN --out OUT.png               render MD/Code/JSON/CSV/SVG/IMG/WAV/PDF/Hex to PNG\n"
         "  tool <name> [-p JSON_ARGS] [--root DIR]           execute sandboxed agent tool\n"
         "  selftest                    run internal kernel checks\n\n"
         "Common options:\n"
@@ -849,6 +868,21 @@ int cmd_ui(const Args& a) {
         screens.push_back(Screen::Setup);
         screens.push_back(Screen::Sandbox);
         screens.push_back(Screen::Diagnostics);
+        // Populate realistic demo items if empty so previews showcase every studio cleanly.
+        if (state.connectors.empty()) {
+            McpManager mcp;
+            mcp.load(fs::join(paths.config, "mcp_servers.json"));
+            for (const auto& srv : mcp.servers()) {
+                state.connectors.push_back({srv.id, srv.name, srv.url, srv.preset, srv.last_status,
+                                            srv.enabled, false, srv.cached_tools.size(), {}});
+            }
+        }
+        if (state.chat.empty()) {
+            state.chat = {
+                {"user", "Erstelle ein Cinema-Video mit Bullet-Time und zeige alle Tools.", ""},
+                {"assistant", "Offline Cinema AVI + GIF gerendert unter outputs/videos/! Alle 16 lokalen Tools & MCP-Konnektoren sind bereit.", "local · agent"},
+            };
+        }
         for (Screen sc : screens) {
             UiState frame = state;
             frame.screen = sc;
@@ -859,6 +893,22 @@ int cmd_ui(const Args& a) {
                 return 1;
             }
             std::printf("%-16s %s\n", screen_slug(sc), path.c_str());
+        }
+        // Render pop-up Virtual Keyboard showcase overlay over Chat screen
+        {
+            UiState vkb_frame = state;
+            vkb_frame.screen = Screen::Chat;
+            VirtualKeyboard vkb;
+            vkb.open("Nachricht oder /Befehl eingeben", "/cinema bullet_time cyberpunk TEGRA",
+                     {"/help", "/cinema ", "/pdf ", "/mcp list", "/audio melody "}, 512, true);
+            vkb_frame.vkb = &vkb;
+            const std::string vpath = fs::join(out, "vkb_overlay.png");
+            std::string error;
+            if (!render_ui_png(vkb_frame, a.width, a.height, vpath, &error)) {
+                std::fprintf(stderr, "error: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("%-16s %s\n", "vkb_overlay", vpath.c_str());
         }
         return 0;
     }
@@ -1096,6 +1146,117 @@ int cmd_audio_local(const Args& a) {
     return 0;
 }
 
+int cmd_cinema(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    paths.ensure_all();
+    CinemaRequest req;
+    req.camera = a.camera.empty() ? std::string("bullet_time") : a.camera;
+    req.look = a.look.empty() ? std::string("teal_orange") : a.look;
+    req.scene = a.scene.empty() ? std::string("cyber_grid") : a.scene;
+    req.title = a.title.empty() ? a.prompt : a.title;
+    req.source_image = a.file;
+    req.end_image = a.end_image;
+    req.frames = a.frames;
+    req.fps = a.fps;
+    if (a.width != 1280) req.width = a.width;
+    if (a.height != 720) req.height = a.height;
+    req.seed = a.seed ? a.seed : 42;
+    auto res = generate_cinema_video(req, paths);
+    if (!res.ok()) {
+        std::fprintf(stderr, "error: %s\n", res.status.message.c_str());
+        return 1;
+    }
+    std::printf("wrote %s (%llu bytes)\nwrote %s (%llu bytes)\nframes: %s\n", res->avi_path.c_str(),
+                static_cast<unsigned long long>(res->avi_bytes), res->gif_path.c_str(),
+                static_cast<unsigned long long>(res->gif_bytes), res->frames_dir.c_str());
+    return 0;
+}
+
+int cmd_mcp(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    paths.ensure_all();
+    McpManager mgr;
+    const Status lst = mgr.load(fs::join(paths.config, "mcp_servers.json"));
+    if (!lst.ok()) {
+        std::fprintf(stderr, "error: %s\n", lst.message.c_str());
+        return 1;
+    }
+    const std::string sub = a.positional.empty() ? std::string("list") : a.positional[0];
+    if (sub == "list") {
+        std::printf("%s", mgr.summary().c_str());
+        return 0;
+    }
+    if (sub == "add" && a.positional.size() >= 3) {
+        McpServerConfig cfg;
+        cfg.id = a.positional[1];
+        cfg.name = a.positional[1];
+        cfg.url = a.positional[2];
+        const Status st = mgr.upsert_server(cfg);
+        if (!st.ok()) {
+            std::fprintf(stderr, "error: %s\n", st.message.c_str());
+            return 1;
+        }
+        std::printf("Added MCP connector '%s' -> %s\n", cfg.id.c_str(), cfg.url.c_str());
+        return 0;
+    }
+    if ((sub == "enable" || sub == "disable") && a.positional.size() >= 2) {
+        const Status st = mgr.set_enabled(a.positional[1], sub == "enable");
+        if (!st.ok()) {
+            std::fprintf(stderr, "error: %s\n", st.message.c_str());
+            return 1;
+        }
+        std::printf("MCP connector '%s' %sd.\n", a.positional[1].c_str(), sub.c_str());
+        return 0;
+    }
+    if (sub == "sync" && a.positional.size() >= 2) {
+        Credentials creds;
+        creds.load(fs::join(paths.config, "credentials.json"));
+        auto http = make_http_transport();
+        auto tools = mgr.sync_tools(a.positional[1], *http, creds);
+        if (!tools.ok()) {
+            std::fprintf(stderr, "error: %s\n", tools.status.message.c_str());
+            return 1;
+        }
+        std::printf("Synced %zu tools from '%s'.\n", tools->size(), a.positional[1].c_str());
+        return 0;
+    }
+    std::fprintf(stderr, "usage: tegranova mcp [list|add ID URL|enable ID|disable ID|sync ID]\n");
+    return 1;
+}
+
+int cmd_render_file(const Args& a) {
+    const std::string in_path = !a.file.empty() ? a.file : (a.positional.empty() ? std::string() : a.positional[0]);
+    if (in_path.empty()) {
+        std::fprintf(stderr, "usage: tegranova render-file --file INPUT --out OUTPUT.png\n");
+        return 1;
+    }
+    auto doc = load_file_for_render(in_path);
+    if (!doc.ok()) {
+        std::fprintf(stderr, "error: %s\n", doc.status.message.c_str());
+        return 1;
+    }
+    auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
+    if (!font.ok()) return 1;
+    const Theme theme = theme_by_name(a.theme.empty() ? "midnight" : a.theme.c_str());
+    Canvas canvas(a.width, a.height);
+    canvas.clear(theme.bg);
+    canvas.fill_round_rect(Rect{16, 14, static_cast<float>(a.width - 32), 44}, 10.0f, theme.surface);
+    canvas.text(*font, doc->filename + "  [" + file_render_kind_name(doc->kind) + "]  -  " + doc->summary,
+                32, 26, 15.0f, theme.accent_hi);
+    render_document_canvas(canvas, *font, theme, *doc,
+                           Rect{16, 68, static_cast<float>(a.width - 32), static_cast<float>(a.height - 84)}, 0.0f);
+    const std::string out = a.out.empty() ? "rendered.png" : a.out;
+    std::string err;
+    if (!canvas.write_png(out, &err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("rendered %s (%s) -> %s\n", doc->filename.c_str(), file_render_kind_name(doc->kind), out.c_str());
+    return 0;
+}
+
 int cmd_tool(const Args& a) {
     if (a.positional.empty()) {
         std::fprintf(stderr, "usage: tegranova tool <name> [-p JSON_ARGS] [--root DIR]\n");
@@ -1178,7 +1339,10 @@ int main(int argc, char** argv) {
     if (cmd == "pdf") return cmd_pdf(a);
     if (cmd == "image-local") return cmd_image_local(a);
     if (cmd == "video-local") return cmd_video_local(a);
+    if (cmd == "cinema") return cmd_cinema(a);
     if (cmd == "audio-local") return cmd_audio_local(a);
+    if (cmd == "mcp") return cmd_mcp(a);
+    if (cmd == "render-file") return cmd_render_file(a);
     if (cmd == "tool") return cmd_tool(a);
     if (cmd == "serve") return cmd_serve(a);
     if (cmd == "selftest") return cmd_selftest(a);
