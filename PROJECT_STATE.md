@@ -4,8 +4,10 @@ This file is the single-page truth of where the project stands. Update it every 
 
 ## One-line status
 
-Native Switch homebrew (Atmosphère/libnx) with a CPU GGUF engine, guided setup, model downloads,
-offline chat and image gallery, a Lua workspace, optional hosted features and integrated diagnostics.
+Native Switch homebrew (Atmosphère/libnx) with a CPU GGUF engine, experimental parity-gated
+deko3d Q8_0/F32 hybrid offload, offline PDF 1.4 / procedural image / Stage-A GIF89a video / WAV
+audio + `audout` playback, a unified 15-tool agent runtime, guided setup, model downloads, Lua
+workspace, optional hosted features and integrated diagnostics.
 **Host-tested and cross-compiled. Nintendo Switch hardware acceptance is pending.**
 
 ## Artifacts
@@ -16,6 +18,31 @@ and test runner under `build/host/Release`.
 
 ## Current cycle
 
+- Offline multimodal & agentic toolkit added to the single NRO and host CLI:
+  - Pure-C++17 **PDF 1.4 generator** (`src/tools/pdf_writer.cpp`) with Markdown layout, headings,
+    shaded fenced code blocks, WinAnsi German umlauts, and chat-to-PDF / chat-to-Markdown export.
+  - Offline **procedural image generator** (`src/engines/media/image_gen.cpp`) supporting 9 presets
+    (`aurora`, `sunset`, `nebula`, `terrain`, `fractal`, `circuit`, `poster`, `chart`, `pixel_art`)
+    and custom vector JSON scenes.
+  - Offline **Stage-A video & GIF89a encoder** (`src/engines/media/video_gen.cpp`) producing looping
+    animated GIFs + PNG frame sequences (`aurora`, `plasma`, `starfield`, `waves`, `orbit`, `matrix`,
+    `title_card`, and `ken_burns` on gallery images) with live UI frame playback.
+  - Offline **16-bit stereo WAV synthesizer** (`src/engines/media/audio_gen.cpp`) supporting MML
+    melodies, SFX, ambient soundscapes, and formant speech, plus Switch `audout` playback
+    (`switch/app/source/audio_out.cpp`).
+  - **Unified 15-tool sandboxed agent runtime** (`src/tools/tool_registry.cpp`,
+    `src/tools/memory_store.cpp`, `src/tools/agent_chat.cpp`) with persistent `config/memory.json`,
+    6 personas (`agent`, `default`, `coder`, `planner`, `creative`, `fast`), 19 slash commands
+    (`/pdf`, `/pdf-chat`, `/md-chat`, `/img`, `/vid`, `/audio`, `/lua`, `/calc`, `/remember`, ...),
+    local `<tool_call>` loop, and multi-step `cloud_chat_agent`.
+  - **Experimental CPU/GPU/Hybrid execution planner & Q8_0/F32 deko3d shader**
+    (`src/backends/cpu/hybrid_planner.cpp`, `switch/app/source/gpu_q8_matvec.comp`,
+    `switch/app/source/gpu_probe.cpp`): CPU remains the default (`CpuOnly`), while `Hybrid (Exp.)`
+    and `GPU (Exp.)` are opt-in in Settings and gated by an automatic runtime Q8_0 self-parity check.
+  - UI expanded to **20 screens** (adding `Audio Studio` and `Tools & Docs`), 4 themes, EN/DE/TR.
+- Host build: MSVC 2022, zero errors. **150 tests, 1954 checks, 0 failures** (`tn_tests.exe`).
+- Cross-compile: single `TegraNova.nro` (`2,679,950` bytes) built cleanly with devkitA64 GCC 16.1.0,
+  libnx, deko3d, and UAM (`gpu_probe.dksh` + `gpu_q8_matvec.dksh`) with **zero warnings**.
 - Hugging Face offers starter GGUFs sized against current memory and storage, selectable online
   results, and verified downloads. Successful GGUF loads open the chat.
 - The Civitai library installs verified image checkpoints and LoRAs as desktop workflow assets.
@@ -42,9 +69,10 @@ and test runner under `build/host/Release`.
   The clip animates a still image.
 
 - Host build: MSVC 2022, CMake VS17 generator, zero errors.
-- Tests: **116 tests, 1392 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
-  resume/hash/atomic, API routing/auth **over a real socket**, chat trimming, UI state/input and
-  JSON/SHA/fs core.
+- Tests: **150 tests, 1954 checks, 0 failures** (`tn_tests.exe`), including PDF 1.4 xref/WinAnsi,
+  procedural image/GIF89a/WAV audio, sandboxed 15-tool registry/math/memory/slash/cloud-agent,
+  hybrid planner & accelerator hook, hub URL/parse, download resume/hash/atomic, API routing/auth
+  **over a real socket**, chat trimming, UI state/input and JSON/SHA/fs core.
 - Cross-compile: both NROs link against libnx with devkitA64 GCC 16.1.0 (WSL Ubuntu, devkitPro).
 - Packaging: ZIP contains both NROs, the complete SD directory tree and the German docs; `SHA256SUMS`
   verifies.

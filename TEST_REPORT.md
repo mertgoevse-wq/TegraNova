@@ -3,6 +3,36 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
+## 2026-12-08 multimodal studio, agentic tools & hybrid GPU shader update
+
+- MSVC Release passed **150 tests, 1954 checks, 0 failures** (`tn_tests.exe`).
+  - `tests/test_pdf.cpp` (5 tests): `%PDF-1.4` header/xref offset verification, Markdown headings,
+    shaded code blocks, escaping, German WinAnsi encoding, multi-page pagination, and chat-to-PDF /
+    chat-to-Markdown atomic export.
+  - `tests/test_media.cpp` (5 tests): deterministic rendering across all 9 image presets + JSON
+    vector scene PNG round-trip, valid `GIF89a` NETSCAPE2.0 animation encoding, Stage-A video
+    frame generation + `ken_burns` over PNG, WAV PCM16 RIFF round-trip, and `melody`/`sfx`/`ambient`/
+    `speech` synthesis.
+  - `tests/test_tools.cpp` (6 tests): sandbox traversal rejection, scientific math parser, atomic
+    `MemoryStore` persistence, all 15 `ToolRegistry` tools, `<think>` & `<tool_call>` parsers,
+    slash command dispatch, and multi-step `cloud_chat_agent` with `MockTransport`.
+  - `tests/test_hybrid.cpp` (4 tests): default `choose_backend()` remains CPU, `plan_hybrid_execution`
+    for `CpuOnly` / `HybridExperimental` / `GpuExperimental`, `Engine` `MatvecAccelerator` logit
+    parity against CPU on tiny GGUF, and new `Settings` persistence/validation.
+  - `tests/test_ui.cpp`: updated screen table (`Screen::Count == 20`, 17 expert / 9 simple) and
+    render tests covering `Audio`, `Tools`, `Video`, and `Settings`.
+- Host CLI smoke checks (`tegranova.exe`):
+  - Generated 1-page PDF (`1,591` bytes), `circuit` 512×512 PNG (`17,595` bytes), `orbit` 24-frame
+    GIF89a (`60,547` bytes) + PNG frames, `melody` stereo WAV (`414,584` bytes), evaluated
+    `sqrt(144)+2^5` -> `44`, and rendered all 20 screens via `tegranova.exe ui --all --switch`.
+    Inspected `audio.png`, `tools.png`, `video.png`, `settings.png`, and `image.png`.
+- Clean WSL2 devkitA64 GCC 16.1.0 cross-compile (`make clean && make -j4` in `/root/tnbuild/switch/app`):
+  - Built `TegraNova.nro` (**2,679,950 bytes**) with **0 errors and 0 warnings**, including
+    UAM compilation of `gpu_probe.comp` and `gpu_q8_matvec.comp` plus libnx `audout` support.
+- Packaged `dist/TegraNova-Switch-v0.1.0.zip` (**1,482,042 bytes**) via `scripts/package_switch.sh`
+  and verified `dist/SHA256SUMS` with `sha256sum -c`. On-console execution of `TegraNova.nro`,
+  `audout` WAV playback, and the deko3d Q8_0 parity self-test remain `CROSS_COMPILED` pending hardware.
+
 ## 2026-12-08 single-NRO library acceptance
 
 - MSVC Release passed **1447 checks in 129 tests**. Coverage includes streamed chunked HTTP,

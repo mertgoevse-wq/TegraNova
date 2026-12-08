@@ -6,6 +6,31 @@ from tested behaviour.
 
 ## [Unreleased] — 2026-12-08
 
+### Multimodal studios, PDF 1.4, sandboxed tools & experimental hybrid compute
+
+- Added a pure-C++17 **PDF 1.4 generator** (`include/tn/pdf.hpp`, `src/tools/pdf_writer.cpp`) with
+  Markdown layout, shaded fenced code blocks, WinAnsi German umlaut encoding, page numbers, and
+  chat-to-PDF / chat-to-Markdown exporters. Evidence: `HOST_TESTED` (`tests/test_pdf.cpp`),
+  `CROSS_COMPILED`.
+- Added native offline **Image, Stage-A Video/GIF89a, and WAV Audio generators** (`include/tn/media.hpp`,
+  `src/engines/media/image_gen.cpp`, `src/engines/media/video_gen.cpp`, `src/engines/media/audio_gen.cpp`),
+  plus libnx `audout` WAV playback (`switch/app/source/audio_out.cpp`). Evidence: `HOST_TESTED`
+  (`tests/test_media.cpp`), `CROSS_COMPILED`.
+- Added **MemoryStore, unified 15-tool sandboxed `ToolRegistry`, personas, thinking/tool parsers,
+  slash commands (`/pdf`, `/img`, `/vid`, `/audio`, `/lua`, `/calc`, `/remember`, `/plan`, ...),
+  and multi-step `cloud_chat_agent`** (`include/tn/memory_store.hpp`, `include/tn/tools.hpp`,
+  `include/tn/agent.hpp`). Evidence: `HOST_TESTED` (`tests/test_tools.cpp`), `CROSS_COMPILED`.
+- Added **CPU/GPU/Hybrid execution planner** (`include/tn/hybrid.hpp`,
+  `src/backends/cpu/hybrid_planner.cpp`), `Engine::Options::matvec_accelerator` / `gpu_layers`
+  hook, and a **deko3d Q8_0/F32 compute shader** (`switch/app/source/gpu_q8_matvec.comp`,
+  `switch/app/source/gpu_probe.cpp`) gated by an automatic runtime self-parity check (CPU remains
+  default; opt-in via Settings). Evidence: `HOST_TESTED` (`tests/test_hybrid.cpp`), `CROSS_COMPILED`.
+- Expanded the native UI to **20 screens** (`Audio Studio` and `Tools & Docs` added, interactive
+  `Video Studio`, offline procedural `Image Studio`, interactive `Settings` bindings) and added
+  host CLI commands `pdf`, `image-local`, `video-local`, `audio-local`, `tool`. Evidence:
+  `HOST_TESTED` (`tests/test_ui.cpp`; **150 tests, 1954 checks, 0 failures**), `CROSS_COMPILED`
+  (`TegraNova.nro` `2,679,950` bytes, 0 warnings).
+
 ### Switch library and workspace
 
 - Packed hardware diagnostics and the GPU probe into the main NRO.

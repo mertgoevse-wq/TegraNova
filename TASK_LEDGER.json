@@ -615,6 +615,70 @@
       "blocked_by": ["Switch hardware unavailable"],
       "acceptance": "Generate a readable answer with a real Qwen3 and TinyLlama GGUF.",
       "dependencies": ["M1-APP"]
+    },
+    {
+      "id": "AGENT-TOOLS-AND-PDF",
+      "title": "Pure-C++17 PDF 1.4 writer, persistent MemoryStore, 15-tool sandboxed registry, personas & slash commands",
+      "milestone": "M8",
+      "status": "HOST_TESTED",
+      "evidence": [
+        "include/tn/pdf.hpp",
+        "src/tools/pdf_writer.cpp",
+        "include/tn/memory_store.hpp",
+        "src/tools/memory_store.cpp",
+        "include/tn/tools.hpp",
+        "src/tools/tool_registry.cpp",
+        "include/tn/agent.hpp",
+        "src/tools/agent_chat.cpp",
+        "tests/test_pdf.cpp",
+        "tests/test_tools.cpp"
+      ],
+      "verified_by": [
+        "test_pdf (5 tests): xref offset table, WinAnsi German umlauts, pagination, chat export",
+        "test_tools (6 tests): sandbox path blocking, math parser, memory persistence, all 15 tools, slash commands, cloud_chat_agent"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Verify PDF creation, chat export and slash tools on a physical console."
+    },
+    {
+      "id": "MEDIA-OFFLINE-STUDIO",
+      "title": "Offline procedural Image, Stage-A GIF89a Video, and 16-bit WAV Audio synthesis + Switch audout",
+      "milestone": "M7",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/media.hpp",
+        "src/engines/media/image_gen.cpp",
+        "src/engines/media/video_gen.cpp",
+        "src/engines/media/audio_gen.cpp",
+        "switch/app/source/audio_out.hpp",
+        "switch/app/source/audio_out.cpp",
+        "tests/test_media.cpp"
+      ],
+      "verified_by": [
+        "test_media (5 tests): all 9 image presets + vector scene PNG, GIF89a + Ken Burns, WAV round-trip + 4 synth modes",
+        "CLI smoke tests + devkitA64 NRO cross-compile (0 warnings)"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Generate image, Stage-A video and WAV on hardware and hear audout playback."
+    },
+    {
+      "id": "HYBRID-DEKO3D-Q8",
+      "title": "CPU/GPU/Hybrid planner, Engine accelerator hook and parity-gated deko3d Q8_0/F32 shader",
+      "milestone": "M3",
+      "status": "EXPERIMENTAL",
+      "evidence": [
+        "include/tn/hybrid.hpp",
+        "src/backends/cpu/hybrid_planner.cpp",
+        "switch/app/source/gpu_q8_matvec.comp",
+        "switch/app/source/gpu_probe.cpp",
+        "tests/test_hybrid.cpp"
+      ],
+      "verified_by": [
+        "test_hybrid (4 tests): planner budgets and mock MatvecAccelerator logit parity",
+        "uam -s comp compilation of gpu_q8_matvec.comp + devkitA64 NRO link"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Pass on-device Q8_0 parity check in gpu-probe.json and benchmark Hybrid vs CPU."
     }
   ]
 }

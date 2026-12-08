@@ -31,11 +31,14 @@ browser engine, no leaked SDKs.
 | Chat templates (llama2/3, qwen2, qwen3, chatml, gemma) | `HOST_TESTED` | Selected from GGUF metadata, overridable in settings |
 | Streaming generation | `HOST_TESTED` | SSE `/api/chat`, NDJSON and CLI `chat` verified with live output |
 | Cancellation and model unload | `IMPLEMENTED` | B sets the engine cancel flag, now also during prefill; unload frees the arena. No automated test and no console run yet |
-| Native UI: 18 screens, 4 themes, EN/DE/TR, gamepad + touch | `HOST_TESTED` | Rendered through the software rasterizer; screenshots in `docs/screens/` |
+| Native UI: 20 screens, 4 themes, EN/DE/TR, gamepad + touch | `HOST_TESTED` | Includes `Audio Studio`, `Tools & Docs`, interactive `Video` & `Image`, and `Settings`; screenshots in `docs/screens/` |
+| Offline PDF 1.4 & Chat Export (`pdf`, `/pdf`, `/pdf-chat`, `/md-chat`) | `HOST_TESTED` / `CROSS_COMPILED` | Pure-C++17 writer with Markdown, code blocks, WinAnsi umlauts and exact `xref` table (`tests/test_pdf.cpp`) |
+| Offline Image / Stage-A Video / WAV Audio + Switch `audout` | `HOST_TESTED` / `CROSS_COMPILED` | Procedural art & vector scenes, looping GIF89a + PNG frames (incl. Ken Burns), WAV melody/SFX/ambient/formant speech (`tests/test_media.cpp`, `switch/app/source/audio_out.cpp`) |
+| Sandboxed 15-tool Agent, Memory, Personas & Slash Commands | `HOST_TESTED` / `CROSS_COMPILED` | `MemoryStore` (`config/memory.json`), `ToolRegistry`, math evaluator, Lua sandbox, workspace read/write, `<tool_call>` & multi-step `cloud_chat_agent` (`tests/test_tools.cpp`) |
 | Diagnostics (M0): measured vs documented vs unavailable | `CROSS_COMPILED` | Logs → A opens Diagnostics. A writes `diagnostics/report.json` on SD. |
 | Hugging Face + Civitai search and verified downloads | `HOST_TESTED` | Switch TLS streams files to SD. Inference, architecture and memory checks run before activation. |
 | Ollama-compatible API (`/api/*`, `/v1/*`) | `HOST_TESTED` | Loopback only by default; LAN requires token; `/api/pull` requires a hub client |
-| deko3d GPU diagnostics | `CROSS_COMPILED` | Press Y in Diagnostics to compare FP32 matvec against the CPU and record timings. |
+| deko3d GPU diagnostics & experimental Q8_0 hybrid planner | `EXPERIMENTAL` / `CROSS_COMPILED` | Diagnostics → Y tests FP32 + Q8_0 deko3d parity; `CpuOnly` stays default, opt-in `Hybrid (Exp.)` / `GPU (Exp.)` in Settings gated by self-parity (`tests/test_hybrid.cpp`) |
 | Chat archive | `HOST_TESTED` / `CROSS_COMPILED` | Separate local transcripts, active-chat restore, legacy migration and SD backup recovery. |
 | Windows chat providers | `HOST_TESTED` | Local Ollama, TegraNova's token-protected loopback API and hosted provider integration. See [provider setup](docs/CLOUD_CHAT.md). |
 | Image generation on Windows | `HOST_TESTED` | Local stable-diffusion.cpp companion produced 256×256 PNGs on CPU and on CPU/Vulkan. |
@@ -72,10 +75,12 @@ German variants live in `docs/screens/de/`. These PNGs are produced by
 
 ```
 TegraNova/
-  include/tn/            public headers (core, engine, ui, hub, api, platform)
+  include/tn/            public headers (core, engine, media, pdf, tools, agent, hybrid, ui, hub, api, platform)
   src/core/              status/Result, log, JSON, SHA-256, fs, clock, thread pool
   src/engines/llm/       GGUF reader, tokenizer, chat templates, transformer engine
-  src/backends/cpu/      quant kernels (portable + NEON), backend registry
+  src/engines/media/     offline procedural image, Stage-A GIF89a video, WAV audio generators
+  src/tools/             PDF 1.4 writer, MemoryStore, sandboxed ToolRegistry, agent/slash parsers
+  src/backends/cpu/      quant kernels (portable + NEON), backend registry, hybrid planner
   src/runtime/           scheduler, memory budget, profiles
   src/memory/            arena, preflight, kv-cache estimate
   src/modelhub/          compatibility engine, catalogue
