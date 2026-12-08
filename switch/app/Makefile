@@ -66,7 +66,8 @@ else
 .PHONY: all
 DEPENDS := $(OFILES:.o=.d)
 all: $(OUTPUT).nro
-$(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
+brand.o: $(TOPDIR)/../../src/ui/brand_data.inc
+$(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp $(APP_ICON)
 $(OUTPUT).elf: $(OFILES)
 $(OFILES_SRC): $(HFILES_BIN)
 endif

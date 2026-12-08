@@ -59,3 +59,70 @@ TEST_CASE(cloud_chat_requires_keys_and_hides_provider_error_bodies) {
         CHECK_EQ(transport.requests()[0].headers[0].second, "Bearer key");
     }
 }
+
+namespace {
+
+class ToolChatTransport final : public tn::HttpTransport {
+public:
+    tn::Result<tn::HttpResponse> request(const tn::HttpRequest& req, const tn::HttpOptions& options,
+                                         const tn::ChunkSink&, const tn::CancelFn&) override {
+        requests.push_back(req);
+        CHECK(!options.follow_redirects);
+        return tn::Result<tn::HttpResponse>::success({200, {}, requests.size() == 1 ? first :
+            R"({"choices":[{"message":{"content":"The session has 1 message."}}]})"});
+    }
+
+    bool supports_tls() const override { return true; }
+    std::string name() const override { return "scripted tool chat"; }
+
+    std::vector<tn::HttpRequest> requests;
+    std::string first;
+};
+
+}  // namespace
+
+TEST_CASE(cloud_chat_runs_a_bounded_read_only_tool_round_trip) {
+    using namespace tn;
+    ToolChatTransport transport;
+    transport.first = R"({"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"chat_message_count","arguments":"{}"}}]}}]})";
+    const auto& provider = *find_cloud_provider("ollama");
+    const auto result = cloud_chat(transport, provider, provider.default_model, "", {{"user", "Count messages"}}, 32, true);
+    REQUIRE_OK(result);
+    CHECK_EQ(*result, "The session has 1 message.");
+    CHECK_EQ(transport.requests.size(), size_t{2});
+    const auto body = Json::parse(transport.requests.back().body);
+    REQUIRE_OK(body);
+    const auto& output = (*body)["messages"][size_t{2}];
+    CHECK_EQ(output["role"].as_string(), "tool");
+    CHECK_EQ(output["tool_call_id"].as_string(), "call_1");
+    CHECK_EQ(output["content"].as_string(), "1");
+    CHECK_EQ((*body)["tool_choice"].as_string(), "none");
+}
+
+TEST_CASE(cloud_chat_rejects_unknown_or_unrequested_tools) {
+    using namespace tn;
+    const auto& provider = *find_cloud_provider("ollama");
+    ToolChatTransport transport;
+    transport.first = R"({"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"unknown","arguments":"{}"}}]}}]})";
+    const std::vector<ChatMessage> input{{"user", "hello"}};
+    CHECK(!cloud_chat(transport, provider, provider.default_model, "", input, 32, true).ok());
+    CHECK_EQ(transport.requests.size(), size_t{1});
+    transport.requests.clear();
+    CHECK(!cloud_chat(transport, provider, provider.default_model, "", input, 32).ok());
+    CHECK_EQ(transport.requests.size(), size_t{1});
+}
+
+TEST_CASE(llamacpp_uses_loopback_and_an_optional_bearer) {
+    using namespace tn;
+    const auto* provider = find_cloud_provider("llamacpp");
+    CHECK(provider != nullptr);
+    if (!provider) return;
+    MockTransport transport;
+    const std::string url = "http://127.0.0.1:8080/v1/chat/completions";
+    transport.add_route({"POST", url, {200, {}, R"({"choices":[{"message":{"content":"hi"}}]})"}});
+    REQUIRE_OK(cloud_chat(transport, *provider, "test-model", "", {{"user", "hi"}}, 32));
+    CHECK(transport.requests()[0].headers.empty());
+    REQUIRE_OK(cloud_chat(transport, *provider, "test-model", "test-token", {{"user", "hi"}}, 32));
+    CHECK_EQ(transport.requests()[1].url, url);
+    CHECK_EQ(transport.requests()[1].headers[0].second, "Bearer test-token");
+}

@@ -15,6 +15,7 @@ constexpr CloudProvider providers[] = {
     {"tryflama", "https://ai.tryflama.com/v1/chat/completions", "TRYFLAMA_API_KEY", "qwen3.8-27b"},
     {"local-api", "http://127.0.0.1:11434/v1/chat/completions", "TEGRANOVA_API_KEY", "tegranova"},
     {"ollama", "http://127.0.0.1:11434/v1/chat/completions", "", "qwen2.5:0.5b"},
+    {"llamacpp", "http://127.0.0.1:8080/v1/chat/completions", "LLAMACPP_API_KEY", "local-model"},
     {"openrouter", "https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY", "openrouter/free"},
 };
 
@@ -27,10 +28,12 @@ const CloudProvider* find_cloud_provider(const std::string& id) {
 }
 
 Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& provider, const std::string& model,
-                               const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens) {
+                               const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens,
+                               bool enable_tools) {
     using Reply = Result<std::string>;
     const bool ollama = std::string(provider.id) == "ollama";
-    const bool local = ollama || std::string(provider.id) == "local-api";
+    const bool llamacpp = std::string(provider.id) == "llamacpp";
+    const bool local = ollama || llamacpp || std::string(provider.id) == "local-api";
     if (!local && !transport.supports_tls()) return Reply::failure(Code::Unsupported, "Hosted chat requires a TLS-enabled build.");
     if (model.empty() || messages.empty() || max_tokens < 1 || max_tokens > 8192)
         return Reply::failure(Code::InvalidArgument, "Specify a model, a prompt and a limit of 1-8192 output tokens.");
@@ -38,7 +41,7 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
         return Reply::failure(Code::InvalidArgument, "The provider key contains invalid characters.");
     const bool kilo_free = std::string(provider.id) == "kilo" &&
         (model == "kilo-auto/free" || (model.size() > 5 && model.compare(model.size() - 5, 5, ":free") == 0));
-    if (key.empty() && !kilo_free && !ollama)
+    if (key.empty() && !kilo_free && !ollama && !llamacpp)
         return Reply::failure(Code::Auth, std::string("Set ") + provider.key_env + " for this provider and model.");
 
     Json payload = Json::object();
@@ -58,30 +61,88 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
         entry["content"] = message.content;
         history.push_back(std::move(entry));
     }
+    if (enable_tools) {
+        Json parameters = Json::object();
+        parameters["type"] = "object";
+        parameters["properties"] = Json::object();
+        parameters["additionalProperties"] = false;
+
+        Json function = Json::object();
+        function["name"] = "chat_message_count";
+        function["description"] = "Count messages provided in this chat request, including the current user message.";
+        function["parameters"] = std::move(parameters);
+        Json tool = Json::object();
+        tool["type"] = "function";
+        tool["function"] = std::move(function);
+        Json tools = Json::array();
+        tools.push_back(std::move(tool));
+        payload["tools"] = std::move(tools);
+        payload["tool_choice"] = "auto";
+    }
     payload["messages"] = std::move(history);
     HttpRequest req;
     req.method = "POST";
     req.url = provider.endpoint;
     req.content_type = "application/json";
     if (!ollama && !key.empty()) req.headers.emplace_back("Authorization", "Bearer " + key);
-    req.body = payload.dump();
-
     HttpOptions options;
     options.follow_redirects = false;
     options.timeout_ms = 90000;
     options.max_body_bytes = 1024 * 1024;
-    auto response = transport.request(req, options);
-    if (!response.ok()) return Reply::failure(response.status.code, local ? "The inference server is unavailable on localhost." : "Could not complete the HTTPS request.");
-    if (!response->ok()) {
-        const int status = response->status;
-        const auto code = status == 401 || status == 403 ? Code::Auth :
-                          status == 429 || status == 402 ? Code::Exhausted : Code::Network;
-        return Reply::failure(code, std::string(provider.id) + " returned HTTP " + std::to_string(status) + ".");
+    auto request_message = [&]() -> Result<Json> {
+        req.body = payload.dump();
+        auto response = transport.request(req, options);
+        if (!response.ok())
+            return Result<Json>::failure(response.status.code, local ?
+                "The inference server is unavailable on localhost." : "Could not complete the HTTPS request.");
+        if (!response->ok()) {
+            const int status = response->status;
+            const auto code = status == 401 || status == 403 ? Code::Auth :
+                              status == 429 || status == 402 ? Code::Exhausted : Code::Network;
+            return Result<Json>::failure(code, std::string(provider.id) + " returned HTTP " + std::to_string(status) + ".");
+        }
+        if (response->truncated) return Result<Json>::failure(Code::Exhausted, "Hosted chat response exceeded 1 MiB.");
+        const auto parsed = Json::parse(response->body);
+        if (!parsed.ok()) return Result<Json>::failure(Code::ParseError, "Provider response was invalid JSON.");
+        const auto& message = (*parsed)["choices"][size_t{0}]["message"];
+        if (!message.is_object())
+            return Result<Json>::failure(Code::ParseError, "Provider response contained no assistant message.");
+        return Result<Json>::success(message);
+    };
+
+    auto reply = request_message();
+    if (!reply.ok()) return Reply::failure(reply.status);
+    const auto& calls = (*reply)["tool_calls"];
+    if (calls.is_array() && calls.size() != 0) {
+        if (!enable_tools || calls.size() != 1)
+            return Reply::failure(Code::Unsupported, "Only one explicitly enabled tool call is supported.");
+        const auto& call = calls[size_t{0}];
+        const auto id = call["id"].as_string();
+        const auto& function = call["function"];
+        const auto arguments = Json::parse(function["arguments"].as_string());
+        if (id.empty() || id.size() > 128 || call["type"].as_string() != "function" ||
+            function["name"].as_string() != "chat_message_count" ||
+            !arguments.ok() || !arguments->is_object() || !arguments->members().empty())
+            return Reply::failure(Code::Unsupported, "Provider returned an unknown or invalid tool call.");
+
+        Json assistant = Json::object();
+        assistant["role"] = "assistant";
+        assistant["content"] = (*reply)["content"].as_string();
+        assistant["tool_calls"] = (*reply)["tool_calls"];
+        payload["messages"].push_back(std::move(assistant));
+        Json output = Json::object();
+        output["role"] = "tool";
+        output["tool_call_id"] = id;
+        output["content"] = std::to_string(messages.size());
+        payload["messages"].push_back(std::move(output));
+        payload["tool_choice"] = "none";
+        reply = request_message();
+        if (!reply.ok()) return Reply::failure(reply.status);
+        if ((*reply)["tool_calls"].size() != 0)
+            return Reply::failure(Code::Unsupported, "Provider tried to run another tool in this turn.");
     }
-    if (response->truncated) return Reply::failure(Code::Exhausted, "Hosted chat response exceeded 1 MiB.");
-    const auto parsed = Json::parse(response->body);
-    if (!parsed.ok()) return Reply::failure(Code::ParseError, "Provider response was invalid JSON.");
-    const auto& content = (*parsed)["choices"][size_t{0}]["message"]["content"].as_string();
+
+    const auto content = (*reply)["content"].as_string();
     if (content.empty()) return Reply::failure(Code::ParseError, "Provider response contained no assistant text.");
     return Reply::success(content);
 }

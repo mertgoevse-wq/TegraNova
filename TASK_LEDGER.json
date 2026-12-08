@@ -2,7 +2,7 @@
   "schema": "tegranova.task-ledger/1",
   "project": "TegraNova AI Studio",
   "version": "0.1.0",
-  "updated": "2026-12-07",
+  "updated": "2026-12-08",
   "evidence_levels": [
     "RESEARCHED",
     "IMPLEMENTED",
@@ -18,7 +18,8 @@
     "host": "Dell Latitude 5530, i5-1245U, 16 GB, Windows 11 Pro, MSVC 2022",
     "cross": "WSL2 Ubuntu, devkitPro /opt/devkitpro, devkitA64 GCC 16.1.0, libnx",
     "console": "none available; all on-device tasks BLOCKED",
-    "build_root_note": "devkitPro make cannot handle spaces; build from /root/tnbuild"
+    "build_root_note": "devkitPro make cannot handle spaces; build from /root/tnbuild",
+    "emulator": "Eden 0.2.1 on Windows, OpenGL smoke run using a virtual SD"
   },
   "tasks": [
     {
@@ -53,7 +54,8 @@
       ],
       "verified_by": [
         "host UI renders",
-        "NRO link"
+        "NRO link",
+        "Eden 0.2.1: dashboard, Models, Chat and virtual SD startup log"
       ],
       "blocked_by": [
         "console hardware"
@@ -182,7 +184,10 @@
       "title": "Opt-in deko3d FP32 matvec diagnostic with CPU reference",
       "milestone": "M3",
       "status": "CROSS_COMPILED",
-      "evidence": ["switch/diag/source/gpu_probe.cpp", "switch/diag/source/gpu_probe.comp"],
+      "evidence": [
+        "switch/diag/source/gpu_probe.cpp",
+        "switch/diag/source/gpu_probe.comp"
+      ],
       "acceptance": "Run on hardware and record numerical parity, participating cores and timings"
     },
     {
@@ -190,7 +195,11 @@
       "title": "Windows hosted text chat with Kilo Gateway, NVIDIA NIM, Groq and OpenRouter",
       "milestone": "M6",
       "status": "HOST_TESTED",
-      "evidence": ["src/providers/cloud_chat.cpp", "tests/test_cloud_chat.cpp", "docs/CLOUD_CHAT.md"],
+      "evidence": [
+        "src/providers/cloud_chat.cpp",
+        "tests/test_cloud_chat.cpp",
+        "docs/CLOUD_CHAT.md"
+      ],
       "acceptance": "Send explicit text chat over HTTPS and parse text replies with no automatic fallback"
     },
     {
@@ -474,7 +483,10 @@
       "title": "Local chat archive with active session and interrupted-write recovery",
       "milestone": "M2",
       "status": "HOST_TESTED",
-      "evidence": ["src/engines/llm/chat.cpp", "tests/test_chat_archive.cpp"],
+      "evidence": [
+        "src/engines/llm/chat.cpp",
+        "tests/test_chat_archive.cpp"
+      ],
       "acceptance": "Migrate, switch and restore archived conversations"
     },
     {
@@ -482,7 +494,10 @@
       "title": "Windows offline image generation through stable-diffusion.cpp",
       "milestone": "M6",
       "status": "HOST_TESTED",
-      "evidence": ["scripts/Invoke-LocalImage.ps1", "docs/MODEL_LIBRARY.md"],
+      "evidence": [
+        "scripts/Invoke-LocalImage.ps1",
+        "docs/MODEL_LIBRARY.md"
+      ],
       "acceptance": "Write a valid PNG on CPU and in CPU/Vulkan hybrid mode"
     },
     {
@@ -512,6 +527,29 @@
         "M4-MEMORY",
         "M10-API",
         "REL-PKG"
+      ]
+    },
+    {
+      "id": "M1-SD-SESSION",
+      "title": "SD session logs and correct Horizon application heap accounting",
+      "milestone": "M1",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "src/core/log.cpp",
+        "src/platform/horizon/platform_horizon.cpp",
+        "tests/test_log.cpp",
+        "TEST_REPORT.md"
+      ],
+      "verified_by": [
+        "Windows host suite",
+        "Eden startup, virtual SD trace and model listing"
+      ],
+      "blocked_by": [
+        "console hardware"
+      ],
+      "acceptance": "Capture startup, model load, generation and shutdown on a real SD card.",
+      "dependencies": [
+        "M1-APP"
       ]
     }
   ]

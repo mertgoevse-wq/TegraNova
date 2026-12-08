@@ -1,4 +1,4 @@
-# PROJECT_STATE.md — snapshot 2026-12-07, v0.1.0
+# PROJECT_STATE.md — snapshot 2026-12-08, v0.1.0
 
 This file is the single-page truth of where the project stands. Update it every work cycle.
 
@@ -6,7 +6,7 @@ This file is the single-page truth of where the project stands. Update it every 
 
 Native Switch homebrew (Atmosphère/libnx) with a real CPU GGUF engine, 15-screen native UI,
 Ollama-shaped local API, Hugging Face/Civitai clients and a diagnostics NRO — **host-tested and
-cross-compiled, never run on a console; no GPU, diffusion or video engine.**
+cross-compiled, with an Eden UI smoke test. Nintendo Switch hardware acceptance is pending.**
 
 ## Artifacts
 
@@ -14,8 +14,15 @@ The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages the two NROs. [SHA25
 
 ## Verified in this cycle
 
+- Eden 0.2.1 displayed the freshly built app via OpenGL. The virtual SD trace contains a startup
+  and first frame marker, lists SmolLM2, and records navigation to Models and Chat.
+- The corrected Horizon heap preflight reported 3277 MiB available under emulation. This is
+  evidence for the allocator accounting, with hardware figures still to be measured.
+- Windows Tiny SD generated a PNG with CPU/Vulkan. FFmpeg exported a 96-frame 720p H.264 clip.
+  The clip animates a still image.
+
 - Host build: MSVC 2022, CMake VS17 generator, zero errors.
-- Tests: **77 tests, 876 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
+- Tests: **108 tests, 1077 checks, 0 failures** (`tn_tests.exe`), including hub URL/parse, download
   resume/hash/atomic, API routing/auth **over a real socket**, chat trimming, UI state/input and
   JSON/SHA/fs core.
 - Cross-compile: both NROs link against libnx with devkitA64 GCC 16.1.0 (WSL Ubuntu, devkitPro).
@@ -30,7 +37,7 @@ The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages the two NROs. [SHA25
 - Any execution on Nintendo Switch hardware (no console available).
 - GPU execution on the console. The diag NRO includes a cross-compiled FP32 matvec experiment. Model generation still uses the CPU.
 - Switch diffusion, video, ControlNet and executable extensions. The Windows companion generated images on CPU and CPU/Vulkan.
-- On-device HTTPS/TLS (mbedTLS not compiled in) and on-device API server start.
+- On-device HTTPS/TLS (mbedTLS is linked) and on-device API server start.
 - FAT32/exFAT behaviour with real SD cards, thermals, battery, docked 1080p output.
 
 ## Open issues / risks

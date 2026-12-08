@@ -3,6 +3,13 @@
 Ordered, executable. Each item has an acceptance check. Do the first unblocked item; update this
 file and PROJECT_STATE.md when it is done.
 
+## Emulator and SD-log follow-up
+
+The app reached its dashboard and model list in Eden 0.2.1. Inspect
+`sdmc:/switch/TegraNova/logs/tegranova.log` after the hardware run. An orderly exit records
+`Session ended`. When the process stops abruptly, share the log through its last recorded
+checkpoint. Use the diagnostic NRO's `logs/diag.log` with its JSON report.
+
 ## 1. On-console acceptance of M0 + M1 + M2 (needs hardware)
 
 1. Copy `dist/TegraNova-Switch-v0.1.0.zip` contents to the SD root.
@@ -17,7 +24,10 @@ file and PROJECT_STATE.md when it is done.
 Acceptance: a real generated sentence and a benchmark record exist in `benchmarks/latest.json`
 on the SD card, and the report is committed under `docs/hardware/` with the hashes.
 
-## 2. Enable TLS in the Switch build
+## 2. Verify TLS on Switch hardware
+
+The app already links mbedTLS and embeds the Mozilla CA bundle. The remaining check is a live
+console request with certificate and hostname verification.
 
 - Link `switch-mbedtls` and `switch-curl`-free plain sockets with `TEGRANOVA_WITH_MBEDTLS`.
 - Embed a CA bundle (Mozilla, `third_party/cacert.pem`), record its licence.

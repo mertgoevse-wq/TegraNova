@@ -41,6 +41,7 @@ constexpr int kHeight = 720;
 
 Framebuffer g_fb;
 bool g_fb_ready = false;
+bool g_frame_presented = false;
 PadState g_pad;
 Font g_font;
 std::unique_ptr<Engine> g_engine;
@@ -78,6 +79,10 @@ void blit(Canvas& canvas, u32 stride) {
                     static_cast<size_t>(w) * 4);
     }
     framebufferEnd(&g_fb);
+    if (!g_frame_presented) {
+        g_frame_presented = true;
+        TN_INFO("display", "First frame presented");
+    }
 }
 
 void draw_frame(Canvas& canvas) {
@@ -89,10 +94,15 @@ void draw_frame(Canvas& canvas) {
 }
 
 bool init_framebuffer() {
-    if (R_FAILED(framebufferCreate(&g_fb, nwindowGetDefault(), kWidth, kHeight, PIXEL_FORMAT_RGBA_8888, 2))) {
+    const ::Result created = framebufferCreate(&g_fb, nwindowGetDefault(), kWidth, kHeight,
+                                                 PIXEL_FORMAT_RGBA_8888, 2);
+    if (R_FAILED(created)) {
+        TN_ERROR("display", "framebufferCreate failed: 0x%08x", created);
         return false;
     }
-    if (R_FAILED(framebufferMakeLinear(&g_fb))) {
+    const ::Result linear = framebufferMakeLinear(&g_fb);
+    if (R_FAILED(linear)) {
+        TN_ERROR("display", "framebufferMakeLinear failed: 0x%08x", linear);
         framebufferClose(&g_fb);
         return false;
     }
@@ -102,7 +112,13 @@ bool init_framebuffer() {
 
 std::string ask_text(const std::string& guide, const std::string& draft = "") {
     SwkbdConfig kbd;
-    if (R_FAILED(swkbdCreate(&kbd, 0))) return {};
+    const ::Result opened = swkbdCreate(&kbd, 0);
+    if (R_FAILED(opened)) {
+        TN_WARN("keyboard", "swkbdCreate failed: 0x%08x", opened);
+        g_state.notice = "The system keyboard could not open.";
+        g_state.notice_tone = "warn";
+        return {};
+    }
     swkbdConfigMakePresetDefault(&kbd);
     swkbdConfigSetGuideText(&kbd, guide.c_str());
     if (!draft.empty()) swkbdConfigSetInitialText(&kbd, draft.c_str());
@@ -110,16 +126,18 @@ std::string ask_text(const std::string& guide, const std::string& draft = "") {
     char out[1024] = {0};
     const ::Result rc = swkbdShow(&kbd, out, sizeof(out));
     swkbdClose(&kbd);
+    if (R_FAILED(rc)) TN_DEBUG("keyboard", "Keyboard dismissed: 0x%08x", rc);
     return R_SUCCEEDED(rc) ? std::string(out) : std::string();
 }
 
 void load_settings(Settings* settings, const Paths& paths) {
-    settings->load(fs::join(paths.config, "settings.json"));
+    const auto loaded = settings->load(fs::join(paths.config, "settings.json"));
+    if (!loaded.ok()) TN_WARN("settings", "Load failed (%s)", code_name(loaded.code));
 }
 
 void save_settings(const Settings& settings, const Paths& paths) {
-    fs::ensure_dirs(paths.config);
-    settings.save(fs::join(paths.config, "settings.json"));
+    const auto saved = settings.save(fs::join(paths.config, "settings.json"));
+    if (!saved.ok()) TN_ERROR("settings", "Save failed (%s)", code_name(saved.code));
 }
 
 void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings& settings) {
@@ -142,6 +160,7 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     const std::string notice_seen_before = g_state.notice_seen;
     const uint64_t notice_since_before = g_state.notice_since_ns;
     g_state = build_ui_state(in);
+    g_state.can_exit = true;
     g_state.hf_results = g_hf_rows;
     g_state.civitai_results = g_civitai_rows;
     g_state.hub_query = g_hub_query;
@@ -309,6 +328,7 @@ void save_chat(const Paths& paths) {
     const ChatArchive archive(paths.chats);
     const auto status = archive.save(g_session);
     if (!status.ok()) {
+        TN_ERROR("chat", "Archive save failed (%s)", code_name(status.code));
         g_state.notice = status.message;
         g_state.notice_tone = "danger";
     }
@@ -425,7 +445,12 @@ tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, con
     Engine::Options opts;
     opts.n_ctx = settings.context;
     opts.n_threads = settings.threads;  // 0 uses every core allowed by Horizon
-    return Engine::load(path, opts, &hw);
+    TN_INFO("engine", "Loading CPU model (%llu bytes, context %u)",
+            static_cast<unsigned long long>(fs::file_size(path)), static_cast<unsigned>(opts.n_ctx));
+    auto loaded = Engine::load(path, opts, &hw);
+    if (!loaded.ok()) TN_ERROR("engine", "Model load failed (%s)", code_name(loaded.status.code));
+    else TN_INFO("engine", "Model loaded");
+    return loaded;
 }
 
 // Text fallback if the framebuffer is unavailable (e.g. applet restrictions).
@@ -481,6 +506,7 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     bool dropped = false;
     const std::vector<ChatMessage> tail = trim_chat_history(history, count_tokens, budget, &dropped);
     if (tail.empty()) {
+        TN_WARN("engine", "Insufficient chat context (budget %d tokens)", budget);
         g_state.notice = "Context window too small for this conversation - increase it in Settings";
         g_state.notice_tone = "danger";
         refresh_state(*g_hw, *g_paths, *g_settings);
@@ -497,6 +523,7 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     g_state.notice_tone = dropped ? "warn" : "info";
     draw_frame(canvas);
     uint64_t last_draw = 0;
+    TN_INFO("engine", "Starting chat generation (up to %d tokens)", params.max_tokens);
     auto stats = g_engine->generate_text(
         prompt, params,
         [&](int32_t, const std::string& piece) {
@@ -508,8 +535,6 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
                 last_draw = now;
                 g_state.chat = g_chat;
                 draw_frame(canvas);
-                padUpdate(&g_pad);
-                if (padGetButtonsDown(&g_pad) & HidNpadButton_B) g_engine->cancel();
             }
             return true;
         },
@@ -518,10 +543,11 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
             // Poll the pad while the engine is busy; the engine checks this
             // during prompt processing as well, so B works before token one.
             padUpdate(&g_pad);
-            return (padGetButtonsDown(&g_pad) & HidNpadButton_B) != 0;
+            return !appletMainLoop() || (padGetButtonsDown(&g_pad) & HidNpadButton_B) != 0;
         });
     if (stats.ok() && !g_chat.back().text.empty()) g_session.add("assistant", g_chat.back().text);
     if (stats.ok() && stats->cancelled) {
+        TN_INFO("engine", "Generation cancelled after %u tokens", stats->generated_tokens);
         if (g_chat.back().text.empty()) g_chat.back().text = "(cancelled)";
         g_chat.back().meta = "cancelled";
         char done[96];
@@ -539,6 +565,7 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
         g_state.notice = done;
         g_state.notice_tone = "success";
     } else {
+        TN_ERROR("engine", "Generation failed (%s)", code_name(stats.status.code));
         g_chat.back().text = "Error: " + stats.status.message;
         g_chat.back().meta = "failed";
         g_state.notice = stats.status.message;
@@ -596,16 +623,34 @@ void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings) {
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
+    const Paths paths = Paths::from_root("sdmc:/switch/TegraNova");
+    auto& log = Log::instance();
+    log.set_level(LogLevel::Debug);
+    const auto log_dir = fs::ensure_dirs(paths.logs);
+    const auto log_open = log_dir.ok() ? log.set_file(fs::join(paths.logs, "tegranova.log"), false) : log_dir;
+    struct SessionEnd {
+        ~SessionEnd() {
+            TN_INFO("app", "Session ended");
+            Log::instance().close_file();
+        }
+    } session_end;
+    TN_INFO("app", "Session started: %s %s", kProductName, kVersionString);
+    if (!log_open.ok()) {
+        TN_ERROR("log", "SD session log is unavailable (%s)", code_name(log_open.code));
+    }
+    const auto directories = paths.ensure_all();
+    if (!directories.ok()) TN_ERROR("app", "Data directories unavailable (%s)", code_name(directories.code));
+
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
     hidInitializeTouchScreen();
 
     auto platform = create_platform();
-    HardwareProfile hw = platform->detect();
-    const Paths paths = Paths::from_root(platform->data_dir());
-    paths.ensure_all();
-    Log::instance().set_file(fs::join(paths.logs, "tegranova.log"), false);
-    TN_INFO("app", "%s %s starting on %s", kProductName, kVersionString, hw.platform_name.c_str());
+    const HardwareProfile hw = platform->detect();
+    TN_INFO("app", "Horizon %s, %s mode, %u usable cores, %llu MiB available in app heap",
+            hw.os_version.c_str(), hw.applet_mode ? "applet" : "application",
+            static_cast<unsigned>(hw.cpu.usable_cores),
+            static_cast<unsigned long long>(hw.memory.app_heap_bytes / (1024 * 1024)));
 
     Settings settings;
     load_settings(&settings, paths);
@@ -615,6 +660,7 @@ int main(int argc, char** argv) {
     g_settings = &settings;
     scan_models(paths);
     scan_loras(paths);
+    TN_INFO("library", "Discovered %zu models and %zu adapters", g_model_paths.size(), g_lora_files.size());
     const auto template_dir = fs::join(paths.root, "extensions");
     const auto templates = fs::list_dir(template_dir);
     if (templates.ok()) {
@@ -632,13 +678,16 @@ int main(int argc, char** argv) {
 
     auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
     if (!font.ok()) {
+        TN_ERROR("display", "Embedded font load failed (%s)", code_name(font.status.code));
         consoleInit(nullptr);
         std::printf("font error: %s\n", font.status.message.c_str());
         consoleUpdate(nullptr);
         while (appletMainLoop()) {
             padUpdate(&g_pad);
             if (padGetButtonsDown(&g_pad) & HidNpadButton_Plus) break;
+            consoleUpdate(nullptr);
         }
+        consoleExit(nullptr);
         return 1;
     }
     g_font = std::move(*font);
@@ -648,7 +697,10 @@ int main(int argc, char** argv) {
     std::string api_boot_error;
     if (settings.api_enabled) {
         const Status started = api_start(paths, settings);
-        if (!started.ok()) api_boot_error = started.message;
+        if (!started.ok()) {
+            TN_ERROR("api", "Startup failed (%s)", code_name(started.code));
+            api_boot_error = started.message;
+        }
     }
 
     Canvas canvas(kWidth, kHeight);
@@ -657,6 +709,10 @@ int main(int argc, char** argv) {
     g_state.notice_tone = "info";
     if (!api_boot_error.empty()) {
         g_state.notice = "API not started: " + api_boot_error;
+        g_state.notice_tone = "warn";
+    }
+    if (!log.file_open()) {
+        g_state.notice = "SD logging unavailable. Check the SD card.";
         g_state.notice_tone = "warn";
     }
     draw_frame(canvas);
@@ -668,7 +724,10 @@ int main(int argc, char** argv) {
         api_service();
         if (tick_notice(g_state, Clock::monotonic_ns())) draw_frame(canvas);
         const u64 down = padGetButtonsDown(&g_pad);
-        if (down & HidNpadButton_Plus) running = false;
+        if (down & HidNpadButton_Plus) {
+            running = false;
+            break;
+        }
 
         InputState in;
         const HidAnalogStickState stick = padGetStickPos(&g_pad, 0);
@@ -693,6 +752,12 @@ int main(int argc, char** argv) {
 
         UiRenderer renderer(g_state, g_font);
         if (renderer.handle_input(in, kWidth, kHeight)) {
+            if (g_state.exit_requested) {
+                running = false;
+                break;
+            }
+            if (g_screen != g_state.screen)
+                TN_DEBUG("ui", "Screen %s -> %s", screen_slug(g_screen), screen_slug(g_state.screen));
             g_screen = g_state.screen;
             dirty = true;
         }
@@ -722,8 +787,8 @@ int main(int argc, char** argv) {
                 if (!text.empty()) {
                     send_message(paths, text);
                     if (g_engine) generate_reply(canvas, paths);
-                    dirty = true;
                 }
+                dirty = true;
             }
         }
 
@@ -801,6 +866,7 @@ int main(int argc, char** argv) {
                 if (!same_loaded) {
                     const auto facts = ModelFacts::inspect(want);
                     if (!facts.ok()) {
+                        TN_WARN("engine", "GGUF inspection failed (%s)", code_name(facts.status.code));
                         g_state.notice = facts.status.message;
                         g_state.notice_tone = "danger";
                         dirty = true;
@@ -808,6 +874,7 @@ int main(int argc, char** argv) {
                     }
                     const auto verdict = evaluate(*facts, hw, settings.context);
                     if (!verdict.can_activate) {
+                        TN_WARN("engine", "Activation refused: %s", verdict.reason_en.c_str());
                         g_state.notice = settings.language == "de" ? verdict.reason_de : verdict.reason_en;
                         g_state.notice_tone = "danger";
                         dirty = true;
@@ -898,7 +965,7 @@ int main(int argc, char** argv) {
         g_engine.reset();
     }
     save_settings(settings, paths);
-    TN_INFO("app", "shutting down");
+    TN_INFO("app", "Stopping (%s)", running ? "system exit" : "user exit");
     if (g_fb_ready) framebufferClose(&g_fb);
     return 0;
 }

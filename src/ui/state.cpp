@@ -204,7 +204,7 @@ UiState build_ui_state(const UiStateInput& in) {
                             ? (hw.cfw.empty() ? "Horizon OS" : hw.cfw + (hw.atmosphere_version.empty() ? "" : " " + hw.atmosphere_version))
                             : hw.cpu.model_name + " · " + hw.os_version;
         s.ram_text = mb(hw.memory.total_bytes);
-        s.ram_free_text = mb(hw.memory.available_bytes);
+        s.ram_free_text = mb(hw.memory.heap_measured ? hw.memory.app_heap_bytes : hw.memory.available_bytes);
         s.storage_text = hw.storage.valid ? mb(hw.storage.free_bytes) + " free" : "not mounted";
         s.cpu_clock_text = hw.cpu.frequency_hz ? std::to_string(hw.cpu.frequency_hz / 1000000) + " MHz" : "—";
         s.temperature_text = hw.thermal.available ? std::to_string(static_cast<int>(hw.thermal.cpu_c)) + " °C" : "n/a";
@@ -328,6 +328,7 @@ UiState build_ui_state(const UiStateInput& in) {
     }
 
     // Logs
+    s.log_on_disk = Log::instance().file_open();
     for (const auto& rec : Log::instance().recent(48)) {
         UiLogRow row;
         row.time = log_time(rec);
@@ -336,7 +337,6 @@ UiState build_ui_state(const UiStateInput& in) {
         s.logs.push_back(std::move(row));
     }
 
-    TN_INFO("ui", "built UI state for screen '%s' (%s)", screen_slug(s.screen), s.lang == Lang::De ? "de" : "en");
 
     if (in.engine && !in.chat_prompt.empty()) {
         GenerationParams params;

@@ -217,3 +217,36 @@ TEST_CASE(ui_notice_expires_and_reports_changes) {
     CHECK(!tick_notice(state, 5900));
     CHECK(tick_notice(state, 6100));
 }
+
+TEST_CASE(ui_console_exit_button_has_a_bounded_touch_target) {
+    auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
+    CHECK(font.ok());
+    if (!font.ok()) return;
+    UiState state;
+    UiRenderer renderer(state, *font);
+    InputState tap;
+    tap.touch_down = true;
+    tap.touch_x = 1070.0f;
+    tap.touch_y = 32.0f;
+    renderer.handle_input(tap, 1280.0f, 720.0f);
+    CHECK(!state.exit_requested);
+
+    state.can_exit = true;
+    renderer.handle_input(tap, 1280.0f, 720.0f);
+    CHECK(!state.exit_requested);
+    tap.touch_x = 1230.0f;
+    renderer.handle_input(tap, 1280.0f, 720.0f);
+    CHECK(state.exit_requested);
+}
+
+TEST_CASE(ui_brand_raster_respects_canvas_clip) {
+    Canvas canvas(24, 24);
+    canvas.clear(Color{1, 2, 3, 255});
+    canvas.push_clip(Rect{8, 8, 8, 8});
+    paint_brand_mark(canvas, Rect{4, 4, 16, 16});
+    canvas.pop_clip();
+    const auto& pixels = canvas.pixels();
+    const auto offset = [](int x, int y) { return (y * 24 + x) * 4; };
+    CHECK_EQ(pixels[offset(6, 12) + 2], 3);
+    CHECK(pixels[offset(12, 12) + 2] > 30);
+}

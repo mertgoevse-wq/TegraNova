@@ -104,6 +104,8 @@ struct UiState {
     Lang lang = Lang::En;
     std::string theme_name = "midnight";
     bool simple_mode = false;
+    bool can_exit = false;
+    bool exit_requested = false;
     bool docked = false;
     std::string mode_label = "Handheld";
     Screen screen = Screen::Dashboard;
@@ -160,6 +162,7 @@ struct UiState {
     std::string hub_query;
     std::vector<UiBenchmarkRow> benchmarks;
     std::vector<UiLogRow> logs;
+    bool log_on_disk = false;
     std::vector<UiStat> dashboard_stats;
     std::vector<UiStat> hardware_stats;
     std::vector<UiStat> diagnostic_stats;
@@ -206,6 +209,7 @@ private:
     Rect content_area() const;
     void draw_sidebar(Canvas& c);
     void draw_topbar(Canvas& c);
+    Rect exit_button() const;
     void draw_screen(Canvas& c);
 
     void draw_dashboard(Canvas& c);
@@ -255,6 +259,9 @@ private:
 };
 
 // Builds the sidebar entries (used by input navigation and tests).
+void paint_brand_mark(Canvas& canvas, Rect box);
+void paint_chat_background(Canvas& canvas, Rect box);
+
 std::vector<Screen> visible_screens(const UiState& state);
 
 // State assembly shared by the Switch app, the host `ui` command and tests.

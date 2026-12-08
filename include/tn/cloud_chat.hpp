@@ -15,6 +15,6 @@ struct CloudProvider {
 
 const CloudProvider* find_cloud_provider(const std::string& id);
 Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& provider, const std::string& model,
-                               const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens);
+                               const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens, bool enable_tools = false);
 
 }  // namespace tn

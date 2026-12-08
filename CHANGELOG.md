@@ -8,6 +8,13 @@ from tested behaviour.
 
 ### Added
 
+- Switch session logs capture startup, the first presented frame, navigation, model loading,
+  generation and graceful shutdown. The Logs screen shows the SD log status and recent events.
+- Added a touch Exit button, a Switch-themed README hero, a launcher mark and an embedded chat
+  background. Artwork was produced with ImageGen.
+- Added a loopback llama.cpp preset and optional read-only tool calling to the Windows text chat.
+  The desktop workflow can export H.264 zoom clips from locally generated images.
+
 - Switch build links mbedTLS 2.28.10 (`TEGRANOVA_WITH_MBEDTLS=1`) and embeds the Mozilla CA bundle (`third_party/cacert.pem`, generated into `src/providers/cacert_data.cpp` by `scripts/embed_cacert.py`). Certificate and hostname verification are required; an unparsable bundle refuses the connection. Evidence: `CROSS_COMPILED` (`switch/app` NRO builds in WSL with devkitA64; the NRO grew from about 1.0 MB to 1.6 MB because the hub search now keeps the mbedTLS code). Not exercised over the network on Switch hardware.
 
 - Post-download smoke test (`tegranova smoke -m FILE [--register]`): greedy completion of a fixed prompt, compared token-for-token against a reference stored per GGUF SHA-256 under `<data>/smoke/`. Evidence: `HOST_TESTED` (unit tests against the generated tiny model). Smoke runs reuse the engine that is already loaded (`run_smoke_test_loaded`), so a model is never held twice. An auto-registered reference only proves self-consistency and is flagged as `reference_recorded`. A user cancel ends the run as `cancelled`; a deadline ends it as `timeout`. Evidence: `HOST_TESTED` (`tests/test_smoke.cpp`; host suite at the time: 941 checks in 87 tests, 0 failures; current count 1016 checks in 95 tests). Not run on Switch hardware.
@@ -27,6 +34,11 @@ from tested behaviour.
 - Added hosted text chat through Kilo Gateway, NVIDIA NIM, Groq and OpenRouter in the Windows companion, plus an SD installer that verifies copied files.
 
 ### Fixed
+
+- Use the unused part of the libnx application heap for Horizon model preflight. Previously, the
+  kernel's free memory figure excluded the heap reservation itself.
+- Apply log redaction before delivery to every sink and keep each event on one line. Report SD
+  write failures and synchronise each successful event through the libnx file driver.
 - The Settings footer said the credentials were obfuscated. They are stored in plain text in `credentials.json`; the footer now says so. Encryption at rest is not implemented.
 - Qwen2 and Qwen3 now rotate the two head halves for RoPE. Llama retains adjacent pairs.
 - CPU worker startup and dispatch completion are synchronized. Horizon workers are assigned to cores reported by the process mask, and the CLI benchmark reports actual participants.

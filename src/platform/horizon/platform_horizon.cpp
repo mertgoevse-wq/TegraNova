@@ -9,11 +9,16 @@
 #include <cstdio>
 #include <cstring>
 #include <sys/statvfs.h>
+#include <unistd.h>
 
 #include "tn/fs.hpp"
 #include "tn/log.hpp"
 #include "tn/platform.hpp"
 #include "tn/version.hpp"
+
+// Set by libnx before app initialization and consumed by newlib.
+extern "C" char* fake_heap_start;
+extern "C" char* fake_heap_end;
 
 namespace tn {
 namespace {
@@ -117,9 +122,16 @@ public:
             hw.memory.used_bytes = used;
             hw.memory.available_bytes = hw.memory.total_bytes - used;
         }
-        hw.memory.app_heap_bytes = hw.memory.available_bytes;
-        hw.memory.heap_measured = true;
-        hw.memory.heap_source = "svcGetInfo(InfoType_TotalMemorySize/UsedMemorySize)";
+        // The kernel counts the whole libnx reservation as used. Count the
+        // untouched heap above the break, excluding allocator free blocks.
+        const auto start = reinterpret_cast<uintptr_t>(fake_heap_start);
+        const auto end = reinterpret_cast<uintptr_t>(fake_heap_end);
+        const auto cursor = reinterpret_cast<uintptr_t>(sbrk(0));
+        if (start != 0 && cursor >= start && cursor <= end) {
+            hw.memory.app_heap_bytes = end - cursor;
+            hw.memory.heap_measured = true;
+            hw.memory.heap_source = "libnx heap end minus newlib program break";
+        }
 
         // Storage
         if (fs_type_for("sdmc:/", &hw.storage.fs_type, &hw.storage.total_bytes, &hw.storage.free_bytes,

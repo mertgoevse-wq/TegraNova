@@ -1,7 +1,34 @@
-# TEST_REPORT.md — 2026-12-07, v0.1.0
+# TEST_REPORT.md — 2026-12-08, v0.1.0
 
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
+
+## 2026-12-08 acceptance run
+
+- Windows MSVC Release: 1077 checks in 108 tests, 0 failures. New checks cover log redaction in
+  every sink, preserved sessions, the bounded exit touch target, embedded raster clipping,
+  the loopback llama.cpp request and the read-only tool round trip with scripted responses.
+- Both NROs cross-compiled under WSL2 with devkitA64 and libnx. The app is 1,815,694 bytes and
+  the diagnostic build is 540,705 bytes. Both build logs contained zero compiler warnings.
+- Eden 0.2.1, OpenGL on Intel Iris Xe, using a local virtual SD with the SmolLM2 Q8_0 fixture.
+  The packaged app displayed the dashboard, Models and Chat. The SD log contains the session start,
+  first frame and screen transitions. The emulated kernel reported 2 MiB outside the libnx reservation,
+  while the app heap probe found 3277 MiB available inside it. The model was listed and passed
+  compatibility preflight. Token generation and a graceful exit were not confirmed in Eden.
+- Windows llama.cpp b13071 returned Berlin from Qwen2.5-0.5B Q4_0 and reported 4 of 25 layers
+  assigned to Vulkan, with the remaining layers on CPU. SmolLM2 also returned Berlin in a
+  separate llama.cpp CLI run. The new TegraNova loopback client and tool call use mock-transport
+  checks. The attempt to start the live server as part of the composite command was blocked
+  by the execution policy.
+- Windows stable-diffusion.cpp generated a fresh 256×256 PNG with Tiny SD, 12 steps, CPU
+  text encoder and VAE, and Vulkan diffusion on Intel Iris Xe. FFmpeg exported 96 frames of
+  1280×720 H.264. The video regression script verified a 48-frame fixture and preserved an
+  existing output on a repeated call.
+- Verified ImageGen artwork as decoded JPEGs and rendered the 1280×720 German chat screen on
+  Windows. The README banner shows a Nintendo Switch. The app embeds the launcher mark and
+  indexed chat artwork.
+- Nintendo Switch hardware measurements, diagnostic GPU parity, Qwen4 generation, native Switch
+  hybrid LLM execution and text-to-video inference remain open.
 
 ## Smoke test, parity and Switch API wiring
 
@@ -38,7 +65,7 @@ Nothing was executed on Nintendo Switch hardware.
 ## 2. Automated host tests
 
 Command: `./build/host/Release/tn_tests.exe`
-Current Windows result: **77 tests, 876 checks, 0 failures**. Coverage includes archive recovery, the two RoPE pairing layouts, the Qwen4 compatibility verdict and provider request handling.
+Earlier Windows result: **77 tests, 876 checks, 0 failures**. Coverage includes archive recovery, the two RoPE pairing layouts, the Qwen4 compatibility verdict and provider request handling.
 
 | Suite | Tests | What is covered |
 |---|---|---|
@@ -92,7 +119,7 @@ prove the app boots, renders, allocates or infers on a console.
 - Switch GPU compute, native image/video generation, Switch LoRA controls and the Switch prompt-template UI.
 - On-device TLS/HTTPS, on-device API server, real SD card performance, FAT32 4 GiB behaviour,
   thermals/battery, docked 1080p, sleep/resume.
-- Emulator runs: not used, because an emulator would not prove console behaviour anyway.
+- Full emulator generation and real-hardware acceptance are pending. See the 2026-12-08 emulator smoke results above.
 
 ## 6. How to re-run everything
 

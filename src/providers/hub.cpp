@@ -204,8 +204,7 @@ Result<HubPage> HuggingFaceClient::search(const HubFilters& filters) {
         }
         if (!model.id.empty()) page.models.push_back(std::move(model));
     }
-    TN_DEBUG("hub", "HF search '%s' -> %zu models (cursor %s)", filters.search.c_str(), page.models.size(),
-             page.next_cursor.c_str());
+    TN_DEBUG("hub", "HF search completed (%zu results)", page.models.size());
     return Result<HubPage>::success(std::move(page));
 }
 

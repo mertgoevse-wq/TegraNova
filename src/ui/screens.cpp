@@ -63,6 +63,10 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
         changed = true;
     }
     if (in.touch_down) {
+        if (state_.can_exit && exit_button().contains(in.touch_x, in.touch_y)) {
+            state_.exit_requested = true;
+            return true;
+        }
         // Sidebar hit test mirrors draw_sidebar().
         const float sidebar_w = S(216.0f);
         if (in.touch_x < sidebar_w && in.touch_y > S(78.0f)) {
@@ -726,22 +730,15 @@ void UiRenderer::draw_logs(Canvas& c) {
 
     card(c, list);
     section_label(c, Rect{list.x + S(16.0f), list.y + S(14.0f), list.w, S(12.0f)}, "EVENTS");
-    const std::vector<std::string> filters = {T("All", "Alle"), "Info", "Warn", "Error"};
-    float cx = list.x + S(70.0f);
-    for (int i = 0; i < 4; ++i) {
-        const float w = font_.measure(filters[i], S(9.5f)) + S(20.0f);
-        chip(c, Rect{cx, list.y + S(10.0f), w, S(22.0f)}, filters[i], i == 0, true);
-        cx += w + S(6.0f);
-    }
     float y = list.y + S(44.0f);
     c.push_clip(list.inset(S(1.0f)));
     if (state_.logs.empty()) {
         c.text(font_, T("No log entries in this session.", "Keine Log-Einträge in dieser Sitzung."), list.x + S(18.0f), y,
                S(11.0f), theme_.faint);
     }
-    for (size_t i = 0; i < state_.logs.size(); ++i) {
+    for (auto entry = state_.logs.rbegin(); entry != state_.logs.rend(); ++entry) {
         if (y + S(22.0f) > list.bottom() - S(8.0f)) break;
-        const auto& l = state_.logs[i];
+        const auto& l = *entry;
         Color level = theme_.muted;
         if (l.level == "warn") level = theme_.warn;
         if (l.level == "error") level = theme_.danger;
@@ -759,9 +756,8 @@ void UiRenderer::draw_logs(Canvas& c) {
     section_label(c, Rect{detail.x + S(16.0f), detail.y + S(14.0f), detail.w, S(12.0f)}, T("SESSION", "SITZUNG"));
     const UiStat rows[] = {
         UiStat{T("Log file", "Log-Datei"), "logs/tegranova.log", "", 0},
-        UiStat{T("Level", "Stufe"), "info", "", 0},
-        UiStat{T("Redaction", "Zensierung"), "tokens, keys, paths", "", 0},
-        UiStat{T("Ring buffer", "Ringpuffer"), "512 entries", "", 0},
+        UiStat{T("Disk logging", "SD-Protokoll"),
+               state_.log_on_disk ? T("Active", "Aktiv") : T("Inactive", "Inaktiv"), "", 0},
     };
     float ry = detail.y + S(40.0f);
     for (const auto& r : rows) {

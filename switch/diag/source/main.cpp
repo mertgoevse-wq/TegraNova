@@ -29,12 +29,17 @@ int main(int argc, char** argv) {
     auto platform = tn::create_platform();
     const tn::HardwareProfile hw = platform->detect();
     const tn::Paths paths = tn::Paths::from_root(platform->data_dir());
-    paths.ensure_all();
-    tn::Log::instance().set_file(tn::fs::join(paths.logs, "diag.log"), false);
+    const auto directories = paths.ensure_all();
+    const auto log = tn::Log::instance().set_file(tn::fs::join(paths.logs, "diag.log"), false);
+    TN_INFO("diag", "Session started");
+    if (!directories.ok()) TN_WARN("diag", "Data directories unavailable");
+    if (!log.ok()) TN_WARN("diag", "SD session log unavailable");
 
     const tn::DiagReport report = tn::collect_diagnostics(hw, "devkitA64");
     const std::string out = tn::fs::join(paths.diagnostics, "report.json");
     const tn::Status st = report.write(out);
+    if (st.ok()) TN_INFO("diag", "Hardware report saved");
+    else TN_ERROR("diag", "Hardware report failed (%s)", tn::code_name(st.code));
 
     std::printf("\x1b[2J");
     std::printf("%s %s - M0 platform diagnostics\n\n", tn::kProductName, tn::kVersionString);
@@ -52,6 +57,7 @@ int main(int argc, char** argv) {
         const u64 down = padGetButtonsDown(&pad);
         if (down & HidNpadButton_Plus) break;
         if (down & HidNpadButton_Y) {
+            TN_INFO("diag", "Starting CPU/GPU FP32 matvec probe");
             std::printf("Running CPU/GPU FP32 matvec probe...\n");
             consoleUpdate(nullptr);
             const tn::Json probe = run_gpu_probe();
@@ -62,5 +68,7 @@ int main(int argc, char** argv) {
         consoleUpdate(nullptr);
     }
     consoleExit(nullptr);
+    TN_INFO("diag", "Session ended");
+    tn::Log::instance().close_file();
     return 0;
 }

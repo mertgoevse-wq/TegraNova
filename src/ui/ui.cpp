@@ -178,7 +178,7 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
         const float spread = static_cast<float>(i) * S(1.6f);
         canvas.stroke_round_rect(logo.inset(-spread), S(10.0f) + spread, 1.0f, theme_.accent.with_alpha(26));
     }
-    icon(canvas, kIconSpark, logo.inset(S(8.0f)), theme_.on_accent);
+    paint_brand_mark(canvas, logo.inset(S(2.0f)));
     canvas.text(font_, "TegraNova", logo.right() + S(10.0f), logo.y + S(3.0f), S(16.5f), theme_.text);
     canvas.text(font_, "AI STUDIO", logo.right() + S(11.0f), logo.y + S(22.0f), S(8.5f), theme_.faint);
 
@@ -237,6 +237,10 @@ void UiRenderer::draw_sidebar(Canvas& canvas) {
     }
 }
 
+Rect UiRenderer::exit_button() const {
+    return Rect{width_ - S(100.0f), S(16.0f), S(76.0f), S(28.0f)};
+}
+
 void UiRenderer::draw_topbar(Canvas& canvas) {
     const float sidebar_w = S(216.0f);
     canvas.fill_rect(Rect{sidebar_w, 0, width_ - sidebar_w, S(60.0f)}, theme_.bg);
@@ -264,6 +268,11 @@ void UiRenderer::draw_topbar(Canvas& canvas) {
 
     // Right-side chips
     float x = width_ - S(24.0f);
+    if (state_.can_exit) {
+        const Rect quit = exit_button();
+        button(canvas, quit, T("Exit", "Beenden"), false);
+        x = quit.x - S(8.0f);
+    }
     const auto chip_right = [&](const std::string& text, Color fg, Color bg, float dot_color_alpha) {
         const float w = font_.measure(text, S(10.5f)) + S(26.0f);
         x -= w;
@@ -774,6 +783,7 @@ void UiRenderer::draw_chat(Canvas& c) {
     c.push_clip(transcript);
     float ty = transcript.y + S(4.0f);
     if (state_.chat.empty()) {
+        paint_chat_background(c, transcript);
         empty_state(c, transcript, T("Start a conversation", "Starte eine Unterhaltung"),
                     T("Tokens stream from the local GGUF model. Nothing leaves the console.",
                       "Tokens streamen aus dem lokalen GGUF-Modell. Nichts verlässt die Konsole."));

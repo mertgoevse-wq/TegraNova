@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "tn/status.hpp"
+
 namespace tn {
 
 enum class LogLevel : int { Trace = 0, Debug = 1, Info = 2, Warn = 3, Error = 4, Off = 5 };
@@ -30,8 +32,9 @@ public:
     void set_level(LogLevel level);
     LogLevel level() const;
     void add_sink(LogSink sink);
-    void set_file(const std::string& path, bool truncate);
+    Status set_file(const std::string& path, bool truncate);
     void close_file();
+    bool file_open() const;
 
     void log(LogLevel level, const char* tag, const std::string& message);
     void logf(LogLevel level, const char* tag, const char* fmt, ...);
@@ -46,6 +49,7 @@ public:
 
 private:
     Log() = default;
+    std::string redact_locked(const std::string& text) const;
     mutable std::mutex mutex_;
     std::vector<LogSink> sinks_;
     std::vector<std::string> secrets_;

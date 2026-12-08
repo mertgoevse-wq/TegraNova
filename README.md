@@ -1,5 +1,11 @@
 # TegraNova AI Studio
 
+![TegraNova AI Studio](data/brand/readme-banner.jpg)
+
+The Switch app records lifecycle and error events in `sdmc:/switch/TegraNova/logs/tegranova.log`.
+The Logs screen shows whether the SD file is open. The [desktop companion guide](docs/LOCAL_WORKFLOWS.md)
+covers text models, read-only chat tools, image generation and MP4 export.
+
 [Deutsch](docs/README_DE.md) · [Model library and local images](docs/MODEL_LIBRARY.md) · [Chat providers](docs/CLOUD_CHAT.md)
 
 A native, offline-first AI inference platform for **Nintendo Switch V1 (Erista, HAC-001,
@@ -142,7 +148,7 @@ host `ld` is used and fails with "unrecognised emulation mode").
    and `diagnostics/gpu-probe.json`. Press + to exit.
 
 Windows can also install the two verified NRO files and an optional local model onto a mounted SD
-volume. Run `./scripts/Install-Switch.ps1 -SdRoot E:\ -WhatIf` to preview. Replace `E:\` with
+volume. Run `./scripts/Install-Switch.ps1 -SdRoot E:\ -WhatIf` to preview. Replace `E:` with
 Windows' assigned SD drive and optionally add `-Model` with a local GGUF path.
 
 In Chat, press **X** to send, **Y** for a new conversation, **L/R** to switch, and **ZL/ZR** to scroll.

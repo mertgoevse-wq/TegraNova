@@ -69,6 +69,7 @@ struct Args {
     bool all_screens = false;
     bool docked = false;
     bool online = false;
+    bool tools = false;
     int port = 11434;
     int width = 1280;
     int height = 720;
@@ -128,6 +129,7 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--all") a.all_screens = true;
         else if (s == "--docked") a.docked = true;
         else if (s == "--online") a.online = true;
+        else if (s == "--tools") a.tools = true;
         else if (s == "--query") a.query = a.next(i, argc, argv, ok);
         else if (s == "--register") a.register_ref = true;
         else if (s == "--timeout") a.timeout_s = std::atof(a.next(i, argc, argv, ok).c_str());
@@ -156,7 +158,7 @@ void usage() {
         "  run -m FILE -p TEXT         generate text (real CPU inference)\n"
         "  smoke -m FILE [--register]  post-download smoke test against the recorded reference\n"
         "  chat -m FILE                interactive chat session\n"
-        "  cloud-chat --provider ID    chat via kilo, nim, groq, openrouter, tryflama, ollama or local-api\n"
+        "  cloud-chat --provider ID    chat via kilo, nim, groq, openrouter, tryflama, ollama, llamacpp or local-api [--tools]\n"
         "    [-m ID] [-p TEXT]         model override and optional single prompt\n"
         "  bench -m FILE               prompt/generation throughput benchmark\n"
         "  serve -m FILE [--port N]    local Ollama-compatible API (loopback, opt-in)\n"
@@ -174,7 +176,7 @@ void usage() {
 int cmd_cloud_chat(const Args& a) {
     const auto* provider = find_cloud_provider(a.provider);
     if (!provider) {
-        std::fprintf(stderr, "Choose --provider kilo, nim, groq, openrouter, tryflama, ollama or local-api.\n");
+        std::fprintf(stderr, "Choose --provider kilo, nim, groq, openrouter, tryflama, ollama, llamacpp or local-api.\n");
         return 1;
     }
     const std::string model = a.model.empty() ? provider->default_model : a.model;
@@ -184,7 +186,7 @@ int cmd_cloud_chat(const Args& a) {
     std::vector<ChatMessage> messages;
     auto turn = [&](const std::string& prompt) {
         messages.push_back({"user", prompt});
-        auto result = cloud_chat(*transport, *provider, model, key ? key : "", messages, a.max_tokens);
+        auto result = cloud_chat(*transport, *provider, model, key ? key : "", messages, a.max_tokens, a.tools);
         if (!result.ok()) {
             messages.pop_back();
             std::fprintf(stderr, "%s\n", result.status.message.c_str());
