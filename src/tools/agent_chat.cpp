@@ -11,6 +11,8 @@
 #include "tn/mcp.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
+#include "tn/rag.hpp"
+#include "tn/workflows.hpp"
 
 namespace tn {
 namespace {
@@ -179,7 +181,12 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
             "/persona [name]  - Switch persona (agent/coder/planner/creative/fast)\n"
             "/plan <goal>     - Draft structured step-by-step plan via LLM\n"
             "/mcp [list|add|enable|disable|sync|call] - Manage & run MCP connectors\n"
-            "/tools           - List all active agent tools";
+            "/tools           - List all active agent tools\n"
+            "/reindex         - Rebuild offline BM25 RAG index\n"
+            "/rag <query>     - Search local knowledge base excerpts\n"
+            "/ask <question>  - Grounded LLM prompt with top RAG context\n"
+            "/workflow [...]  - List or run offline multi-step workflows\n"
+            "/compact         - Compact older chat turns to save context tokens";
         res.notice = "Displayed slash command reference.";
         return res;
     }
@@ -507,6 +514,99 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
         return res;
     }
 
+    if (cmd == "/reindex") {
+        const auto ex = registry.execute("rag_index_rebuild", Json::object(), chat_history.size());
+        res.response_text = ex.output;
+        res.notice = ex.ok ? "Rebuilt local BM25 knowledge index." : ex.output;
+        return res;
+    }
+
+    if (cmd == "/rag") {
+        if (arg.empty()) {
+            res.response_text = "Usage: /rag <query>";
+            return res;
+        }
+        Json args = Json::object();
+        args["query"] = arg;
+        args["top_k"] = 4;
+        const auto ex = registry.execute("rag_query", args, chat_history.size());
+        res.response_text = ex.output;
+        res.notice = "Local BM25 knowledge search finished.";
+        return res;
+    }
+
+    if (cmd == "/ask") {
+        if (arg.empty()) {
+            res.response_text = "Usage: /ask <question>";
+            return res;
+        }
+        RagIndex idx;
+        const std::string idx_path = fs::join(paths.cache, "rag_index.json");
+        if (!idx.load(idx_path).ok() || idx.chunk_count() == 0) {
+            RagStats stats;
+            idx.rebuild(paths, &stats);
+            idx.save(idx_path);
+        }
+        const auto hits = idx.query(arg, 3);
+        const std::string ctx = RagIndex::format_context(hits, 720);
+        res.should_send_to_llm = true;
+        if (ctx.empty()) {
+            res.rewritten_prompt = arg;
+            res.notice = "No local RAG hits; sending question directly.";
+        } else {
+            res.rewritten_prompt =
+                "Use the following local TegraNova knowledge excerpts when relevant:\n" + ctx + "\n\nQuestion: " + arg;
+            res.notice = "Grounded prompt with " + std::to_string(hits.size()) + " local RAG excerpts.";
+        }
+        return res;
+    }
+
+    if (cmd == "/workflow") {
+        std::string sub;
+        std::string tail;
+        split_first_word(arg, &sub, &tail);
+        const std::string sub_low = to_lower(sub);
+        if (sub_low.empty() || sub_low == "list") {
+            const auto ex = registry.execute("list_workflows", Json::object(), chat_history.size());
+            res.response_text = ex.output;
+            res.notice = "Listed offline workflows.";
+            return res;
+        }
+        std::string wf_id = sub;
+        std::string wf_input = tail;
+        if (sub_low == "run") {
+            split_first_word(tail, &wf_id, &wf_input);
+        }
+        if (wf_id.empty()) {
+            res.response_text = "Usage: /workflow [list | run <id> [input]]";
+            return res;
+        }
+        Json args = Json::object();
+        args["id"] = wf_id;
+        args["input"] = wf_input;
+        const auto ex = registry.execute("run_workflow", args, chat_history.size());
+        res.created_file = ex.created_file;
+        res.response_text = ex.output;
+        res.notice = ex.ok ? ("Workflow finished: " + wf_id) : ex.output;
+        return res;
+    }
+
+    if (cmd == "/compact") {
+        auto compacted = compact_chat_history(chat_history, 4);
+        if (compacted.size() >= chat_history.size()) {
+            res.response_text =
+                "History already compact (" + std::to_string(chat_history.size()) + " messages).";
+            res.notice = res.response_text;
+            return res;
+        }
+        res.compact_history = true;
+        res.compacted_history = std::move(compacted);
+        res.response_text = "Compacted chat history from " + std::to_string(chat_history.size()) + " to " +
+                            std::to_string(res.compacted_history.size()) + " messages.";
+        res.notice = res.response_text;
+        return res;
+    }
+
     if (cmd == "/plan") {
         if (arg.empty()) {
             res.response_text = "Usage: /plan <goal>";
@@ -522,6 +622,40 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
     res.response_text = "Unknown command '" + cmd + "'. Type /help for commands.";
     res.notice = res.response_text;
     return res;
+}
+
+std::vector<std::pair<std::string, std::string>> compact_chat_history(
+    const std::vector<std::pair<std::string, std::string>>& history, size_t keep_recent) {
+    if (history.size() <= keep_recent || history.size() <= 1) return history;
+
+    const size_t split = history.size() - keep_recent;
+    std::string recap = "Context recap (" + std::to_string(split) + " compacted turns):";
+    constexpr size_t kMaxRecapChars = 640;
+
+    for (size_t i = 0; i < split; ++i) {
+        const std::string tag = (history[i].first == "assistant") ? "A" : "U";
+        std::string snippet = trim_copy(history[i].second);
+        for (char& ch : snippet) {
+            if (ch == '\r' || ch == '\n' || ch == '\t') ch = ' ';
+        }
+        if (snippet.size() > 96) snippet = snippet.substr(0, 93) + "...";
+        if (snippet.empty()) continue;
+
+        const std::string line = "\n- " + tag + ": " + snippet;
+        if (recap.size() + line.size() > kMaxRecapChars) {
+            recap += "\n- ...";
+            break;
+        }
+        recap += line;
+    }
+
+    std::vector<std::pair<std::string, std::string>> out;
+    out.reserve(keep_recent + 1);
+    out.emplace_back("assistant", std::move(recap));
+    for (size_t i = split; i < history.size(); ++i) {
+        out.push_back(history[i]);
+    }
+    return out;
 }
 
 }  // namespace tn

@@ -19,6 +19,7 @@
 #include "tn/sha256.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
+#include "tn/workflows.hpp"
 
 namespace tn {
 namespace {
@@ -358,6 +359,17 @@ UiState build_ui_state(const UiStateInput& in) {
         if (mem.load(fs::join(in.paths->config, "memory.json")).ok()) {
             for (const auto& entry : mem.entries()) {
                 s.memory_items.push_back(entry.key + ": " + entry.value);
+            }
+        }
+        WorkflowManager wf;
+        if (wf.load(fs::join(in.paths->root, "workflows")).ok()) {
+            for (const auto& item : wf.workflows()) {
+                UiWorkflowRow wr;
+                wr.id = item.id;
+                wr.name = item.name;
+                wr.description = item.description;
+                wr.step_count = item.steps.size();
+                s.workflows.push_back(std::move(wr));
             }
         }
         McpManager mcp;

@@ -38,11 +38,17 @@ std::vector<ParsedToolCall> extract_local_tool_calls(const std::string& text);
 struct SlashResult {
     bool handled = false;
     bool should_send_to_llm = false;
+    bool compact_history = false;
     std::string rewritten_prompt;
     std::string response_text;
     std::string notice;
     std::string created_file;
+    std::vector<std::pair<std::string, std::string>> compacted_history;
 };
+
+// Distills older chat turns into one concise recap entry while preserving the last `keep_recent` turns verbatim.
+std::vector<std::pair<std::string, std::string>> compact_chat_history(
+    const std::vector<std::pair<std::string, std::string>>& history, size_t keep_recent = 4);
 
 SlashResult dispatch_slash_command(const std::string& input, const Paths& paths, ToolRegistry& registry,
                                    MemoryStore& memory,

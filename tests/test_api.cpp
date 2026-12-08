@@ -13,9 +13,11 @@
 #include "test_framework.hpp"
 #include "tiny_model.hpp"
 #include "tn/api.hpp"
+#include "tn/config.hpp"
 #include "tn/engine.hpp"
 #include "tn/fs.hpp"
 #include "tn/json.hpp"
+#include "tn/memory_store.hpp"
 
 using namespace tn;
 
@@ -223,4 +225,91 @@ TEST_CASE(api_params_from_json) {
     CHECK_EQ(unchanged.max_tokens, 128);
     GenerationParams empty = params_from_json(Json::object(), defaults);
     CHECK_EQ(empty.top_k, defaults.top_k);
+}
+
+TEST_CASE(api_web_companion_ui_and_tools_rag_workflow_routes) {
+    const std::string root = "build/testdata_api_companion";
+    const Paths paths = Paths::from_root(root);
+    REQUIRE_OK(paths.ensure_all());
+    REQUIRE_OK(fs::ensure_dirs(fs::join(paths.root, "workspace")));
+    REQUIRE_OK(fs::write_file_atomic(
+        fs::join(paths.root, "workspace/companion_note.md"),
+        "# TegraNova Companion\n\nOffline BM25 RAG endpoint verification on Switch.\n"));
+
+    MemoryStore memory;
+    REQUIRE_OK(memory.load(fs::join(paths.config, "memory.json")));
+
+    ApiConfig cfg;
+    cfg.require_token = true;
+    ApiDependencies deps;
+    deps.paths = &paths;
+    deps.memory = &memory;
+    ApiServer server(cfg, deps);
+
+    // Web companion HTML is intentionally served without Authorization so browsers can prompt for token.
+    ApiExchange ui = get(server, "/ui");
+    CHECK_EQ(ui.status, 200);
+    CHECK(ui.content_type.find("text/html") != std::string::npos);
+    CHECK(ui.body.find("TegraNova") != std::string::npos);
+    CHECK(ui.body.find("/api/rag/query") != std::string::npos);
+    CHECK(ui.body.find("/api/workflows/run") != std::string::npos);
+
+    // /api/tools requires Bearer auth
+    CHECK_EQ(get(server, "/api/tools").status, 401);
+
+    const Headers auth = bearer(server.token());
+    ApiExchange tools_list = get(server, "/api/tools", auth);
+    CHECK_EQ(tools_list.status, 200);
+    Json tj = body_json(tools_list);
+    CHECK(tj["tools"].is_array());
+    bool has_rag_query = false;
+    bool has_run_wf = false;
+    for (size_t i = 0; i < tj["tools"].size(); ++i) {
+        const std::string n = tj["tools"][i]["name"].as_string();
+        if (n == "rag_query") has_rag_query = true;
+        if (n == "run_workflow") has_run_wf = true;
+    }
+    CHECK(has_rag_query);
+    CHECK(has_run_wf);
+
+    // Execute built-in tool
+    ApiExchange tool_run = server.handle(
+        "POST", "/api/tools/run", "", auth, R"({"name":"calculate","arguments":{"expression":"7 * 8"}})", true);
+    CHECK_EQ(tool_run.status, 200);
+    Json tr = body_json(tool_run);
+    CHECK(tr["ok"].as_bool(false));
+    CHECK(tr["output"].as_string().find("56") != std::string::npos);
+
+    // Reindex and query RAG via HTTP API
+    ApiExchange reidx = server.handle("POST", "/api/rag/reindex", "", auth, "{}", true);
+    CHECK_EQ(reidx.status, 200);
+    Json rj = body_json(reidx);
+    CHECK(rj["documents"].as_int(0) >= 1);
+    CHECK(rj["chunks"].as_int(0) >= 1);
+
+    ApiExchange rquery =
+        server.handle("POST", "/api/rag/query", "", auth, R"({"query":"BM25 RAG endpoint","top_k":3})", true);
+    CHECK_EQ(rquery.status, 200);
+    Json qj = body_json(rquery);
+    CHECK(qj["hits"].is_array());
+    CHECK(qj["hits"].size() >= static_cast<size_t>(1));
+    CHECK(qj["hits"][static_cast<size_t>(0)]["source"].as_string().find("companion_note.md") != std::string::npos);
+
+    // List and run workflows via HTTP API
+    ApiExchange wf_list = get(server, "/api/workflows", auth);
+    CHECK_EQ(wf_list.status, 200);
+    Json wj = body_json(wf_list);
+    CHECK(wj["workflows"].is_array());
+    CHECK(wj["workflows"].size() >= static_cast<size_t>(5));
+
+    ApiExchange wf_run = server.handle(
+        "POST", "/api/workflows/run", "", auth, R"({"id":"research_report","input":"Companion Test"})", true);
+    CHECK_EQ(wf_run.status, 200);
+    Json wr = body_json(wf_run);
+    CHECK(wr["ok"].as_bool(false));
+    CHECK(wr["created_files"].is_array());
+    CHECK(wr["created_files"].size() >= static_cast<size_t>(1));
+    const std::string created = wr["created_files"][static_cast<size_t>(0)].as_string();
+    CHECK(fs::exists(created));
+    fs::remove_file(created);
 }

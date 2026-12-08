@@ -18,7 +18,9 @@
 #include "tn/memory_store.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
+#include "tn/rag.hpp"
 #include "tn/sandbox.hpp"
+#include "tn/workflows.hpp"
 
 namespace tn {
 namespace {
@@ -405,6 +407,14 @@ void ToolRegistry::register_defaults() {
          make_schema({{"filename", "string"}, {"content", "string"}, {"kind", "string"}}, {"filename", "content"})},
         {"mcp_list_connectors", "List configured MCP connectors and cached external tools.", make_schema({})},
         {"chat_message_count", "Count messages in the active chat session.", make_schema({})},
+        {"rag_index_rebuild", "Rebuild offline BM25 index over workspace, PDFs, artifacts, and chats.",
+         make_schema({})},
+        {"rag_query", "Search local BM25 knowledge base and return top ranked excerpts.",
+         make_schema({{"query", "string"}, {"top_k", "integer"}}, {"query"})},
+        {"list_workflows", "List built-in and custom multi-step automation workflows.", make_schema({})},
+        {"run_workflow",
+         "Run a multi-step offline workflow (cinema_trailer, research_report, code_lab, audio_pack, daily_snapshot).",
+         make_schema({{"id", "string"}, {"input", "string"}}, {"id"})},
     };
 }
 
@@ -698,6 +708,100 @@ ToolExecution ToolRegistry::execute(const std::string& name, const Json& args, s
         return exec;
     }
 
+    if (name == "rag_index_rebuild") {
+        RagIndex idx;
+        RagStats stats;
+        const Status st = idx.rebuild(paths_, &stats);
+        if (!st.ok()) return fail_exec(st.message);
+        const std::string idx_path = fs::join(paths_.cache, "rag_index.json");
+        const Status sv = idx.save(idx_path);
+        if (!sv.ok()) return fail_exec(sv.message);
+        exec.data["documents"] = static_cast<uint64_t>(stats.documents);
+        exec.data["chunks"] = static_cast<uint64_t>(stats.chunks);
+        exec.data["indexed_bytes"] = stats.indexed_bytes;
+        exec.data["index_path"] = idx_path;
+        exec.output = "Indexed " + std::to_string(stats.documents) + " files (" + std::to_string(stats.chunks) +
+                      " chunks, " + std::to_string(stats.indexed_bytes) + " bytes).";
+        return exec;
+    }
+
+    if (name == "rag_query") {
+        const std::string query = trim_copy(args["query"].as_string(""));
+        if (query.empty()) return fail_exec("rag_query requires a non-empty 'query'.");
+        const int64_t raw_k = args["top_k"].as_int(4);
+        const size_t top_k = static_cast<size_t>(std::max<int64_t>(1, std::min<int64_t>(12, raw_k)));
+
+        RagIndex idx;
+        const std::string idx_path = fs::join(paths_.cache, "rag_index.json");
+        if (!idx.load(idx_path).ok() || idx.chunk_count() == 0) {
+            RagStats stats;
+            const Status rb = idx.rebuild(paths_, &stats);
+            if (!rb.ok()) return fail_exec(rb.message);
+            idx.save(idx_path);
+        }
+
+        const auto hits = idx.query(query, top_k);
+        Json arr = Json::array();
+        for (const auto& h : hits) {
+            Json hj = Json::object();
+            hj["source"] = h.source;
+            hj["line"] = static_cast<uint64_t>(h.line);
+            hj["score"] = h.score;
+            hj["snippet"] = h.snippet;
+            arr.push_back(std::move(hj));
+        }
+        exec.data["hits"] = std::move(arr);
+        exec.data["count"] = static_cast<uint64_t>(hits.size());
+        exec.output = hits.empty() ? ("No matching chunks found for '" + query + "'.")
+                                   : RagIndex::format_context(hits, 900);
+        return exec;
+    }
+
+    if (name == "list_workflows") {
+        WorkflowManager wf;
+        const Status st = wf.load(fs::join(paths_.root, "workflows"));
+        if (!st.ok()) return fail_exec(st.message);
+        Json arr = Json::array();
+        for (const auto& item : wf.workflows()) {
+            Json wj = Json::object();
+            wj["id"] = item.id;
+            wj["name"] = item.name;
+            wj["description"] = item.description;
+            wj["builtin"] = item.builtin;
+            wj["steps"] = static_cast<uint64_t>(item.steps.size());
+            arr.push_back(std::move(wj));
+        }
+        exec.data["workflows"] = std::move(arr);
+        exec.output = wf.summary();
+        return exec;
+    }
+
+    if (name == "run_workflow") {
+        const std::string wf_id = trim_copy(args["id"].as_string(""));
+        if (wf_id.empty()) return fail_exec("run_workflow requires 'id'.");
+        const std::string input = args["input"].as_string("");
+        const std::string wf_dir = fs::join(paths_.root, "workflows");
+
+        WorkflowManager wf;
+        const Status st = wf.load(wf_dir);
+        if (!st.ok()) return fail_exec(st.message);
+
+        const WorkflowRunResult rr = wf.run(wf_id, input, *this, fs::join(wf_dir, "last_run.json"));
+        exec.ok = rr.ok;
+        exec.output = rr.summary;
+        if (!rr.created_files.empty()) {
+            exec.created_file = rr.created_files.back();
+            exec.output += "\nFiles:";
+            for (const auto& f : rr.created_files) exec.output += "\n- " + f;
+        }
+        Json files = Json::array();
+        for (const auto& f : rr.created_files) files.push_back(f);
+        exec.data["workflow_id"] = rr.workflow_id;
+        exec.data["created_files"] = std::move(files);
+        exec.data["total_ms"] = rr.total_ms;
+        return exec;
+    }
+
     for (const auto& b : mcp_bindings_) {
         if (b.full_name == name) {
             if (!mcp_ || !mcp_http_) return fail_exec("MCP HTTP transport unavailable (offline).");
@@ -748,7 +852,11 @@ std::string ToolRegistry::compact_prompt_catalog() const {
         "memory_list()\n"
         "memory_delete(key)\n"
         "save_artifact(filename,content,kind)\n"
-        "mcp_list_connectors()";
+        "mcp_list_connectors()\n"
+        "rag_index_rebuild()\n"
+        "rag_query(query,top_k)\n"
+        "list_workflows()\n"
+        "run_workflow(id,input)";
     for (size_t i = 0; i < mcp_bindings_.size() && i < 12; ++i) {
         out += "\n" + mcp_bindings_[i].full_name + "(...)";
     }

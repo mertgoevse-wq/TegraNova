@@ -915,22 +915,75 @@ void UiRenderer::draw_lora(Canvas& c) {
 
 void UiRenderer::draw_extensions(Canvas& c) {
     const Rect area = content_area();
-    card(c, area);
-    section_label(c, Rect{area.x + S(18.0f), area.y + S(16.0f), area.w, S(14.0f)},
+    const float gap = S(16.0f);
+    const float left_w = area.w * 0.56f;
+    const Rect left{area.x, area.y, left_w, area.h};
+    const Rect right{left.right() + gap, area.y, area.w - left_w - gap, area.h};
+
+    card(c, left);
+    section_label(c, Rect{left.x + S(18.0f), left.y + S(16.0f), left.w - S(160.0f), S(14.0f)},
+                  T("Offline workflows", "Offline-Workflows"));
+    c.text_right(font_, T("ZL/ZR  Select", "ZL/ZR  Wählen"),
+                 Rect{left.x, left.y + S(14.0f), left.w - S(18.0f), S(16.0f)}, S(11.0f), theme_.muted);
+
+    const float footer_h = S(52.0f);
+    const float wf_top = left.y + S(44.0f);
+    const float wf_bottom = left.bottom() - footer_h;
+    if (state_.workflows.empty()) {
+        empty_state(c, Rect{left.x, wf_top, left.w, wf_bottom - wf_top},
+                    T("No workflows found", "Keine Workflows gefunden"),
+                    T("Workflow specs live in workflows/*.json on SD.",
+                      "Workflow-Spezifikationen liegen in workflows/*.json."));
+    } else {
+        const size_t selected = std::min(state_.workflow_selection, state_.workflows.size() - 1);
+        const size_t page = std::max<size_t>(1, static_cast<size_t>((wf_bottom - wf_top) / S(62.0f)));
+        const size_t first = (selected / page) * page;
+        float wy = wf_top;
+        for (size_t i = first; i < std::min(state_.workflows.size(), first + page); ++i) {
+            const auto& wf = state_.workflows[i];
+            const Rect row{left.x + S(12.0f), wy, left.w - S(24.0f), S(56.0f)};
+            if (i == selected) {
+                c.fill_round_rect(row, S(5.0f), theme_.surface_hi);
+                c.fill_rect(Rect{row.x, row.y + S(8.0f), S(2.5f), row.h - S(16.0f)}, theme_.accent);
+            } else if (i > first) {
+                hline(c, row.x + S(6.0f), wy - S(3.0f), row.w - S(12.0f));
+            }
+            const std::string step_badge =
+                std::to_string(wf.step_count) + (wf.step_count == 1 ? T(" step", " Schritt") : T(" steps", " Schritte"));
+            const float bw = font_.measure(step_badge, S(10.5f)) + S(18.0f);
+            badge(c, Rect{row.right() - bw - S(10.0f), row.y + S(8.0f), bw, S(19.0f)}, step_badge,
+                  i == selected ? 1 : 0);
+            c.text(font_, font_.ellipsize(wf.name + "  [" + wf.id + "]", S(12.5f), row.w - bw - S(34.0f)),
+                   row.x + S(12.0f), row.y + S(8.0f), S(12.5f), theme_.text);
+            c.text(font_, font_.ellipsize(wf.description, S(10.5f), row.w - S(24.0f)),
+                   row.x + S(12.0f), row.y + S(31.0f), S(10.5f), theme_.muted);
+            wy += S(62.0f);
+        }
+    }
+    hline(c, left.x + S(16.0f), wf_bottom, left.w - S(32.0f));
+    button(c, Rect{left.x + S(16.0f), wf_bottom + S(9.0f), S(178.0f), S(32.0f)},
+           T("Y  Run workflow", "Y  Workflow starten"), true, !state_.workflows.empty());
+    c.text_right(font_, "workflows/*.json",
+                 Rect{left.x + S(200.0f), wf_bottom + S(16.0f), left.w - S(218.0f), S(16.0f)}, S(10.5f),
+                 theme_.faint);
+
+    card(c, right);
+    section_label(c, Rect{right.x + S(18.0f), right.y + S(16.0f), right.w - S(36.0f), S(14.0f)},
                   T("Prompt templates", "Promptvorlagen"));
-    c.text_right(font_, T("L/R: Select   A: Edit in chat   X: Lua sandbox", "L/R: Wählen   A: Im Chat bearbeiten   X: Lua-Sandbox"),
-                 Rect{area.x, area.y + S(14.0f), area.w - S(18.0f), S(16.0f)}, S(11.5f), theme_.muted);
+    c.text_right(font_, T("L/R  A: Chat  X: Lua", "L/R  A: Chat  X: Lua"),
+                 Rect{right.x, right.y + S(14.0f), right.w - S(18.0f), S(16.0f)}, S(10.5f), theme_.muted);
     if (state_.prompt_templates.empty()) {
-        empty_state(c, area, T("No prompt templates", "Keine Promptvorlagen"),
+        empty_state(c, Rect{right.x, right.y + S(44.0f), right.w, right.h - S(44.0f)},
+                    T("No prompt templates", "Keine Promptvorlagen"),
                     T("Copy UTF-8 .txt files of up to 512 bytes to extensions/.",
                       "Kopiere UTF-8-Textdateien bis 512 Byte nach extensions/."));
         return;
     }
-    const size_t page = std::max(1, static_cast<int>((area.h - S(58.0f)) / S(32.0f)));
+    const size_t page = std::max(1, static_cast<int>((right.h - S(58.0f)) / S(32.0f)));
     const size_t first = state_.template_selection / page * page;
-    float y = area.y + S(44.0f);
+    float y = right.y + S(44.0f);
     for (size_t i = first; i < std::min(state_.prompt_templates.size(), first + page); ++i) {
-        const Rect row{area.x + S(12.0f), y, area.w - S(24.0f), S(28.0f)};
+        const Rect row{right.x + S(12.0f), y, right.w - S(24.0f), S(28.0f)};
         if (i == state_.template_selection) {
             c.fill_round_rect(row, S(5.0f), theme_.surface_hi);
             c.fill_rect(Rect{row.x, row.y + S(4.0f), S(2.5f), row.h - S(8.0f)}, theme_.accent);

@@ -15,7 +15,11 @@ extern "C" {
 #include "tn/chat.hpp"
 #include "tn/fs.hpp"
 #include "tn/log.hpp"
+#include "tn/memory_store.hpp"
+#include "tn/rag.hpp"
+#include "tn/tools.hpp"
 #include "tn/version.hpp"
+#include "tn/workflows.hpp"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -365,6 +369,7 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
         ex.body = error_body("LAN access is disabled (loopback only)", 403).dump();
         return ex;
     }
+    if (method == "GET" && (path == "/ui" || path == "/ui/")) return handle_web_ui();
     if (config_.require_token) {
         std::string provided;
         for (const auto& kv : headers) {
@@ -389,10 +394,22 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
     if (method == "GET" && path == "/v1/models") return handle_openai_models();
     if (method == "POST" && path == "/v1/chat/completions") return handle_openai_chat(body);
     if (method == "POST" && path == "/v1/images/generations") return handle_openai_images(body);
+    if (method == "GET" && path == "/api/tools") return handle_tools_list();
+    if (method == "POST" && path == "/api/tools/run") return handle_tools_run(body);
+    if (method == "POST" && path == "/api/rag/reindex") return handle_rag_reindex();
+    if (method == "POST" && path == "/api/rag/query") return handle_rag_query(body);
+    if (method == "GET" && path == "/api/workflows") return handle_workflows_list();
+    if (method == "POST" && path == "/api/workflows/run") return handle_workflows_run(body);
     if (method == "GET" && path == "/") {
-        ex.body = Json::object().dump();
-        ex.body = "{\"name\":\"TegraNova AI Studio\",\"version\":\"" + std::string(kVersionString) +
-                  "\",\"ollama_compatible_endpoints\":[\"/api/tags\",\"/api/show\",\"/api/generate\",\"/api/chat\",\"/api/ps\",\"/api/version\"],\"not_implemented\":[\"/api/pull (requires Hugging Face)\",\"/v1/images/generations (M7)\"]}";
+        Json root = Json::object();
+        root["name"] = "TegraNova AI Studio";
+        root["version"] = kVersionString;
+        root["web_companion"] = "/ui";
+        root["ollama_compatible_endpoints"] =
+            Json::array({"/api/tags", "/api/show", "/api/generate", "/api/chat", "/api/ps", "/api/version"});
+        root["studio_endpoints"] = Json::array({"/ui", "/api/tools", "/api/tools/run", "/api/rag/reindex",
+                                                "/api/rag/query", "/api/workflows", "/api/workflows/run"});
+        ex.body = root.dump();
         return ex;
     }
     ex.status = 404;
@@ -943,6 +960,258 @@ ApiExchange ApiServer::handle_openai_images(const std::string&) {
     err["type"] = "not_implemented";
     j["error"] = err;
     ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_web_ui() {
+    ApiExchange ex;
+    ex.content_type = "text/html; charset=utf-8";
+    ex.body =
+        R"HTML(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TegraNova Studio Companion</title><style>
+:root{color-scheme:dark;--bg:#0E1013;--sf:#15181D;--bd:#262B34;--fg:#E6EDF3;--mt:#8B949E;--ac:#3B82F6;--ok:#22C55E}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:12px 20px;border-bottom:1px solid var(--bd);background:var(--sf)}
+.brand{font-weight:600;letter-spacing:.3px}.brand b{color:var(--ac)}
+.tok{display:flex;gap:8px;align-items:center}input,textarea,select,button{font:inherit;color:var(--fg);background:#0B0D10;border:1px solid var(--bd);border-radius:6px;padding:7px 10px}
+button{background:var(--ac);border-color:var(--ac);color:#fff;cursor:pointer;font-weight:500}button.sec{background:var(--sf);border-color:var(--bd);color:var(--fg)}
+main{max-width:1080px;margin:0 auto;padding:18px}.tabs{display:flex;gap:8px;margin-bottom:14px;border-bottom:1px solid var(--bd);padding-bottom:10px}
+.tab.act{background:var(--ac);border-color:var(--ac);color:#fff}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:800px){.grid{grid-template-columns:1fr}}
+.card{background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:14px}.item{padding:9px;border:1px solid var(--bd);border-radius:6px;margin-bottom:8px;cursor:pointer}
+.item:hover{border-color:var(--ac)}.mono{font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word;background:#0B0D10;border:1px solid var(--bd);border-radius:6px;padding:10px;max-height:360px;overflow:auto}
+.muted{color:var(--mt);font-size:12px}.hide{display:none}
+</style></head><body><header><div class="brand"><b>TegraNova</b> AI Studio &mdash; Web Companion</div>
+<div class="tok"><input id="tok" type="password" placeholder="Bearer token" size="22"><button onclick="saveTok()">Connect</button><span id="st" class="muted">Offline</span></div></header>
+<main><div class="tabs"><button class="tab sec act" onclick="showTab('rag',this)">Knowledge RAG</button><button class="tab sec" onclick="showTab('wf',this)">Workflows</button>
+<button class="tab sec" onclick="showTab('tools',this)">Tools</button><button class="tab sec" onclick="showTab('chat',this)">Local Chat</button></div>
+<section id="rag" class="grid"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+<strong>BM25 Workspace &amp; PDF Search</strong><button class="sec" onclick="ragReindex()">Reindex Switch</button></div>
+<div style="display:flex;gap:8px;margin-bottom:10px"><input id="rq" style="flex:1" placeholder="Search workspace, PDFs, artifacts..." value="TegraNova"><button onclick="ragQuery()">Query</button></div>
+<div id="rhits"></div></div><div class="card"><strong>Formatted Prompt Context</strong><pre id="rctx" class="mono">Run a query to inspect BM25 chunks.</pre></div></section>
+<section id="wf" class="grid hide"><div class="card"><strong>Offline Workflows</strong><div id="wlist" style="margin-top:10px"></div></div>
+<div class="card"><strong>Run Selected Workflow</strong><div style="display:flex;gap:8px;margin:10px 0"><input id="wid" style="width:160px" value="research_report"><input id="win" style="flex:1" placeholder="Topic / prompt" value="TegraNova Switch AI">
+<button onclick="runWf()">Run</button></div><pre id="wout" class="mono">Select or enter a workflow ID to execute.</pre></div></section>
+<section id="tools" class="grid hide"><div class="card"><strong>Built-in Tools</strong><div id="tlist" style="margin-top:10px;max-height:380px;overflow:auto"></div></div>
+<div class="card"><strong>Execute Tool</strong><div style="display:flex;gap:8px;margin:10px 0"><input id="tname" style="flex:1" value="calculate"><button onclick="runTool()">Run Tool</button></div>
+<textarea id="targs" rows="6" style="width:100%">{"expression":"(6 * 7) + 100"}</textarea><pre id="tout" class="mono" style="margin-top:10px">Output appears here.</pre></div></section>
+<section id="chat" class="card hide"><strong>Direct Model Chat (/api/chat)</strong><div style="display:flex;gap:8px;margin:10px 0">
+<input id="cmsg" style="flex:1" placeholder="Ask local GGUF model..."><button onclick="sendChat()">Send</button></div><pre id="cout" class="mono">Load a GGUF model on Switch first to chat via LAN API.</pre></section>
+</main>)HTML"
+        R"HTML(<script>
+const $=id=>document.getElementById(id);$('tok').value=localStorage.getItem('tn_tok')||'';
+function hdr(){const t=$('tok').value.trim();return t?{'Authorization':'Bearer '+t,'Content-Type':'application/json'}:{'Content-Type':'application/json'};}
+async function api(p,opt={}){const r=await fetch(p,{headers:hdr(),...opt});const tx=await r.text();let j={};try{j=JSON.parse(tx)}catch{j={raw:tx}}return{status:r.status,ok:r.ok,data:j};}
+function saveTok(){localStorage.setItem('tn_tok',$('tok').value.trim());boot();}
+function showTab(id,el){['rag','wf','tools','chat'].forEach(t=>$(t).classList.toggle('hide',t!==id));document.querySelectorAll('.tab').forEach(b=>b.classList.remove('act'));el.classList.add('act');}
+async function boot(){const v=await api('/api/version');$('st').textContent=v.ok?('Connected v'+(v.data.version||'?')):'HTTP '+v.status;
+const w=await api('/api/workflows');if(w.ok&&w.data.workflows){$('wlist').innerHTML=w.data.workflows.map(x=>`<div class="item" onclick="$('wid').value='${x.id}'"><b>${x.id}</b> <span class="muted">(${x.steps} steps)</span><div class="muted">${x.description||''}</div></div>`).join('');}
+const tl=await api('/api/tools');if(tl.ok&&tl.data.tools){$('tlist').innerHTML=tl.data.tools.map(x=>`<div class="item" onclick="$('tname').value='${x.name}'"><b>${x.name}</b><div class="muted">${x.description||''}</div></div>`).join('');}}
+async function ragReindex(){const r=await api('/api/rag/reindex',{method:'POST',body:'{}'});$('rctx').textContent=JSON.stringify(r.data,null,2);}
+async function ragQuery(){const r=await api('/api/rag/query',{method:'POST',body:JSON.stringify({query:$('rq').value,top_k:4})});
+$('rctx').textContent=r.data.context||JSON.stringify(r.data,null,2);
+$('rhits').innerHTML=(r.data.hits||[]).map(h=>`<div class="item"><b>${h.source}:${h.line}</b> <span class="muted">score ${Number(h.score).toFixed(2)}</span><div class="muted">${h.snippet}</div></div>`).join('');}
+async function runWf(){const r=await api('/api/workflows/run',{method:'POST',body:JSON.stringify({id:$('wid').value,input:$('win').value})});$('wout').textContent=JSON.stringify(r.data,null,2);}
+async function runTool(){let a={};try{a=JSON.parse($('targs').value||'{}')}catch(e){$('tout').textContent='Invalid JSON args';return;}
+const r=await api('/api/tools/run',{method:'POST',body:JSON.stringify({name:$('tname').value,arguments:a})});$('tout').textContent=JSON.stringify(r.data,null,2);}
+async function sendChat(){const r=await api('/api/chat',{method:'POST',body:JSON.stringify({messages:[{role:'user',content:$('cmsg').value}],stream:false})});
+$('cout').textContent=r.data.message?.content||JSON.stringify(r.data,null,2);}
+boot();
+</script></body></html>)HTML";
+    return ex;
+}
+
+ApiExchange ApiServer::handle_tools_list() {
+    ApiExchange ex;
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    ToolRegistry reg(paths, deps_.memory);
+    Json arr = Json::array();
+    for (const auto& sp : reg.specs()) {
+        Json tj = Json::object();
+        tj["name"] = sp.name;
+        tj["description"] = sp.description;
+        tj["parameters"] = sp.parameters_schema;
+        arr.push_back(std::move(tj));
+    }
+    Json out = Json::object();
+    out["tools"] = std::move(arr);
+    out["count"] = static_cast<uint64_t>(reg.specs().size());
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_tools_run(const std::string& body) {
+    ApiExchange ex;
+    auto req = Json::parse(body);
+    if (!req.ok() || !req->is_object()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    const Json& r = *req;
+    const std::string name = r["name"].as_string();
+    if (name.empty()) {
+        ex.status = 400;
+        ex.body = error_body("missing required 'name'", 400).dump();
+        return ex;
+    }
+    const Json& args_val = r["arguments"];
+    const Json args = args_val.is_object() ? args_val : Json::object();
+
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    ToolRegistry reg(paths, deps_.memory);
+    const ToolExecution exec = reg.execute(name, args);
+
+    Json out = Json::object();
+    out["ok"] = exec.ok;
+    out["name"] = exec.name;
+    out["output"] = exec.output;
+    out["created_file"] = exec.created_file;
+    out["data"] = exec.data;
+    if (!exec.ok) ex.status = 400;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_rag_reindex() {
+    ApiExchange ex;
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    RagIndex idx;
+    RagStats stats;
+    const Status st = idx.rebuild(paths, &stats);
+    if (!st.ok()) {
+        ex.status = 500;
+        ex.body = error_body(st.message, 500).dump();
+        return ex;
+    }
+    const std::string idx_path = fs::join(paths.cache, "rag_index.json");
+    idx.save(idx_path);
+
+    Json out = Json::object();
+    out["ok"] = true;
+    out["documents"] = static_cast<uint64_t>(stats.documents);
+    out["chunks"] = static_cast<uint64_t>(stats.chunks);
+    out["indexed_bytes"] = stats.indexed_bytes;
+    out["index_path"] = idx_path;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_rag_query(const std::string& body) {
+    ApiExchange ex;
+    auto req = Json::parse(body);
+    if (!req.ok() || !req->is_object()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    const Json& r = *req;
+    const std::string query = r["query"].as_string();
+    if (query.empty()) {
+        ex.status = 400;
+        ex.body = error_body("missing required 'query'", 400).dump();
+        return ex;
+    }
+    const size_t top_k = static_cast<size_t>(std::max<int64_t>(1, std::min<int64_t>(12, r["top_k"].as_int(4))));
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    RagIndex idx;
+    const std::string idx_path = fs::join(paths.cache, "rag_index.json");
+    if (!idx.load(idx_path).ok() || idx.chunk_count() == 0) {
+        RagStats stats;
+        idx.rebuild(paths, &stats);
+        idx.save(idx_path);
+    }
+
+    const auto hits = idx.query(query, top_k);
+    Json arr = Json::array();
+    for (const auto& h : hits) {
+        Json hj = Json::object();
+        hj["source"] = h.source;
+        hj["line"] = static_cast<uint64_t>(h.line);
+        hj["score"] = h.score;
+        hj["snippet"] = h.snippet;
+        arr.push_back(std::move(hj));
+    }
+
+    Json out = Json::object();
+    out["ok"] = true;
+    out["query"] = query;
+    out["context"] = RagIndex::format_context(hits, 900);
+    out["hits"] = std::move(arr);
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_workflows_list() {
+    ApiExchange ex;
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    WorkflowManager wf;
+    wf.load(fs::join(paths.root, "workflows"));
+
+    Json arr = Json::array();
+    for (const auto& item : wf.workflows()) {
+        Json wj = Json::object();
+        wj["id"] = item.id;
+        wj["name"] = item.name;
+        wj["description"] = item.description;
+        wj["builtin"] = item.builtin;
+        wj["steps"] = static_cast<uint64_t>(item.steps.size());
+        arr.push_back(std::move(wj));
+    }
+
+    Json out = Json::object();
+    out["workflows"] = std::move(arr);
+    out["count"] = static_cast<uint64_t>(wf.workflows().size());
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_workflows_run(const std::string& body) {
+    ApiExchange ex;
+    auto req = Json::parse(body);
+    if (!req.ok() || !req->is_object()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    const Json& r = *req;
+    const std::string id = r["id"].as_string();
+    if (id.empty()) {
+        ex.status = 400;
+        ex.body = error_body("missing required 'id'", 400).dump();
+        return ex;
+    }
+    const std::string input = r["input"].as_string();
+
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    const std::string wf_dir = fs::join(paths.root, "workflows");
+    WorkflowManager wf;
+    wf.load(wf_dir);
+    ToolRegistry reg(paths, deps_.memory);
+    const WorkflowRunResult rr = wf.run(id, input, reg, fs::join(wf_dir, "last_run.json"));
+
+    Json files = Json::array();
+    for (const auto& f : rr.created_files) files.push_back(f);
+    Json steps = Json::array();
+    for (const auto& st : rr.steps) {
+        Json sj = Json::object();
+        sj["index"] = static_cast<uint64_t>(st.index);
+        sj["tool"] = st.tool;
+        sj["ok"] = st.ok;
+        sj["output"] = st.output;
+        sj["created_file"] = st.created_file;
+        sj["elapsed_ms"] = st.elapsed_ms;
+        steps.push_back(std::move(sj));
+    }
+
+    Json out = Json::object();
+    out["ok"] = rr.ok;
+    out["workflow_id"] = rr.workflow_id;
+    out["summary"] = rr.summary;
+    out["total_ms"] = rr.total_ms;
+    out["created_files"] = std::move(files);
+    out["steps"] = std::move(steps);
+    if (!rr.ok) ex.status = 400;
+    ex.body = out.dump();
     return ex;
 }
 

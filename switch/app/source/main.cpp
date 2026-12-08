@@ -37,12 +37,14 @@
 #include "tn/memory_store.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
+#include "tn/rag.hpp"
 #include "tn/renderers.hpp"
 #include "tn/sandbox.hpp"
 #include "tn/smoke_test.hpp"
 #include "tn/studio_image.hpp"
 #include "tn/tools.hpp"
 #include "tn/ui.hpp"
+#include "tn/workflows.hpp"
 #include "tn/version.hpp"
 #include "tn/vkb.hpp"
 #include "audio_out.hpp"
@@ -74,6 +76,8 @@ size_t g_lora_selection = 0;
 float g_chat_scroll = 0;
 std::vector<std::string> g_templates;
 size_t g_template_selection = 0;
+std::vector<UiWorkflowRow> g_workflows;
+size_t g_workflow_selection = 0;
 bool g_generating = false;
 size_t g_cloud_selection = 0;
 std::string g_cloud_model = studio_cloud_provider(0).default_model;
@@ -179,7 +183,7 @@ std::string ask_text(const std::string& guide, const std::string& draft = "", bo
         if (g_modal_canvas) {
             std::vector<std::string> sugg = suggestions;
             if (sugg.empty() && g_screen == Screen::Chat) {
-                sugg = {"/help", "/cinema ", "/pdf ", "/img ", "/audio ", "/mcp list"};
+                sugg = {"/help", "/ask ", "/rag ", "/workflow list", "/compact", "/cinema ", "/pdf ", "/mcp list"};
             }
             const bool de = !g_settings || g_settings->language == "de";
             g_vkb.open(guide, draft, sugg, multiline ? 2000 : 512, de);
@@ -384,6 +388,8 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     g_state.lora_selection = g_lora_selection;
     g_state.prompt_templates = g_templates;
     g_state.template_selection = g_template_selection;
+    g_state.workflows = g_workflows;
+    g_state.workflow_selection = g_workflow_selection;
     if (g_engine) g_state.active_lora = g_engine->info().lora_name;
     g_state.selection = g_selected_model;
     if (g_generating) {
@@ -415,6 +421,8 @@ Status api_start(const Paths& paths, const Settings& settings) {
     config.poll_driven = true;
     ApiDependencies deps;
     deps.engine = g_engine.get();
+    deps.paths = g_paths ? g_paths : &paths;
+    deps.memory = &g_memory;
     auto server = std::make_unique<ApiServer>(config, deps);
     const Status started = server->start();
     if (!started.ok()) return started;
@@ -782,6 +790,22 @@ void scan_docs_and_artifacts(const Paths& paths) {
         }
         std::sort(g_artifact_files.begin(), g_artifact_files.end());
     }
+}
+
+void scan_workflows(const Paths& paths) {
+    g_workflows.clear();
+    WorkflowManager wf;
+    if (wf.load(fs::join(paths.root, "workflows")).ok()) {
+        for (const auto& item : wf.workflows()) {
+            UiWorkflowRow row;
+            row.id = item.id;
+            row.name = item.name;
+            row.description = item.description;
+            row.step_count = item.steps.size();
+            g_workflows.push_back(std::move(row));
+        }
+    }
+    if (g_workflow_selection >= g_workflows.size()) g_workflow_selection = 0;
 }
 
 void generate_reply(Canvas& canvas, const Paths& paths) {
@@ -1179,7 +1203,7 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
         return show_error(Status(Code::Auth, std::string("config/credentials.json → cloud_keys → ") + provider.id));
 
     const std::string text = ask_text(std::string("Send to ") + provider.id + " (online or /command)", "", false,
-                                      {"/help", "/mcp list", "/cinema ", "/pdf "});
+                                      {"/help", "/ask ", "/rag ", "/workflow list", "/compact", "/mcp list"});
     if (text.empty()) return;
 
     ToolRegistry registry(paths, &g_memory);
@@ -1195,6 +1219,16 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
             scan_docs_and_artifacts(paths);
             scan_audio(paths);
             scan_videos(paths);
+        }
+        if (slash.compact_history) {
+            g_cloud_messages.clear();
+            for (const auto& item : slash.compacted_history) {
+                g_cloud_messages.push_back({item.first, item.second, "compact"});
+            }
+            g_cloud_scroll = 0;
+            g_state.notice = slash.notice;
+            g_state.notice_tone = "success";
+            return;
         }
         if (!slash.should_send_to_llm) {
             g_cloud_messages.push_back({"user", text, ""});
@@ -1486,6 +1520,7 @@ int main(int argc, char** argv) {
     scan_audio(paths);
     scan_videos(paths);
     scan_docs_and_artifacts(paths);
+    scan_workflows(paths);
     TN_INFO("library", "Discovered %zu models and %zu adapters", g_model_paths.size(), g_lora_files.size());
     const auto template_dir = fs::join(paths.root, "extensions");
     const auto templates = fs::list_dir(template_dir);
@@ -1888,7 +1923,18 @@ int main(int argc, char** argv) {
                             scan_audio(paths);
                             scan_videos(paths);
                         }
-                        if (!slash.should_send_to_llm) {
+                        if (slash.compact_history) {
+                            g_session.clear();
+                            g_chat.clear();
+                            g_chat_scroll = 0;
+                            for (const auto& item : slash.compacted_history) {
+                                g_session.add(item.first, item.second);
+                                g_chat.push_back({item.first, item.second, ""});
+                            }
+                            save_chat(paths);
+                            g_state.notice = slash.notice;
+                            g_state.notice_tone = "success";
+                        } else if (!slash.should_send_to_llm) {
                             send_message(paths, text);
                             g_session.add("assistant", slash.response_text);
                             g_chat.push_back({"assistant", slash.response_text, "slash"});
@@ -2053,6 +2099,29 @@ int main(int argc, char** argv) {
         if (g_screen == Screen::Extensions && in.x) {
             g_screen = Screen::Sandbox;
             dirty = true;
+        }
+        if (g_screen == Screen::Extensions && !g_workflows.empty()) {
+            if (down & (HidNpadButton_ZL | HidNpadButton_ZR)) {
+                const auto count = g_workflows.size();
+                g_workflow_selection =
+                    (g_workflow_selection + ((down & HidNpadButton_ZR) ? 1 : count - 1)) % count;
+                dirty = true;
+            }
+            if (down & HidNpadButton_Y) {
+                const auto& wf_row = g_workflows[g_workflow_selection];
+                const std::string topic = ask_text("Workflow topic / prompt (" + wf_row.id + ")", "TegraNova Switch");
+                WorkflowManager wf;
+                wf.load(fs::join(paths.root, "workflows"));
+                ToolRegistry reg(paths, &g_memory);
+                const WorkflowRunResult rr =
+                    wf.run(wf_row.id, topic, reg, fs::join(paths.root, "workflows/last_run.json"));
+                scan_docs_and_artifacts(paths);
+                scan_audio(paths);
+                scan_videos(paths);
+                g_state.notice = rr.summary;
+                g_state.notice_tone = rr.ok ? "success" : "danger";
+                dirty = true;
+            }
         }
 
         if (g_screen == Screen::Extensions && !g_templates.empty()) {

@@ -14,10 +14,12 @@
 #include <thread>
 #include <vector>
 
+#include "tn/config.hpp"
 #include "tn/download.hpp"
 #include "tn/engine.hpp"
 #include "tn/hub.hpp"
 #include "tn/json.hpp"
+#include "tn/memory_store.hpp"
 #include "tn/status.hpp"
 
 namespace tn {
@@ -39,6 +41,8 @@ struct ApiDependencies {
     Engine* engine = nullptr;
     DownloadManager* downloads = nullptr;
     HuggingFaceClient* hf = nullptr;
+    const Paths* paths = nullptr;
+    MemoryStore* memory = nullptr;
 };
 
 struct ApiExchange {
@@ -100,6 +104,13 @@ private:
     ApiExchange handle_openai_models();
     ApiExchange handle_openai_chat(const std::string& body);
     ApiExchange handle_openai_images(const std::string& body);
+    ApiExchange handle_web_ui();
+    ApiExchange handle_tools_list();
+    ApiExchange handle_tools_run(const std::string& body);
+    ApiExchange handle_rag_reindex();
+    ApiExchange handle_rag_query(const std::string& body);
+    ApiExchange handle_workflows_list();
+    ApiExchange handle_workflows_run(const std::string& body);
 
     ApiConfig config_;
     ApiDependencies deps_;

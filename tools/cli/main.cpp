@@ -33,6 +33,8 @@
 #include "tn/memory.hpp"
 #include "tn/memory_store.hpp"
 #include "tn/pdf.hpp"
+#include "tn/rag.hpp"
+#include "tn/workflows.hpp"
 #include "tn/platform.hpp"
 #include "tn/quant.hpp"
 #include "tn/renderers.hpp"
@@ -204,6 +206,8 @@ void usage() {
         "  cinema [--camera C] [--look L] [--scene S] [--file PNG] [--end-image PNG] [--frames N] [--root DIR]\n"
         "  audio-local [--mode M] [-p CONTENT] [--root DIR]  synthesize 16-bit WAV\n"
         "  mcp [list|add ID URL|enable ID|disable ID|sync ID] [--root DIR]\n"
+        "  rag [index|query TEXT] [--root DIR]               offline BM25 knowledge base\n"
+        "  workflow [list|run ID [-p INPUT]] [--root DIR]    run declarative multi-step workflow\n"
         "  render-file --file IN --out OUT.png               render MD/Code/JSON/CSV/SVG/IMG/WAV/PDF/Hex to PNG\n"
         "  tool <name> [-p JSON_ARGS] [--root DIR]           execute sandboxed agent tool\n"
         "  selftest                    run internal kernel checks\n\n"
@@ -972,20 +976,26 @@ int cmd_serve(const Args& a) {
     cfg.require_token = a.lan || (!a.no_token && !cfg.token.empty());
     cfg.model_name = engine ? fs::basename(engine->info().path) : "none";
     cfg.data_root = paths.models;
+    MemoryStore serve_memory;
+    serve_memory.load(fs::join(paths.config, "memory.json"));
     ApiDependencies deps;
     deps.engine = engine.get();
     deps.downloads = &downloads;
     deps.hf = &hf;
+    deps.paths = &paths;
+    deps.memory = &serve_memory;
     ApiServer server(cfg, deps);
     Status st = server.start();
     if (!st.ok()) {
         std::fprintf(stderr, "error: %s\n", st.message.c_str());
         return 1;
     }
-    std::printf("TegraNova API on http://%s:%u\n", cfg.lan ? "0.0.0.0" : "127.0.0.1", server.port());
+    const char* bind_host = cfg.lan ? "0.0.0.0" : "127.0.0.1";
+    std::printf("TegraNova API on http://%s:%u\n", bind_host, server.port());
+    std::printf("Web Companion UI: http://%s:%u/ui\n", cfg.lan ? "<host-ip>" : "127.0.0.1", server.port());
     if (cfg.require_token) std::printf("bearer token: %s\n", server.token().c_str());
     else std::printf("warning: authentication disabled (loopback only)\n");
-    std::printf("Endpoints: /api/version /api/tags /api/show /api/generate /api/chat /api/ps /api/pull /api/delete\n");
+    std::printf("Endpoints: /ui /api/version /api/tags /api/chat /api/tools /api/rag/query /api/workflows\n");
     std::printf("/v1/models /v1/chat/completions (SSE) · Ctrl+C to stop\n");
     std::fflush(stdout);
     std::signal(SIGINT, on_sigint);
@@ -1226,6 +1236,103 @@ int cmd_mcp(const Args& a) {
     return 1;
 }
 
+int cmd_rag(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    const Status ensured = paths.ensure_all();
+    if (!ensured.ok()) {
+        std::fprintf(stderr, "error: %s\n", ensured.message.c_str());
+        return 1;
+    }
+    const std::string sub = a.positional.empty() ? std::string("index") : a.positional[0];
+    const std::string idx_path = fs::join(paths.cache, "rag_index.json");
+    RagIndex idx;
+    if (sub == "index" || sub == "rebuild") {
+        RagStats stats;
+        const Status st = idx.rebuild(paths, &stats);
+        if (!st.ok()) {
+            std::fprintf(stderr, "error: %s\n", st.message.c_str());
+            return 1;
+        }
+        const Status sv = idx.save(idx_path);
+        if (!sv.ok()) {
+            std::fprintf(stderr, "error: %s\n", sv.message.c_str());
+            return 1;
+        }
+        std::printf("Indexed %zu files (%zu chunks, %llu bytes) -> %s\n", stats.documents, stats.chunks,
+                    static_cast<unsigned long long>(stats.indexed_bytes), idx_path.c_str());
+        return 0;
+    }
+    if (sub == "query" || sub == "search") {
+        std::string query = a.prompt;
+        if (query.empty() && a.positional.size() >= 2) {
+            for (size_t i = 1; i < a.positional.size(); ++i) {
+                if (i > 1) query += ' ';
+                query += a.positional[i];
+            }
+        }
+        if (query.empty()) {
+            std::fprintf(stderr, "usage: tegranova rag query [-p TEXT | QUERY...] [--root DIR]\n");
+            return 1;
+        }
+        if (!idx.load(idx_path).ok() || idx.chunk_count() == 0) {
+            RagStats stats;
+            idx.rebuild(paths, &stats);
+            idx.save(idx_path);
+        }
+        const auto hits = idx.query(query, 5);
+        if (hits.empty()) {
+            std::printf("No matching chunks found for '%s'.\n", query.c_str());
+            return 0;
+        }
+        std::printf("%s\n", RagIndex::format_context(hits, 1400).c_str());
+        return 0;
+    }
+    std::fprintf(stderr, "usage: tegranova rag [index|query TEXT] [--root DIR]\n");
+    return 1;
+}
+
+int cmd_workflow(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    const Status ensured = paths.ensure_all();
+    if (!ensured.ok()) {
+        std::fprintf(stderr, "error: %s\n", ensured.message.c_str());
+        return 1;
+    }
+    const std::string wf_dir = fs::join(paths.root, "workflows");
+    WorkflowManager wf;
+    const Status st = wf.load(wf_dir);
+    if (!st.ok()) {
+        std::fprintf(stderr, "error: %s\n", st.message.c_str());
+        return 1;
+    }
+    const std::string sub = a.positional.empty() ? std::string("list") : a.positional[0];
+    if (sub == "list") {
+        std::printf("%s\n", wf.summary().c_str());
+        return 0;
+    }
+    if (sub == "run" && a.positional.size() >= 2) {
+        const std::string id = a.positional[1];
+        std::string input = a.prompt;
+        if (input.empty() && a.positional.size() >= 3) {
+            for (size_t i = 2; i < a.positional.size(); ++i) {
+                if (i > 2) input += ' ';
+                input += a.positional[i];
+            }
+        }
+        MemoryStore mem;
+        mem.load(fs::join(paths.config, "memory.json"));
+        ToolRegistry reg(paths, &mem);
+        const WorkflowRunResult rr = wf.run(id, input, reg, fs::join(wf_dir, "last_run.json"));
+        std::printf("%s\n", rr.summary.c_str());
+        for (const auto& f : rr.created_files) std::printf("Created: %s\n", f.c_str());
+        return rr.ok ? 0 : 1;
+    }
+    std::fprintf(stderr, "usage: tegranova workflow [list|run ID [-p INPUT]] [--root DIR]\n");
+    return 1;
+}
+
 int cmd_render_file(const Args& a) {
     const std::string in_path = !a.file.empty() ? a.file : (a.positional.empty() ? std::string() : a.positional[0]);
     if (in_path.empty()) {
@@ -1342,6 +1449,8 @@ int main(int argc, char** argv) {
     if (cmd == "cinema") return cmd_cinema(a);
     if (cmd == "audio-local") return cmd_audio_local(a);
     if (cmd == "mcp") return cmd_mcp(a);
+    if (cmd == "rag") return cmd_rag(a);
+    if (cmd == "workflow") return cmd_workflow(a);
     if (cmd == "render-file") return cmd_render_file(a);
     if (cmd == "tool") return cmd_tool(a);
     if (cmd == "serve") return cmd_serve(a);
