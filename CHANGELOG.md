@@ -6,7 +6,26 @@ from tested behaviour.
 
 ## [Unreleased] — 2026-12-08
 
-### MCP connectors, Higgsfield-style offline Cinema AVI, 10-format viewer, UI overhaul & Pop-Up Virtual Keyboard
+### `unslop-anything` UI redesign, module consolidation & dead-code removal
+
+- Redesigned the **21-screen Switch & host UI** (`include/tn/theme.hpp`, `include/tn/ui.hpp`,
+  `src/ui/ui.cpp`, `src/ui/screens.cpp`, `src/ui/virtual_keyboard.cpp`) following the
+  `erkamyaman/unslop-anything` (`monochrome` + brand accent) audit documented in
+  `docs/upstream-research.md`:
+  - Removed fullscreen gradients, ambient glow circles, tinted icon tiles, decorative dots on
+    non-status chips, tracked ALL-CAPS micro-eyebrows, empty `n/a` stat boxes, and nested card
+    drop shadows in favor of flat Graphite Instrument monochrome surfaces (`6px` radius), `1px`
+    hairline structural dividers, and Switch hardware keycap hints (`A`/`B`/`X`/`Y`/`L`/`R`/`ZL`/`ZR`/`-`).
+  - Guaranteed WCAG AA >= 4.5:1 relative-luminance contrast across all 4 themes (`midnight`,
+    `aurora`, `paper`, `contrast`) with a new automated test in `tests/test_ui.cpp`.
+- Consolidated 8 fragmented `.cpp` files into their domain owners (`status.cpp`,
+  `thread_pool.cpp`, `state.cpp`, `hub.cpp`, `tool_registry.cpp`, `backend_registry.cpp`,
+  `http.cpp`, `video_gen.cpp`) while preserving all public headers, and removed stale artifacts,
+  unused scripts (`dkp_install`, `update_counts`), and dead C++ symbols (`last_error`,
+  `format_bytes`, unused icon glyphs). Evidence: `HOST_TESTED` (**161 tests, 2179 checks, 0 failures**),
+  `CROSS_COMPILED` (`TegraNova.nro` **2,864,270 bytes**, devkitA64 GCC 16.1.0, **0 warnings**).
+
+### MCP connectors, Higgsfield-style offline Cinema AVI, 10-format viewer & Pop-Up Virtual Keyboard
 
 - Added **MCP Connector client & manager** (`include/tn/mcp.hpp`, `src/tools/mcp_client.cpp`)
   supporting Streamable-HTTP JSON-RPC 2.0 + `text/event-stream` SSE responses, `Mcp-Session-Id`
@@ -15,7 +34,7 @@ from tested behaviour.
   `ToolRegistry` dynamic `mcp_*` bridging, `/mcp` slash commands, and `Screen::Connectors`.
   Evidence: `HOST_TESTED` (`tests/test_mcp.cpp`), `CROSS_COMPILED`.
 - Added **Higgsfield-style Offline Cinema Studio engine & RIFF MJPEG AVI muxer**
-  (`include/tn/cinema.hpp`, `src/engines/media/cinema_engine.cpp`, `Canvas::encode_jpeg` in
+  (`include/tn/cinema.hpp`, `src/engines/media/video_gen.cpp`, `Canvas::encode_jpeg` in
   `src/ui/canvas.cpp`): 12 virtual camera presets, 6 LUT color looks, 4 procedural 3D set-pieces,
   2.5D keyframe morph/warping, shutter motion blur, anamorphic flare, 2.39:1 letterbox, and
   `.avi` + `.gif` + PNG + JSON manifest export; documented Higgsfield repo feasibility honestly in
@@ -48,7 +67,7 @@ from tested behaviour.
   and multi-step `cloud_chat_agent`** (`include/tn/memory_store.hpp`, `include/tn/tools.hpp`,
   `include/tn/agent.hpp`). Evidence: `HOST_TESTED` (`tests/test_tools.cpp`), `CROSS_COMPILED`.
 - Added **CPU/GPU/Hybrid execution planner** (`include/tn/hybrid.hpp`,
-  `src/backends/cpu/hybrid_planner.cpp`), `Engine::Options::matvec_accelerator` / `gpu_layers`
+  `src/backends/cpu/backend_registry.cpp`), `Engine::Options::matvec_accelerator` / `gpu_layers`
   hook, and a **deko3d Q8_0/F32 compute shader** (`switch/app/source/gpu_q8_matvec.comp`,
   `switch/app/source/gpu_probe.cpp`) gated by an automatic runtime self-parity check (CPU remains
   default; opt-in via Settings). Evidence: `HOST_TESTED` (`tests/test_hybrid.cpp`), `CROSS_COMPILED`.
@@ -94,7 +113,7 @@ from tested behaviour.
 - Switch build links mbedTLS 2.28.10 (`TEGRANOVA_WITH_MBEDTLS=1`) and embeds the Mozilla CA bundle (`third_party/cacert.pem`, generated into `src/providers/cacert_data.cpp` by `scripts/embed_cacert.py`). Certificate and hostname verification are required; an unparsable bundle refuses the connection. Evidence: `CROSS_COMPILED` (`switch/app` NRO builds in WSL with devkitA64; the NRO grew from about 1.0 MB to 1.6 MB because the hub search now keeps the mbedTLS code). Not exercised over the network on Switch hardware.
 
 - Post-download smoke test (`tegranova smoke -m FILE [--register]`): greedy completion of a fixed prompt, compared token-for-token against a reference stored per GGUF SHA-256 under `<data>/smoke/`. Evidence: `HOST_TESTED` (unit tests against the generated tiny model). Smoke runs reuse the engine that is already loaded (`run_smoke_test_loaded`), so a model is never held twice. An auto-registered reference only proves self-consistency and is flagged as `reference_recorded`. A user cancel ends the run as `cancelled`; a deadline ends it as `timeout`. Evidence: `HOST_TESTED` (`tests/test_smoke.cpp`; host suite at the time: 941 checks in 87 tests, 0 failures; current count 1016 checks in 95 tests). Not run on Switch hardware.
-- Hub search on the Switch: X on the Hugging Face or Civitai screen opens the software keyboard and runs one blocking search through the shared `hub_search_hf` / `hub_search_civitai` (`src/providers/hub_search.cpp`), which the host CLI uses too. Rows show repo or model name, downloads, a size hint and the base model or gated state. Only the list is filled; nothing is downloaded from the screen. Tokens are read from `credentials.json` and are not shown. Civitai search drops NSFW entries. The Civitai search parser now reads model versions and files, so base model and file size are filled in. Evidence: `HOST_TESTED` (`tests/test_hub_search.cpp` with `MockTransport`; host suite 969 checks in 91 tests, 0 failures) and `CROSS_COMPILED` (`switch/app` NRO builds in WSL). Not run against live Hugging Face or Civitai from the console; the HTTPS path on Horizon is untested on hardware.
+- Hub search on the Switch: X on the Hugging Face or Civitai screen opens the software keyboard and runs one blocking search through the shared `hub_search_hf` / `hub_search_civitai` (`src/providers/hub.cpp`), which the host CLI uses too. Rows show repo or model name, downloads, a size hint and the base model or gated state. Only the list is filled; nothing is downloaded from the screen. Tokens are read from `credentials.json` and are not shown. Civitai search drops NSFW entries. The Civitai search parser now reads model versions and files, so base model and file size are filled in. Evidence: `HOST_TESTED` (`tests/test_hub_search.cpp` with `MockTransport`; host suite 969 checks in 91 tests, 0 failures) and `CROSS_COMPILED` (`switch/app` NRO builds in WSL). Not run against live Hugging Face or Civitai from the console; the HTTPS path on Horizon is untested on hardware.
 
 - Local API on the Switch: X on the Settings screen starts and stops the server, L switches LAN access (only while the server is stopped; LAN always requires the token). The server is poll-driven, so it is served from the UI loop and no thread is created on Horizon. Requests are handled on the UI thread, which means the UI pauses while one is served; a client that stalls is cut off after 3 s per read. The token is 256 random bits from `randomGet`, stored as `api_token` in `credentials.json` before the listener opens. The server restarts on launch when it was running at the last exit. Settings and footer show the live state (port, LAN, token required). Evidence: `HOST_TESTED` (`tests/test_api_socket.cpp`, `tests/test_api.cpp`, `tests/test_config.cpp`, `tests/test_ui.cpp`; host suite 1042 checks in 101 tests, 0 failures) and `CROSS_COMPILED` (`switch/app` NRO builds in WSL with devkitA64, 0 warnings, 1757217 bytes). Not run on Switch hardware; no LAN client has connected to the console build.
 - Switch Models screen runs the smoke test on each freshly loaded model before chat can use it. A failed run does not activate the model and the notice says why. The first run on a file stores its output as the reference and says so. Evidence: `CROSS_COMPILED` (`switch/app` NRO links with the smoke test object, WSL devkitA64). Not run on Switch hardware; no timing on A57 has been measured.
@@ -129,7 +148,7 @@ from tested behaviour.
 - **UI**: notices expire after 7 s and the console redraws when they do; a changed notice
   restarts its TTL (`tick_notice`, host-tested).
 - **Benchmarks**: the host CLI and the NRO write `benchmarks/latest.json` through one shared
-  writer (`src/runtime/benchmark.cpp`), newest first, eight runs kept.
+  writer (`src/runtime/thread_pool.cpp`), newest first, eight runs kept.
 - **Compatibility**: a diffusion GGUF is `EXPERIMENTAL` but never activatable (previously the
   image-less build offered it for loading). `tests/test_compat.cpp` covers diffusion, memory
   refusal, unsupported tensors and the normal llama path; `test_core` rejects malformed GGUF.

@@ -586,7 +586,7 @@
         "switch/app/source/main.cpp",
         "switch/app/source/gpu_probe.cpp",
         "src/modelhub/library.cpp",
-        "src/providers/http_stream.cpp",
+        "src/providers/http.cpp",
         "src/core/sandbox.cpp",
         "docs/LIBRARY_AND_SANDBOX.md",
         "TEST_REPORT.md"
@@ -625,7 +625,6 @@
         "include/tn/pdf.hpp",
         "src/tools/pdf_writer.cpp",
         "include/tn/memory_store.hpp",
-        "src/tools/memory_store.cpp",
         "include/tn/tools.hpp",
         "src/tools/tool_registry.cpp",
         "include/tn/agent.hpp",
@@ -668,7 +667,7 @@
       "status": "EXPERIMENTAL",
       "evidence": [
         "include/tn/hybrid.hpp",
-        "src/backends/cpu/hybrid_planner.cpp",
+        "src/backends/cpu/backend_registry.cpp",
         "switch/app/source/gpu_q8_matvec.comp",
         "switch/app/source/gpu_probe.cpp",
         "tests/test_hybrid.cpp"
@@ -706,7 +705,7 @@
       "status": "CROSS_COMPILED",
       "evidence": [
         "include/tn/cinema.hpp",
-        "src/engines/media/cinema_engine.cpp",
+        "src/engines/media/video_gen.cpp",
         "src/ui/canvas.cpp",
         "docs/upstream-research.md",
         "tests/test_cinema.cpp"
@@ -720,25 +719,27 @@
     },
     {
       "id": "MULTI-FORMAT-RENDERERS-VKB",
-      "title": "10-format native file viewer, UI visual overhaul & controller/touch pop-up VirtualKeyboard",
+      "title": "10-format native file viewer, unslop-anything Graphite UI redesign & Pop-Up VirtualKeyboard",
       "milestone": "M6",
       "status": "CROSS_COMPILED",
       "evidence": [
+        "include/tn/theme.hpp",
         "include/tn/renderers.hpp",
         "src/ui/file_renderers.cpp",
         "include/tn/vkb.hpp",
         "src/ui/virtual_keyboard.cpp",
         "src/ui/ui.cpp",
         "src/ui/screens.cpp",
+        "docs/upstream-research.md",
         "switch/app/source/main.cpp",
         "tests/test_renderers.cpp",
         "tests/test_vkb.cpp",
         "tests/test_ui.cpp"
       ],
       "verified_by": [
-        "test_renderers (2 tests), test_vkb (2 tests), test_ui (10 tests) in 160-test host suite (2156 checks, 0 failures)",
-        "Visual inspection of tegranova ui --all screenshots (dashboard, connectors, video, tools, chat, settings, vkb_overlay) and render-file PNG",
-        "devkitA64 NRO link"
+        "test_renderers (2 tests), test_vkb (2 tests), test_ui (11 tests, incl. WCAG AA >= 4.5:1 theme contrast) in 161-test host suite (2179 checks, 0 failures)",
+        "Visual inspection of tegranova ui --all screenshots (EN/DE dashboard, chat, video, connectors, tools, audio, hardware, settings, vkb_overlay)",
+        "devkitA64 GCC 16.1.0 NRO link (2,864,270 bytes, 0 warnings)"
       ],
       "blocked_by": ["Switch hardware unavailable"],
       "acceptance": "Open multi-format files in Tools -> R and type on the built-in DE/EN VirtualKeyboard via touch and Joy-Con on Switch."

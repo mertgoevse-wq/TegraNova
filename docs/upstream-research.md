@@ -183,7 +183,7 @@ on Nintendo Switch V1 (Erista, 4 GiB LPDDR4 shared memory, no CUDA):
   RAM budget is **not feasible**.
 
 TegraNova therefore adopts a two-tier honest architecture:
-1. **Offline Cinema Studio (`cinema_engine.cpp`)**: deterministic C++17 2.5D
+1. **Offline Cinema Studio (`src/engines/media/video_gen.cpp`)**: deterministic C++17 2.5D
    projective homography, multi-tap motion blur, procedural 3D set-pieces,
    color LUT looks (`teal_orange`, `cyberpunk`, `noir`, `vintage_35mm`,
    `anamorphic`), 2.39:1 letterbox, and pure-C++17 RIFF AVI1 / MJPG + GIF89a +
@@ -191,3 +191,17 @@ TegraNova therefore adopts a two-tier honest architecture:
 2. **Optional LAN MCP Bridge (`higgsfield_lan`)**: via `McpManager` (JSON-RPC 2.0
    Streamable-HTTP / SSE), users can optionally point TegraNova at an
    Open-Higgsfield / ComfyUI / Wan2.1 server running on a PC on their local network.
+
+## 5. Design System & Anti-Slop Audit (`erkamyaman/unslop-anything`, 2026-12-08)
+
+Reviewed [github.com/erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything)
+and applied its `monochrome` + single brand accent discipline (`tells.md`, `treatment.md`,
+`styles/monochrome.md`) to TegraNova's 21-screen UI (`include/tn/theme.hpp`,
+`src/ui/ui.cpp`, `src/ui/screens.cpp`, `src/ui/virtual_keyboard.cpp`):
+
+- Replaced generic dark-navy gradients, ambient glow blobs, tinted icon tiles, decorative
+  non-status dots, tracked ALL-CAPS micro-eyebrows, and nested card-in-card shadows with flat
+  Graphite Instrument monochrome surfaces, `1px` hairline structural grouping, and Switch
+  hardware keycap pills (`A`, `B`, `X`, `Y`, `L`, `R`, `ZL`, `ZR`, `-`).
+- Enforced WCAG AA >= 4.5:1 relative-luminance contrast across all 4 themes (`midnight`,
+  `aurora`, `paper`, `contrast`) with unit test verification in `tests/test_ui.cpp`.

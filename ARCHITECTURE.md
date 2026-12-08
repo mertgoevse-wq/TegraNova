@@ -53,13 +53,12 @@ Dependency direction is strictly downward. The UI never links engine internals; 
 
 | Module | Responsibility |
 |---|---|
-| `status.cpp` | `Code` enum, `Status`, `Result<T>` with `TN_TRY`-style propagation; no exceptions |
+| `status.cpp` | `Code` enum, `Status`, `Result<T>` with `TN_TRY`-style propagation, monotonic/ISO-8601 `Clock`; no exceptions |
 | `log.cpp` | Ring buffer (default 2000 lines), levels, redaction of `hf_…`/`Bearer` tokens, optional file sink, thread-safe |
 | `json.cpp` | Parser + serializer; depth limit (64) against stack exhaustion, UTF-8 escapes, integer/float distinction |
 | `sha256.cpp` | Streaming SHA-256 (FIPS 180-4), used for downloads and artifact checks |
 | `fs.cpp` | `join/basename/extension/list_dir/read_file/write_file_atomic/ensure_dir/space`, POSIX + Windows branches |
-| `time.cpp` | Monotonic time, ISO-8601 UTC timestamps |
-| `src/runtime/thread_pool.cpp` | Fixed pool for benchmark/prompt work, owned outside `core` |
+| `src/runtime/thread_pool.cpp` | Fixed pool for benchmark/prompt work and `benchmarks/latest.json` writer |
 
 ## 4. GGUF and the inference engine
 

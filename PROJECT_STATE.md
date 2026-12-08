@@ -19,15 +19,18 @@ and test runner under `build/host/Release`.
 
 ## Current cycle
 
-- Added **MCP Connector System** (`include/tn/mcp.hpp`, `src/tools/mcp_client.cpp`):
+- Applied **unslop-anything UI Redesign, Source Consolidation & Dead-Code Cleanup** (`include/tn/theme.hpp`, `src/ui/ui.cpp`, `src/ui/screens.cpp`, `src/ui/virtual_keyboard.cpp`, `docs/upstream-research.md`):
+  - Replaced dark-navy glow blobs, gradient banners, tinted `[icon-tile]` boxes, non-status dots, tracked ALL-CAPS eyebrows, nested card-in-card chrome, and empty `n/a` stat cards with flat Graphite Instrument monochrome surfaces (`radius = 6px`), `1px` hairline structural grouping, inline Switch hardware keycaps (`A`/`B`/`X`/`Y`/`L`/`R`/`ZL`/`ZR`/`-`), and WCAG AA >= 4.5:1 text contrast across all 4 themes (`tests/test_ui.cpp`).
+  - Consolidated 8 small/fragmented source files into their domain owners (`time.cpp` -> `status.cpp`, `benchmark.cpp` -> `thread_pool.cpp`, `language.cpp` -> `state.cpp`, `hub_search.cpp` -> `hub.cpp`, `memory_store.cpp` -> `tool_registry.cpp`, `hybrid_planner.cpp` -> `backend_registry.cpp`, `http_stream.cpp` -> `http.cpp`, `cinema_engine.cpp` -> `video_gen.cpp`) and deleted unused scripts (`dkp_install.sh`, `update_counts.py`) plus dead C++ symbols (`last_error`, `format_bytes`, unused icon glyphs).
+- **MCP Connector System** (`include/tn/mcp.hpp`, `src/tools/mcp_client.cpp`):
   - JSON-RPC 2.0 Streamable-HTTP & SSE (`text/event-stream`) client with `Mcp-Session-Id` handling,
     LAN HTTP / remote HTTPS validation, atomic `config/mcp_servers.json` persistence, redacted
     `Credentials::mcp_tokens` in `config/credentials.json`, and 8 built-in presets (`chatgpt`,
     `youtube`, `github`, `notion`, `slack`, `brave`, `higgsfield_lan`, `custom`).
   - Dynamic `ToolRegistry` bridge (`mcp_<server>_<tool>`), `/mcp` slash commands, and dedicated
     **MCP Connectors** (`Screen::Connectors`) UI screen.
-- Added **Higgsfield-style Offline Cinema Studio & pure-C++17 MJPEG AVI muxer**
-  (`include/tn/cinema.hpp`, `src/engines/media/cinema_engine.cpp`, `Canvas::encode_jpeg`):
+- **Higgsfield-style Offline Cinema Studio & pure-C++17 MJPEG AVI muxer**
+  (`include/tn/cinema.hpp`, `src/engines/media/video_gen.cpp`, `Canvas::encode_jpeg`):
   - 12 virtual camera kinematics presets (`bullet_time`, `dolly_in`, `crash_zoom`, `fpv_drone`,
     `vertigo_dolly`, `arc_orbit`, `whip_pan`, `keyframe_morph`, etc.), 6 color LUT looks,
     4 procedural 3D set-pieces, shutter motion blur, anamorphic lens flare, 2.39:1 letterbox,
@@ -43,8 +46,8 @@ and test runner under `build/host/Release`.
     chat bubble accent styling, Connectors & Cinema views, plus controller (D-Pad/Stick + A/X/Y/L/R/ZL/ZR/+/B)
     AND direct-touch Pop-Up `VirtualKeyboard` (DE QWERTZ + umlauts, EN QWERTY, Symbols, suggestion chips)
     with optional `swkbd` toggle in Settings.
-- Host build: MSVC 2022, zero errors. **160 tests, 2156 checks, 0 failures** (`tn_tests.exe`).
-- Cross-compile: single `TegraNova.nro` (**2,892,942 bytes**) built cleanly with devkitA64 GCC 16.1.0,
+- Host build: MSVC 2022, zero errors. **161 tests, 2179 checks, 0 failures** (`tn_tests.exe`).
+- Cross-compile: single `TegraNova.nro` (**2,864,270 bytes**) built cleanly with devkitA64 GCC 16.1.0,
   libnx, deko3d, and UAM (`gpu_probe.dksh` + `gpu_q8_matvec.dksh`) with **zero errors and zero warnings**.
 
 ## Earlier multimodal & agentic cycle
@@ -62,12 +65,12 @@ and test runner under `build/host/Release`.
     melodies, SFX, ambient soundscapes, and formant speech, plus Switch `audout` playback
     (`switch/app/source/audio_out.cpp`).
   - **Unified sandboxed agent runtime** (`src/tools/tool_registry.cpp`,
-    `src/tools/memory_store.cpp`, `src/tools/agent_chat.cpp`) with persistent `config/memory.json`,
+    `src/tools/agent_chat.cpp`) with persistent `config/memory.json`,
     6 personas (`agent`, `default`, `coder`, `planner`, `creative`, `fast`), slash commands
     (`/pdf`, `/pdf-chat`, `/md-chat`, `/img`, `/vid`, `/cinema`, `/audio`, `/mcp`, `/lua`, `/calc`, ...),
     local `<tool_call>` loop, and multi-step `cloud_chat_agent`.
   - **Experimental CPU/GPU/Hybrid execution planner & Q8_0/F32 deko3d shader**
-    (`src/backends/cpu/hybrid_planner.cpp`, `switch/app/source/gpu_q8_matvec.comp`,
+    (`src/backends/cpu/backend_registry.cpp`, `switch/app/source/gpu_q8_matvec.comp`,
     `switch/app/source/gpu_probe.cpp`): CPU remains the default (`CpuOnly`), while `Hybrid (Exp.)`
     and `GPU (Exp.)` are opt-in in Settings and gated by an automatic runtime Q8_0 self-parity check.
 - Hugging Face offers starter GGUFs sized against current memory and storage, selectable online

@@ -3,7 +3,29 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
-## 2026-12-08 MCP connectors, offline Cinema AVI studio, 10-format renderers, UI overhaul & Pop-Up VirtualKeyboard
+## 2026-12-08 `unslop-anything` Graphite UI redesign, module consolidation & cleanup
+
+- MSVC Release passed **161 tests, 2179 checks, 0 failures** (`tn_tests.exe`) after consolidating
+  8 fragmented `.cpp` files (`time.cpp` -> `status.cpp`, `benchmark.cpp` -> `thread_pool.cpp`,
+  `language.cpp` -> `state.cpp`, `hub_search.cpp` -> `hub.cpp`, `memory_store.cpp` ->
+  `tool_registry.cpp`, `hybrid_planner.cpp` -> `backend_registry.cpp`, `http_stream.cpp` ->
+  `http.cpp`, `cinema_engine.cpp` -> `video_gen.cpp`), deleting unused scripts (`dkp_install` /
+  `update_counts`) plus dead C++ helpers (`last_error`, `format_bytes`, unused icon glyphs),
+  and applying the `erkamyaman/unslop-anything` (`monochrome` + brand accent) UI redesign.
+  - Added WCAG AA relative-luminance contrast test in `tests/test_ui.cpp` verifying `>= 10.0` on
+    background and `>= 4.5` on `muted`, `faint`, and `on_accent` across all 4 themes (`midnight`,
+    `aurora`, `paper`, `contrast`), plus Dashboard Zone 1 touch navigation.
+- Regenerated all 21 EN + 21 DE screens + `vkb_overlay.png` via `tegranova.exe ui --all` and
+  visually inspected `dashboard.png`, `chat.png`, `video.png`, `connectors.png`, `tools.png`,
+  `audio.png`, `hardware.png`, `settings.png`, `benchmarks.png`, `setup.png`, `logs.png`,
+  `vkb_overlay.png`, and German variants (`de/dashboard.png`, `de/settings.png`).
+- Clean WSL2 devkitA64 GCC 16.1.0 cross-compile (`make clean` + `make -j4` in `/tmp/tnbuild/switch/app`):
+  - Built `TegraNova.nro` (**2,864,270 bytes**) with **0 errors and 0 warnings**.
+- Packaged `dist/TegraNova-Switch-v0.1.0.zip` (**1,584,227 bytes**) via `scripts/package_switch.sh`,
+  verified `dist/SHA256SUMS` (`OK` on ZIP and NRO), and ran `python scripts/check_claims.py`
+  (`34 tasks; 153 markdown checks`, 0 errors).
+
+## 2026-12-08 MCP connectors, offline Cinema AVI studio, 10-format renderers & Pop-Up VirtualKeyboard
 
 - MSVC Release passed **160 tests, 2156 checks, 0 failures** (`tn_tests.exe`).
   - `tests/test_mcp.cpp` (3 tests): 8 MCP presets, YouTube URL extraction, HTTPS/LAN URL validation,
