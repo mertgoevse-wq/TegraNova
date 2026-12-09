@@ -218,6 +218,44 @@ Result<std::vector<ChatSummary>> ChatArchive::summaries() const {
     return Result<std::vector<ChatSummary>>::success(std::move(out));
 }
 
+std::vector<ChatSummary> ChatArchive::search(const std::string& query, size_t max_hits) const {
+    std::vector<ChatSummary> out;
+    if (query.empty() || max_hits == 0) return out;
+    auto low = [](std::string s) {
+        for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return s;
+    };
+    const std::string needle = low(query);
+    auto files = list();
+    if (!files.ok()) return out;
+    for (const auto& file : *files) {
+        if (out.size() >= max_hits) break;
+        auto chat = open(file);
+        if (!chat.ok()) continue;
+        bool matched = low(chat->title()).find(needle) != std::string::npos ||
+                       low(chat->model_path()).find(needle) != std::string::npos;
+        if (!matched) {
+            for (const auto& e : chat->history()) {
+                if (low(e.content).find(needle) != std::string::npos) {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (matched) {
+            ChatSummary s;
+            s.file = file;
+            s.id = chat->id();
+            s.title = chat->title();
+            s.model_path = chat->model_path();
+            s.updated_at = chat->updated_at_;
+            s.message_count = chat->history().size();
+            out.push_back(std::move(s));
+        }
+    }
+    return out;
+}
+
 Result<ChatSession> ChatArchive::restore() const {
     const auto active_path = fs::join(dir_, "active.txt");
     const auto active = fs::read_file(fs::exists(active_path) ? active_path : active_path + ".bak");

@@ -275,6 +275,8 @@ struct UiState {
     int api_port = 11434;
     bool api_lan = false;
     bool api_token_required = true;
+    bool show_perf_hud = false;
+    int battery_pct = -1;
     bool image_engine = false;
     bool video_engine = false;
     bool hub_configured = false;

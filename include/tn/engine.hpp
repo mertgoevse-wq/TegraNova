@@ -31,6 +31,7 @@ enum class KvQuant {
     Fp32,
     Fp16,
     Q8_0,
+    Q4_0,
 };
 
 const char* kv_quant_name(KvQuant q);
@@ -256,6 +257,8 @@ private:
     std::vector<uint16_t> k_cache_f16_, v_cache_f16_;
     std::vector<int8_t> k_cache_q8_, v_cache_q8_;
     std::vector<float> k_scale_q8_, v_scale_q8_;
+    std::vector<uint8_t> k_cache_q4_, v_cache_q4_;
+    std::vector<float> k_scale_q4_, v_scale_q4_;
     uint32_t pos_ = 0;
     std::atomic<bool> cancel_{false};
     mutable std::mt19937_64 rng_{std::random_device{}()};

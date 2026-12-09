@@ -75,6 +75,7 @@ uint64_t kv_cache_bytes(uint32_t n_layer, uint32_t n_head_kv, uint32_t head_dim,
     switch (kvq) {
         case KvQuant::Fp16: return slots * head_dim * 2ull;
         case KvQuant::Q8_0: return slots * (static_cast<uint64_t>(head_dim) + sizeof(float));
+        case KvQuant::Q4_0: return slots * ((static_cast<uint64_t>(head_dim) + 1ull) / 2ull + sizeof(float));
         case KvQuant::Fp32:
         default: return slots * head_dim * 4ull;
     }

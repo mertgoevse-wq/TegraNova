@@ -8,6 +8,7 @@
 #include "tn/fs.hpp"
 #include "tn/log.hpp"
 #include "tn/platform.hpp"
+#include "tn/safety.hpp"
 #include "tn/sha256.hpp"
 
 namespace tn {
@@ -167,8 +168,8 @@ Result<size_t> DownloadManager::enqueue(DownloadTask task) {
     }
     if (fs::exists(task.dest_path))
         return Result<size_t>::failure(Code::IoError, "A different file already occupies the destination.");
-    if (task.expected_bytes >= 0x100000000ull && fs::space(dir_).fs_type != "exfat") {
-        const std::string error = "Files over 4 GiB require a confirmed exFAT volume.";
+    if (is_fat32_oversize(task.expected_bytes, fs::space(dir_).fs_type)) {
+        const std::string error = "Files over 4 GiB require a confirmed exFAT volume (or GGUF split files).";
         task.state = DownloadState::Failed;
         task.error = error;
         tasks_.push_back(std::move(task));

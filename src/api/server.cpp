@@ -17,6 +17,7 @@ extern "C" {
 #include "tn/dev_agent.hpp"
 #include "tn/diag.hpp"
 #include "tn/fs.hpp"
+#include "tn/http.hpp"
 #include "tn/log.hpp"
 #include "tn/mcp.hpp"
 #include "tn/memory_store.hpp"
@@ -365,7 +366,7 @@ ApiExchange ApiServer::handle(const std::string& method, const std::string& path
     return route(method, path, query, headers, body, is_loopback);
 }
 
-ApiExchange ApiServer::route(const std::string& method, const std::string& path, const std::string& /*query*/,
+ApiExchange ApiServer::route(const std::string& method, const std::string& path, const std::string& query,
                              const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
                              bool is_loopback) {
     ApiExchange ex;
@@ -408,11 +409,13 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
     if (method == "POST" && path == "/api/workflows/run") return handle_workflows_run(body);
     if (method == "GET" && path == "/api/dev/inspect") return handle_dev_inspect();
     if (method == "POST" && path == "/api/dev/diagnose") return handle_dev_diagnose();
+    if (method == "POST" && path == "/api/dev/preflight") return handle_dev_preflight(body);
     if (method == "POST" && path == "/api/dev/autotune") return handle_dev_autotune();
     if (method == "GET" && path == "/api/dev/logs") return handle_dev_logs();
     if (method == "POST" && path == "/api/dev/patch") return handle_dev_patch(body);
     if (method == "POST" && path == "/api/dev/github-sync") return handle_dev_github_sync(body);
     if (method == "GET" && path == "/api/chats") return handle_chats_list();
+    if (method == "GET" && path == "/api/chats/search") return handle_chats_search(query);
     if (method == "DELETE" && path.rfind("/api/chats/", 0) == 0) return handle_chats_delete(path.substr(11));
     if (method == "GET" && path == "/api/plugins") return handle_plugins_list();
     if (method == "POST" && path == "/api/plugins/install") return handle_plugins_install(body);
@@ -430,8 +433,9 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
         root["studio_endpoints"] = Json::array(
             {"/ui", "/openapi.json", "/api/tools", "/api/tools/run", "/api/rag/reindex", "/api/rag/query",
              "/api/workflows", "/api/workflows/run", "/api/plugins", "/api/plugins/install", "/api/plugins/remove",
-             "/api/plugins/toggle", "/api/skills", "/api/dev/inspect", "/api/dev/diagnose", "/api/dev/autotune",
-             "/api/dev/logs", "/api/dev/patch", "/api/dev/github-sync", "/api/chats"});
+             "/api/plugins/toggle", "/api/skills", "/api/dev/inspect", "/api/dev/diagnose", "/api/dev/preflight",
+             "/api/dev/autotune", "/api/dev/logs", "/api/dev/patch", "/api/dev/github-sync", "/api/chats",
+             "/api/chats/search"});
         ex.body = root.dump();
         return ex;
     }
@@ -1286,6 +1290,7 @@ ApiExchange ApiServer::handle_openapi_spec() {
     };
     add_op("/api/dev/inspect", "get", "inspectHardware", "Inspect Switch CPU, GPU, RAM, storage, settings, AutoTuner state, and installed assets.");
     add_op("/api/dev/diagnose", "post", "runDiagnostics", "Run full hardware/software diagnostics and save report.json.");
+    add_op("/api/dev/preflight", "post", "runPreflight", "Run Pre-Flight Switch memory, SD I/O, CA bundle, and TLS connectivity selftests.");
     add_op("/api/dev/autotune", "post", "runAutoTune", "Benchmark CPU thread scaling, tune KV cache & Hybrid+Stream settings, and persist.");
     add_op("/api/dev/logs", "get", "readLogs", "Read recent Switch log lines with secrets redacted.");
     add_op("/api/dev/patch", "post", "patchWorkspaceFile", "Apply a search-and-replace patch to a workspace source file.");
@@ -1295,6 +1300,7 @@ ApiExchange ApiServer::handle_openapi_spec() {
     add_op("/api/rag/query", "post", "queryRag", "Query offline BM25 index across workspace, docs, and chats.");
     add_op("/api/workflows/run", "post", "runWorkflow", "Execute an offline multi-step workflow.");
     add_op("/api/chats", "get", "listChats", "List persistent local and Cloud/ChatGPT chats.");
+    add_op("/api/chats/search", "get", "searchChats", "Search across persisted local and cloud chat transcripts via ?q=...");
     add_op("/api/chats/{id}", "delete", "deleteChat", "Explicitly delete a persisted chat archive by ID.");
     add_op("/api/plugins", "get", "listPlugins", "List installed GitHub MCP, Claude Code, and Codex plugins.");
     add_op("/api/plugins/install", "post", "installPlugin", "Download and wire a GitHub MCP, Claude Code, or Codex plugin repository into TegraNova.");
@@ -1661,6 +1667,72 @@ ApiExchange ApiServer::handle_skills_list() {
     out["count"] = static_cast<uint64_t>(skills.size());
     ApiExchange ex;
     ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_chats_search(const std::string& query_str) {
+    std::string needle;
+    size_t pos = 0;
+    while (pos < query_str.size()) {
+        const size_t amp = query_str.find('&', pos);
+        const std::string part =
+            (amp == std::string::npos) ? query_str.substr(pos) : query_str.substr(pos, amp - pos);
+        const size_t eq = part.find('=');
+        if (eq != std::string::npos) {
+            const std::string k = part.substr(0, eq);
+            if (k == "q" || k == "query") {
+                needle = url_decode(part.substr(eq + 1));
+                break;
+            }
+        }
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+    }
+    const Paths paths =
+        deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    Json arr = Json::array();
+    auto push_hits = [&](const std::string& dir, const char* scope) {
+        const auto hits = ChatArchive(dir).search(needle, 12);
+        for (const auto& s : hits) {
+            Json cj = Json::object();
+            cj["id"] = s.id;
+            cj["file"] = s.file;
+            cj["title"] = s.title;
+            cj["model"] = s.model_path;
+            cj["messages"] = static_cast<uint64_t>(s.message_count);
+            cj["scope"] = scope;
+            arr.push_back(std::move(cj));
+        }
+    };
+    push_hits(paths.chats, "local");
+    push_hits(fs::join(paths.chats, "cloud"), "cloud");
+    Json out = Json::object();
+    out["query"] = needle;
+    out["hits"] = std::move(arr);
+    ApiExchange ex;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_dev_preflight(const std::string& body) {
+    bool online = false;
+    if (!body.empty()) {
+        auto parsed = Json::parse(body);
+        if (parsed.ok() && parsed->is_object()) online = (*parsed)["online"].as_bool(false);
+    }
+    const Paths paths =
+        deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    auto plat = create_platform();
+    const HardwareProfile hw = plat->detect();
+    std::unique_ptr<HttpTransport> owned_http;
+    HttpTransport* http = deps_.http;
+    if (!http && online) {
+        owned_http = make_http_transport();
+        http = owned_http.get();
+    }
+    const PreflightReport pf = run_preflight_selftest(hw, paths, http, online);
+    ApiExchange ex;
+    ex.body = pf.to_json().dump(2);
     return ex;
 }
 

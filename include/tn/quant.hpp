@@ -42,5 +42,9 @@ float row_dot_scalar(gguf::TensorType type, const void* row, const float* x, uin
 // Kernel self-identification for diagnostics/benchmarks.
 const char* active_kernel_isa();
 
+// Range-reduced polynomial exp(x) and SiLU(x) for ARMv8 hot loops.
+float fast_expf(float x);
+float fast_siluf(float x);
+
 }  // namespace quant
 }  // namespace tn

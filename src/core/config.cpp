@@ -129,7 +129,7 @@ Status Settings::validate() {
         compute_mode != "gpu_exp") {
         compute_mode = "cpu";
     }
-    if (kv_quant != "fp32" && kv_quant != "fp16" && kv_quant != "q8_0") kv_quant = "fp32";
+    if (kv_quant != "fp32" && kv_quant != "fp16" && kv_quant != "q8_0" && kv_quant != "q4_0") kv_quant = "fp32";
     if (persona != "agent" && persona != "default" && persona != "coder" && persona != "planner" &&
         persona != "creative" && persona != "fast") {
         persona = "agent";

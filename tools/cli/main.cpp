@@ -39,6 +39,7 @@
 #include "tn/pdf.hpp"
 #include "tn/plugin_installer.hpp"
 #include "tn/rag.hpp"
+#include "tn/safety.hpp"
 #include "tn/workflows.hpp"
 #include "tn/platform.hpp"
 #include "tn/quant.hpp"
@@ -231,6 +232,8 @@ void usage() {
         "  mcp [list|add ID URL|enable ID|disable ID|sync ID] [--root DIR]\n"
         "  plugin [list|install URL|enable ID|disable ID|remove ID] [--root DIR]\n"
         "                              install & wire GitHub MCP / Claude Code / Codex repos\n"
+        "  preflight [--online] [--root DIR]  run Pre-Flight memory, SD I/O & TLS selftest\n"
+        "  cache-prune [--root DIR]    trim non-essential cache files safely\n"
         "  rag [index|query TEXT] [--root DIR]               offline BM25 knowledge base\n"
         "  workflow [list|run ID [-p INPUT]] [--root DIR]    run declarative multi-step workflow\n"
         "  compile -m FILE [--target glsl|cpp|wgsl] [-o DIR] AOT-compile GGUF + hybrid schedule\n"
@@ -1637,6 +1640,31 @@ int cmd_cloud_models(const Args& a) {
     return 0;
 }
 
+int cmd_preflight(const Args& a) {
+    auto platform = create_platform();
+    const HardwareProfile hw = platform->detect();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    paths.ensure_all();
+    std::unique_ptr<HttpTransport> http;
+    if (a.online) http = make_http_transport();
+    const PreflightReport rep = run_preflight_selftest(hw, paths, http.get(), a.online);
+    if (a.json || a.stats_json) {
+        std::printf("%s\n", rep.to_json().dump(2).c_str());
+    } else {
+        std::printf("%s", rep.to_text().c_str());
+    }
+    return rep.has_fail() ? 1 : 0;
+}
+
+int cmd_cache_prune(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    paths.ensure_all();
+    const size_t removed = prune_cache_dir(paths.cache, 64ull * 1024 * 1024);
+    std::printf("Pruned %zu cache file(s) in %s\n", removed, paths.cache.c_str());
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1699,6 +1727,8 @@ int main(int argc, char** argv) {
     if (cmd == "audio-local") return cmd_audio_local(a);
     if (cmd == "mcp") return cmd_mcp(a);
     if (cmd == "plugin") return cmd_plugin(a);
+    if (cmd == "preflight") return cmd_preflight(a);
+    if (cmd == "cache-prune") return cmd_cache_prune(a);
     if (cmd == "rag") return cmd_rag(a);
     if (cmd == "workflow") return cmd_workflow(a);
     if (cmd == "compile") return cmd_compile(a);

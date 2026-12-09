@@ -20,6 +20,69 @@ TEST_CASE(cloud_chat_serializes_history_and_parses_reply) {
     CHECK_EQ((*payload)["max_tokens"].as_int(), 32);
 }
 
+TEST_CASE(cloud_chat_streams_sse_deltas_across_arbitrary_transport_chunks) {
+    using namespace tn;
+    const auto& provider = *find_cloud_provider("kilo");
+    MockTransport transport;
+    const std::string sse =
+        "\xEF\xBB\xBF: keepalive\r\n"
+        "data: {\"choices\":[\r\n"
+        "data: {\"delta\":{\"content\":\"Hello\"}}]}\r\n\r\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\r\n\r\n"
+        "data: [DONE]\r\n\r\n";
+    transport.add_route({"POST", provider.endpoint,
+                         {200, {{"Content-Type", "text/event-stream"}}, sse}, {1, 4, 2, 7, 3}});
+    std::vector<std::string> deltas;
+    const auto reply = cloud_chat(transport, provider, provider.default_model, "fixture", {{"user", "say hi"}}, 32,
+                                  false, [&](const std::string& delta) {
+                                      deltas.push_back(delta);
+                                      return true;
+                                  });
+    REQUIRE_OK(reply);
+    CHECK_EQ(*reply, "Hello world");
+    CHECK_EQ(deltas.size(), size_t{2});
+    CHECK_EQ(deltas[0], "Hello");
+    CHECK_EQ(deltas[1], " world");
+    CHECK_EQ(transport.requests().size(), size_t{1});
+    const auto payload = Json::parse(transport.requests()[0].body);
+    REQUIRE_OK(payload);
+    CHECK((*payload)["stream"].as_bool());
+    CHECK_EQ(transport.requests()[0].headers[0].second, "Bearer fixture");
+}
+
+TEST_CASE(cloud_chat_stream_callback_can_cancel_without_exposing_partial_success) {
+    using namespace tn;
+    const auto& provider = *find_cloud_provider("ollama");
+    MockTransport transport;
+    const std::string sse =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    transport.add_route({"POST", provider.endpoint,
+                         {200, {{"Content-Type", "text/event-stream"}}, sse}});
+    size_t callbacks = 0;
+    const auto reply = cloud_chat(transport, provider, provider.default_model, "", {{"user", "hi"}}, 32, false,
+                                  [&](const std::string&) {
+                                      ++callbacks;
+                                      return false;
+                                  });
+    CHECK(!reply.ok());
+    CHECK(reply.status.code == Code::Cancelled);
+    CHECK_EQ(callbacks, size_t{1});
+}
+
+TEST_CASE(cloud_chat_stream_errors_do_not_leak_provider_payloads) {
+    using namespace tn;
+    const auto& provider = *find_cloud_provider("nim");
+    MockTransport transport;
+    transport.add_route({"POST", provider.endpoint,
+                         {200, {{"Content-Type", "text/event-stream"}},
+                          "data: {\"error\":{\"message\":\"private provider detail\"}}\n\n"}});
+    const auto reply = cloud_chat(transport, provider, provider.default_model, "fixture", {{"user", "hi"}}, 32,
+                                  false, [](const std::string&) { return true; });
+    CHECK(!reply.ok());
+    CHECK(reply.status.message.find("private provider detail") == std::string::npos);
+}
+
 TEST_CASE(local_api_sends_the_token_only_to_loopback) {
     using namespace tn;
     auto& provider = *find_cloud_provider("local-api");

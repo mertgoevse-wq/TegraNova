@@ -351,6 +351,26 @@ std::vector<RagHit> RagIndex::query(const std::string& text, size_t top_k) const
             score += std::max(0.01, idf) * ((tf * (k1 + 1.0)) / denom);
         }
 
+        if (score == 0.0 && lower_query.size() >= 4) {
+            const std::string lower_doc = to_lower_ascii(chunks_[di].text + " " + chunks_[di].source);
+            size_t tri_total = 0;
+            size_t tri_hits = 0;
+            for (size_t i = 0; i + 3 <= lower_query.size(); ++i) {
+                const std::string tri = lower_query.substr(i, 3);
+                bool has_sp = false;
+                for (char ch : tri) {
+                    if (std::isspace(static_cast<unsigned char>(ch))) { has_sp = true; break; }
+                }
+                if (has_sp) continue;
+                ++tri_total;
+                if (lower_doc.find(tri) != std::string::npos) ++tri_hits;
+            }
+            if (tri_total > 0) {
+                const double ratio = static_cast<double>(tri_hits) / static_cast<double>(tri_total);
+                if (ratio >= 0.25) score = ratio * 0.6;
+            }
+        }
+
         if (score > 0.0) {
             if (lower_query.size() >= 4 && to_lower_ascii(chunks_[di].text).find(lower_query) != std::string::npos) {
                 score += 0.35;

@@ -6,9 +6,11 @@
 
 #include "tn/fs.hpp"
 #include "tn/memory.hpp"
+#include "tn/safety.hpp"
 #include "tn/version.hpp"
 
 namespace tn {
+extern const unsigned long kCaBundlePemSize;
 namespace {
 
 std::string human_bytes(uint64_t bytes) {
@@ -200,6 +202,161 @@ Status DiagReport::write(const std::string& path) const {
     Status st = fs::ensure_dirs(fs::dirname(path));
     if (!st.ok()) return st;
     return to_json().write_file(path, 2);
+}
+
+bool PreflightReport::has_fail() const {
+    for (const auto& c : checks) {
+        if (c.status == "fail") return true;
+    }
+    return false;
+}
+
+Json PreflightReport::to_json() const {
+    Json root = Json::object();
+    root["generated_at"] = generated_at;
+    root["online_tested"] = online_tested;
+    root["ok"] = !has_fail();
+    Json arr = Json::array();
+    for (const auto& c : checks) {
+        Json cj = Json::object();
+        cj["id"] = c.id;
+        cj["name"] = c.name;
+        cj["status"] = c.status;
+        cj["detail"] = c.detail;
+        arr.push_back(std::move(cj));
+    }
+    root["checks"] = std::move(arr);
+    return root;
+}
+
+std::string PreflightReport::to_text() const {
+    std::string out = "TegraNova Pre-Flight Hardware & TLS Selftest (" + generated_at + ")\n";
+    for (const auto& c : checks) {
+        out += "[" + c.status + "] " + c.name + ": " + c.detail + "\n";
+    }
+    return out;
+}
+
+PreflightReport run_preflight_selftest(const HardwareProfile& hw, const Paths& paths,
+                                       HttpTransport* http, bool test_online) {
+    PreflightReport rep;
+    rep.generated_at = Clock::iso8601_now();
+    rep.online_tested = test_online && http != nullptr;
+
+    // 1. Applet vs Application RAM budget check
+    {
+        PreflightCheck c;
+        c.id = "applet_mode";
+        c.name = "Memory Mode";
+        if (hw.platform == PlatformKind::Horizon && hw.applet_mode_measured && hw.applet_mode) {
+            c.status = "warn";
+            c.detail = "Applet Mode (~440 MiB RAM). Hold R while launching a game for full 3.2 GiB.";
+        } else {
+            c.status = "pass";
+            const uint64_t mib = (hw.memory.app_heap_bytes ? hw.memory.app_heap_bytes : hw.memory.available_bytes) /
+                                 (1024ull * 1024);
+            c.detail = std::string(hw.platform == PlatformKind::Horizon ? "Application Mode" : "Desktop Host") +
+                       " (" + std::to_string(mib) + " MiB available)";
+        }
+        rep.checks.push_back(std::move(c));
+    }
+
+    // 2. OOM reserve probe
+    {
+        const uint64_t want = (hw.platform == PlatformKind::Horizon && hw.applet_mode) ? (8ull * 1024 * 1024)
+                                                                                       : (32ull * 1024 * 1024);
+        const bool ok = check_oom_headroom(want);
+        PreflightCheck c;
+        c.id = "oom_headroom";
+        c.name = "OOM Reserve Probe";
+        c.status = ok ? "pass" : "fail";
+        c.detail = ok ? ("Reserved & freed " + std::to_string(want / (1024 * 1024)) + " MiB safely")
+                      : "Allocation headroom probe failed";
+        rep.checks.push_back(std::move(c));
+    }
+
+    // 3. Storage write/read probe with clean teardown
+    {
+        PreflightCheck c;
+        c.id = "storage_io";
+        c.name = "SD / Disk Write+Read";
+        const Status dir_st = fs::ensure_dirs(paths.cache);
+        const std::string probe_path = fs::join(paths.cache, "preflight_io.tmp");
+        const std::string payload(262144, 'T');
+        const uint64_t t0 = Clock::monotonic_ns();
+        const Status wr = dir_st.ok() ? fs::write_file(probe_path, payload) : dir_st;
+        const auto rd = wr.ok() ? fs::read_file(probe_path) : Result<std::string>::failure(wr);
+        const uint64_t t1 = Clock::monotonic_ns();
+        fs::remove_file(probe_path);
+        if (wr.ok() && rd.ok() && rd->size() == payload.size()) {
+            const double secs = std::max(1e-4, static_cast<double>(t1 - t0) / 1e9);
+            const double mb_s = (0.5 / secs);  // 256 KiB write + 256 KiB read
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "OK (512 KiB roundtrip @ %.1f MB/s)", mb_s);
+            c.status = "pass";
+            c.detail = buf;
+        } else {
+            c.status = "fail";
+            c.detail = !wr.ok() ? wr.message : "Read verification failed";
+        }
+        rep.checks.push_back(std::move(c));
+    }
+
+    // 4. FAT32 4 GiB boundary status
+    {
+        PreflightCheck c;
+        c.id = "fat32_limit";
+        c.name = "Storage Filesystem";
+        const bool fat32 = hw.storage.valid && !hw.storage.large_file_supported;
+        c.status = fat32 ? "warn" : "pass";
+        c.detail = fat32 ? "FAT32 (<4 GiB per file; use split GGUFs or exFAT)"
+                         : ("Large files OK (" + (hw.storage.fs_type.empty() ? std::string("host") : hw.storage.fs_type) + ")");
+        rep.checks.push_back(std::move(c));
+    }
+
+    // 5. Embedded TLS CA bundle
+    {
+        PreflightCheck c;
+        c.id = "ca_bundle";
+        c.name = "Embedded TLS CA Bundle";
+        const bool ok = kCaBundlePemSize > 10000;
+        c.status = ok ? "pass" : "fail";
+        c.detail = ok ? (std::to_string(kCaBundlePemSize / 1024) + " KiB Mozilla CA store linked")
+                      : "Embedded CA bundle missing";
+        rep.checks.push_back(std::move(c));
+    }
+
+    // 6. Optional TLS connectivity check
+    if (test_online && http) {
+        const char* targets[] = {
+            "https://api.github.com/",
+            "https://huggingface.co/",
+            "https://integrate.api.nvidia.com/",
+        };
+        HttpOptions opts;
+        opts.timeout_ms = 8000;
+        opts.max_body_bytes = 64 * 1024;
+        for (const char* url : targets) {
+            HttpRequest req;
+            req.method = "GET";
+            req.url = url;
+            req.headers.emplace_back("User-Agent", "TegraNova-Preflight");
+            auto resp = http->request(req, opts);
+            PreflightCheck c;
+            c.id = std::string("tls_") + (url[8] == 'a' ? "github" : (url[8] == 'h' ? "hf" : "nim"));
+            c.name = std::string("HTTPS ") + url;
+            if (!resp.ok()) {
+                c.status = "fail";
+                c.detail = resp.status.message;
+            } else {
+                c.status = "pass";
+                c.detail = "TLS OK (HTTP " + std::to_string(resp->status) + ")";
+            }
+            rep.checks.push_back(std::move(c));
+        }
+    }
+
+    return rep;
 }
 
 }  // namespace tn

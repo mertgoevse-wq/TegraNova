@@ -176,6 +176,19 @@ void UiRenderer::render(Canvas& canvas) {
     if (state_.vkb && state_.vkb->is_open()) {
         state_.vkb->render(canvas, font_, theme_, width_, height_);
     }
+    if (state_.show_perf_hud) {
+        const std::string hud =
+            "HUD | " + state_.backend_name + " (" + state_.compute_mode + "/" + state_.kv_quant + ")" +
+            " | PP " + (state_.pp_tps > 0 ? one_dec_str(state_.pp_tps) : "—") +
+            " TG " + (state_.tg_tps > 0 ? one_dec_str(state_.tg_tps) : "—") + " tok/s" +
+            (state_.battery_pct >= 0 ? (" | BAT " + std::to_string(state_.battery_pct) + "%") : "") +
+            " | Plugins " + std::to_string(state_.plugins.size());
+        const Rect hr{S(230.0f), S(62.0f), std::min(width_ - S(254.0f), S(640.0f)), S(24.0f)};
+        canvas.fill_round_rect(hr, S(4.0f), theme_.surface_hi.with_alpha(235));
+        canvas.stroke_round_rect(hr, S(4.0f), 1.0f, theme_.accent);
+        canvas.text(font_, font_.ellipsize(hud, S(10.5f), hr.w - S(16.0f)), hr.x + S(8.0f), hr.y + S(5.5f),
+                    S(10.5f), theme_.text);
+    }
 }
 
 Rect UiRenderer::content_area() const {
@@ -323,6 +336,12 @@ void UiRenderer::draw_topbar(Canvas& canvas) {
         x -= S(8.0f);
     };
     pill_right(state_.mode_label, theme_.muted, theme_.surface, theme_.border, false);
+    if (state_.battery_pct >= 0) {
+        const Color bcol = state_.battery_pct <= 15 ? theme_.danger :
+                           state_.battery_pct <= 35 ? theme_.warn : theme_.success;
+        pill_right("BAT " + std::to_string(state_.battery_pct) + "%", bcol, theme_.surface,
+                   bcol.with_alpha(110), false);
+    }
     if (state_.model_loaded) {
         pill_right(state_.backend_name, theme_.success, theme_.surface, theme_.success.with_alpha(110), true);
     }

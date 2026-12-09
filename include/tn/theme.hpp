@@ -68,6 +68,25 @@ inline Theme theme_by_name(const char* name) {
         t.on_accent = Color::rgb(0xFFFFFF);
         return t;
     }
+    if (name && (name[0] == 'o' || name[0] == 'O')) {  // oled (Switch OLED pure black + sapphire cyan)
+        t.name = "oled";
+        t.bg = Color::rgb(0x000000);
+        t.sidebar = Color::rgb(0x040507);
+        t.surface = Color::rgb(0x0B0D11);
+        t.surface_hi = Color::rgb(0x161920);
+        t.border = Color::rgb(0x272C36);
+        t.text = Color::rgb(0xF5F7FA);
+        t.muted = Color::rgb(0xAAB3C2);
+        t.faint = Color::rgb(0x8E97A8);
+        t.accent = Color::rgb(0x3EA6FF);
+        t.accent_hi = Color::rgb(0x70BDFF);
+        t.teal = Color::rgb(0x2FD4A0);
+        t.warn = Color::rgb(0xF0B429);
+        t.danger = Color::rgb(0xF25C6E);
+        t.success = Color::rgb(0x2FD486);
+        t.on_accent = Color::rgb(0x000000);
+        return t;
+    }
     if (name && (name[0] == 'c' || name[0] == 'C')) {  // contrast
         t.name = "contrast";
         t.bg = Color::rgb(0x000000);

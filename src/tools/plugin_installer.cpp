@@ -1289,4 +1289,114 @@ Result<PluginInstallReport> install_github_plugin(const Paths& paths, HttpTransp
     return Result<PluginInstallReport>::success(std::move(report));
 }
 
+const std::vector<StarterPluginSpec>& starter_github_plugins() {
+    static const std::vector<StarterPluginSpec> kCatalog = {
+        {"mcp-servers", "Official MCP Servers", "https://github.com/modelcontextprotocol/servers", "mcp",
+         "Reference Model Context Protocol servers (Filesystem, GitHub, Fetch, Memory)."},
+        {"anthropics-skills", "Anthropic Claude Skills", "https://github.com/anthropics/skills", "claude-code",
+         "Official Claude Code skill collection (SKILL.md workflows, PDF & docs helpers)."},
+        {"openai-skills", "OpenAI Codex Skills", "https://github.com/openai/skills", "codex",
+         "Curated OpenAI Codex .agents/skills packs & developer utilities."},
+        {"superpowers", "Agentic Superpowers", "https://github.com/obra/superpowers", "claude+codex",
+         "Structured planning, TDD & debugging skills compatible with Claude Code and Codex."},
+    };
+    return kCatalog;
+}
+
+Status export_plugin_bundle(const PluginRegistry& reg, const McpManager& mcp, const std::string& out_path) {
+    if (out_path.empty()) return Status(Code::InvalidArgument, "Bundle output path is empty.");
+    auto dir_st = fs::ensure_dirs(fs::dirname(out_path));
+    if (!dir_st.ok()) return dir_st;
+
+    Json root = Json::object();
+    root["schema_version"] = int64_t{1};
+    root["exported_at"] = Clock::iso8601_now();
+
+    Json plugins_arr = Json::array();
+    for (const auto& p : reg.plugins()) {
+        Json po = Json::object();
+        po["id"] = p.id;
+        po["repo"] = p.repo;
+        po["url"] = p.url;
+        po["branch"] = p.branch;
+        po["name"] = p.name;
+        po["description"] = p.description;
+        po["format"] = p.format;
+        po["enabled"] = p.enabled;
+        Json mcps = Json::array();
+        for (const auto& m : p.mcp_servers) mcps.push_back(m);
+        po["mcp_servers"] = std::move(mcps);
+        plugins_arr.push_back(std::move(po));
+    }
+    root["plugins"] = std::move(plugins_arr);
+
+    // Secrets / tokens are intentionally excluded from portable bundles.
+    Json srv_arr = Json::array();
+    for (const auto& s : mcp.servers()) {
+        Json so = Json::object();
+        so["id"] = s.id;
+        so["name"] = s.name;
+        so["url"] = s.url;
+        so["preset"] = s.preset;
+        so["auth_header"] = s.auth_header;
+        so["auth_prefix"] = s.auth_prefix;
+        so["enabled"] = s.enabled;
+        srv_arr.push_back(std::move(so));
+    }
+    root["mcp_servers"] = std::move(srv_arr);
+    return fs::write_file_atomic(out_path, root.dump(2));
+}
+
+Status import_plugin_bundle(const std::string& in_path, PluginRegistry& reg, McpManager& mcp) {
+    auto raw = fs::read_file(in_path);
+    if (!raw.ok()) return raw.status;
+    auto parsed = Json::parse(*raw);
+    if (!parsed.ok() || !parsed->is_object()) {
+        return Status(Code::ParseError, "Invalid plugin bundle JSON.");
+    }
+    const auto& pa = (*parsed)["plugins"];
+    if (pa.is_array()) {
+        for (size_t i = 0; i < pa.size(); ++i) {
+            const auto& item = pa[i];
+            if (!item.is_object() || item["id"].as_string().empty()) continue;
+            InstalledPlugin p;
+            p.id = item["id"].as_string();
+            p.repo = item["repo"].as_string();
+            p.url = item["url"].as_string();
+            p.branch = item["branch"].as_string("main");
+            p.name = item["name"].as_string(p.id);
+            p.description = item["description"].as_string();
+            p.format = item["format"].as_string("generic");
+            p.enabled = item["enabled"].as_bool(true);
+            const auto& ms = item["mcp_servers"];
+            if (ms.is_array()) {
+                for (size_t j = 0; j < ms.size(); ++j) {
+                    const std::string sid = ms[j].as_string();
+                    if (!sid.empty()) p.mcp_servers.push_back(sid);
+                }
+            }
+            reg.upsert(std::move(p));
+        }
+    }
+    const auto& sa = (*parsed)["mcp_servers"];
+    if (sa.is_array()) {
+        for (size_t i = 0; i < sa.size(); ++i) {
+            const auto& item = sa[i];
+            if (!item.is_object() || item["id"].as_string().empty()) continue;
+            McpServerConfig cfg;
+            cfg.id = item["id"].as_string();
+            cfg.name = item["name"].as_string(cfg.id);
+            cfg.url = item["url"].as_string();
+            cfg.preset = item["preset"].as_string("custom");
+            cfg.auth_header = item["auth_header"].as_string();
+            cfg.auth_prefix = item["auth_prefix"].as_string("Bearer ");
+            cfg.enabled = item["enabled"].as_bool(false);
+            if (validate_mcp_server_config(cfg).ok()) mcp.upsert_server(cfg);
+        }
+    }
+    if (!reg.config_path().empty()) reg.save();
+    if (!mcp.loaded_path().empty()) mcp.save(mcp.loaded_path());
+    return Status::success();
+}
+
 }  // namespace tn

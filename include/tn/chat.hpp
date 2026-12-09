@@ -76,6 +76,7 @@ public:
     Result<ChatSession> restore() const;
     Result<std::vector<std::string>> list() const;
     Result<std::vector<ChatSummary>> summaries() const;
+    std::vector<ChatSummary> search(const std::string& query, size_t max_hits = 10) const;
     Result<ChatSession> open(const std::string& file) const;
     Status save(const ChatSession& chat) const;
     Status remove(const std::string& id_or_file) const;

@@ -42,6 +42,7 @@
 #include "tn/plugin_installer.hpp"
 #include "tn/rag.hpp"
 #include "tn/renderers.hpp"
+#include "tn/safety.hpp"
 #include "tn/sandbox.hpp"
 #include "tn/smoke_test.hpp"
 #include "tn/studio_image.hpp"
@@ -128,6 +129,37 @@ const Settings* g_settings = nullptr;
 // Hub search results survive refresh_state(), which rebuilds g_state from scratch.
 std::vector<UiHubRow> g_hf_rows;
 std::vector<UiHubRow> g_civitai_rows;
+bool g_safe_mode = false;
+bool g_show_perf_hud = false;
+bool g_applet_redraw_needed = false;
+int g_battery_pct = -1;
+bool g_psm_ready = false;
+CrashSnapshot g_crash_snap;
+HidVibrationDeviceHandle g_vibe_handles[2] = {};
+bool g_vibe_ready = false;
+
+void pulse_rumble(bool strong = false) {
+    if (!g_vibe_ready) return;
+    HidVibrationValue v{};
+    v.amp_low = strong ? 0.35f : 0.16f;
+    v.freq_low = 160.0f;
+    v.amp_high = strong ? 0.25f : 0.12f;
+    v.freq_high = 320.0f;
+    hidSendVibrationValue(g_vibe_handles[0], &v);
+    svcSleepThread(35000000ull);
+    HidVibrationValue stop{};
+    hidSendVibrationValue(g_vibe_handles[0], &stop);
+}
+
+void on_applet_hook(AppletHookType hook, void*) {
+    if (hook == AppletHookType_OnFocusState || hook == AppletHookType_OnOperationMode) {
+        g_audio_playing = false;
+        g_video_playing = false;
+        g_applet_redraw_needed = true;
+    } else if (hook == AppletHookType_OnResume) {
+        g_applet_redraw_needed = true;
+    }
+}
 std::string g_hf_query;
 std::string g_civitai_query;
 bool g_hub_online = false;
@@ -186,7 +218,7 @@ bool init_framebuffer() {
 Canvas* g_modal_canvas = nullptr;
 
 std::string ask_text(const std::string& guide, const std::string& draft = "", bool multiline = false,
-                     const std::vector<std::string>& suggestions = {}) {
+                     const std::vector<std::string>& suggestions = {}, bool sensitive = false) {
     if (!g_settings || g_settings->use_builtin_keyboard) {
         if (g_modal_canvas) {
             std::vector<std::string> sugg = suggestions;
@@ -194,7 +226,7 @@ std::string ask_text(const std::string& guide, const std::string& draft = "", bo
                 sugg = {"/help", "/ask ", "/rag ", "/workflow list", "/compact", "/cinema ", "/pdf ", "/mcp list"};
             }
             const bool de = !g_settings || g_settings->language == "de";
-            g_vkb.open(guide, draft, sugg, multiline ? 2000 : 512, de);
+            g_vkb.open(guide, draft, sugg, multiline ? 2000 : 512, de, sensitive);
             g_state.vkb = &g_vkb;
             draw_frame(*g_modal_canvas);
 
@@ -262,7 +294,8 @@ std::string ask_text(const std::string& guide, const std::string& draft = "", bo
         g_state.notice_tone = "warn";
         return {};
     }
-    swkbdConfigMakePresetDefault(&kbd);
+    if (sensitive) swkbdConfigMakePresetPassword(&kbd);
+    else swkbdConfigMakePresetDefault(&kbd);
     swkbdConfigSetGuideText(&kbd, guide.c_str());
     if (!draft.empty()) swkbdConfigSetInitialText(&kbd, draft.c_str());
     swkbdConfigSetReturnButtonFlag(&kbd, multiline);
@@ -401,6 +434,8 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     g_state.tools_enabled = settings.tools_enabled;
     g_state.memory_enabled = settings.memory_enabled;
     g_state.show_thinking = settings.show_thinking;
+    g_state.show_perf_hud = g_show_perf_hud;
+    g_state.battery_pct = g_battery_pct;
     g_models_scanned = true;
     if (!notice_before.empty()) {
         g_state.notice = notice_before;
@@ -411,6 +446,12 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
         g_state.notice_since_ns = notice_since_before;
     }
     if (!selected.empty() && !g_engine) g_state.model_name = fs::basename(selected);
+    g_crash_snap.screen = screen_slug(g_screen);
+    g_crash_snap.model = g_engine ? fs::basename(g_engine->info().path) : std::string();
+    g_crash_snap.safe_mode = g_safe_mode;
+    g_crash_snap.battery_pct = g_battery_pct;
+    if (hw.memory.heap_measured) g_crash_snap.free_heap_bytes = hw.memory.app_heap_bytes;
+    update_crash_snapshot_view(g_crash_snap);
     // build_ui_state() cannot know about the device session or the list cursor,
     // so re-apply them here; otherwise every refresh wipes the conversation.
     // The transient notice is also lost by the rebuild, and that is what shows
@@ -929,9 +970,12 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     ToolRegistry registry(paths, &g_memory);
     registry.set_mcp(&g_mcp, mcp_http.get(), &mcp_creds);
     const std::string mem_prompt = cfg.memory_enabled ? g_memory.format_for_prompt() : std::string();
-    PluginRegistry preg(fs::join(paths.config, "plugins.json"));
-    preg.load();
-    const std::string plugin_prompt = preg.active_instructions_prompt(1600);
+    std::string plugin_prompt;
+    if (!g_safe_mode) {
+        PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+        preg.load();
+        plugin_prompt = preg.active_instructions_prompt(1600);
+    }
     std::string sys_prompt =
         persona_system_prompt(cfg.persona, cfg.tools_enabled, mem_prompt, registry.compact_prompt_catalog());
     if (!plugin_prompt.empty()) sys_prompt += "\n" + plugin_prompt;
@@ -1177,12 +1221,17 @@ void load_model(Canvas& canvas, const HardwareProfile& hw, const Paths& paths, S
     const bool stream_override =
         (parse_compute_mode(settings.compute_mode) == ComputeMode::HybridStreaming) &&
         supported_family && facts->unsupported_tensors.empty() &&
-        verdict.state == CompatibilityState::InsufficientMemory;
+        verdict.state == CompatibilityState::InsufficientMemory &&
+        !(hw.applet_mode_measured && hw.applet_mode && !verdict.memory.fits_applet);
     if (!verdict.can_activate && !stream_override)
         return show_error(Status(Code::Unsupported, settings.language == "de" ? verdict.reason_de : verdict.reason_en));
     g_state.notice = "Loading " + fs::basename(want) + " …";
     g_state.notice_tone = "info";
     draw_frame(canvas);
+    const uint64_t headroom = hw.applet_mode ? (8ull * 1024 * 1024) : (32ull * 1024 * 1024);
+    if (!check_oom_headroom(headroom)) {
+        return show_error(Status(Code::Exhausted, "Low Switch heap headroom; free memory or unload first."));
+    }
     g_engine.reset();
     auto engine = load_selected(hw, paths, settings);
     if (!engine.ok()) return show_error(engine.status);
@@ -1193,6 +1242,7 @@ void load_model(Canvas& canvas, const HardwareProfile& hw, const Paths& paths, S
     g_engine = std::move(*engine);
     settings.last_model = g_engine->info().path;
     save_settings(settings, paths);
+    pulse_rumble(false);
     g_state.notice = message;
     g_state.notice_tone = "success";
     if (open_chat) g_screen = Screen::Chat;
@@ -1370,13 +1420,13 @@ void edit_cloud_github_keys(const Paths& paths) {
     const auto& provider = studio_cloud_provider(g_cloud_selection);
     if (std::strcmp(provider.id, "kilo") != 0) {
         const std::string cur = static_cast<const Json&>(creds.cloud_keys)[provider.id].as_string("");
-        const std::string api_key = ask_text(std::string("API key for ") + provider.id + " (saved to credentials.json)", cur);
+        const std::string api_key = ask_text(std::string("API key for ") + provider.id + " (saved to credentials.json)", cur, false, {}, true);
         if (!api_key.empty()) {
             if (!creds.cloud_keys.is_object()) creds.cloud_keys = Json::object();
             creds.cloud_keys[provider.id] = api_key;
         }
     }
-    const std::string gh_tok = ask_text("GitHub PAT token (optional, ghp_... for Switch push)", creds.github_token);
+    const std::string gh_tok = ask_text("GitHub PAT token (optional, ghp_... for Switch push)", creds.github_token, false, {}, true);
     if (!gh_tok.empty()) creds.github_token = gh_tok;
     const std::string gh_repo = ask_text("GitHub repository (owner/name)", creds.github_repo);
     if (!gh_repo.empty()) creds.github_repo = gh_repo;
@@ -1393,7 +1443,7 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
     std::string key = static_cast<const Json&>(creds.cloud_keys)[provider.id].as_string();
     const bool kilo = std::strcmp(provider.id, "kilo") == 0;
     if (key.empty() && !kilo) {
-        key = ask_text(std::string("Enter API key for ") + provider.id + " (saved to credentials.json)");
+        key = ask_text(std::string("Enter API key for ") + provider.id + " (saved to credentials.json)", "", false, {}, true);
         if (key.empty())
             return show_error(Status(Code::Auth, std::string("config/credentials.json → cloud_keys → ") + provider.id));
         if (!creds.cloud_keys.is_object()) creds.cloud_keys = Json::object();
@@ -1479,6 +1529,55 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
     draw_frame(canvas);
     auto transport = make_http_transport();
     std::vector<ToolExecution> tool_log;
+    if (!settings.tools_enabled) {
+        if (g_cloud_messages.size() >= 64) g_cloud_messages.erase(g_cloud_messages.begin(), g_cloud_messages.begin() + 2);
+        g_cloud_messages.push_back({"user", text, ""});
+        g_cloud_messages.push_back({"assistant", "", g_cloud_model});
+        g_state.cloud_chat = g_cloud_messages;
+        g_cloud_scroll = 0;
+        uint64_t last_draw = 0;
+        const auto streamed = cloud_chat(*transport, provider, g_cloud_model, key, messages, 1024, false,
+                                         [&](const std::string& delta) {
+                                             g_cloud_messages.back().text += delta;
+                                             const uint64_t now = Clock::monotonic_ns();
+                                             if (now - last_draw >= 100ull * 1000 * 1000) {
+                                                 last_draw = now;
+                                                 g_state.cloud_chat = g_cloud_messages;
+                                                 draw_frame(canvas);
+                                             }
+                                             padUpdate(&g_pad);
+                                             return (padGetButtonsDown(&g_pad) & HidNpadButton_B) == 0;
+                                         });
+        if (!streamed.ok()) {
+            if (streamed.status.code == Code::Cancelled) {
+                g_cloud_messages.back().meta = "cancelled";
+                if (g_cloud_session.id().empty())
+                    g_cloud_session = ChatSession::create(std::string(provider.id) + ":" + g_cloud_model);
+                g_cloud_session.add("user", text);
+                if (!g_cloud_messages.back().text.empty()) g_cloud_session.add("assistant", g_cloud_messages.back().text);
+                save_cloud_chat(paths);
+                g_state.cloud_chat = g_cloud_messages;
+                g_state.notice = "Cloud response cancelled.";
+                g_state.notice_tone = "warn";
+            } else {
+                g_cloud_messages.resize(g_cloud_messages.size() - 2);
+                g_state.cloud_chat = g_cloud_messages;
+                show_error(streamed.status);
+            }
+            draw_frame(canvas);
+            return;
+        }
+        if (g_cloud_session.id().empty())
+            g_cloud_session = ChatSession::create(std::string(provider.id) + ":" + g_cloud_model);
+        g_cloud_session.add("user", text);
+        g_cloud_session.add("assistant", *streamed);
+        save_cloud_chat(paths);
+        g_state.cloud_chat = g_cloud_messages;
+        g_state.notice.clear();
+        g_state.notice_tone = "info";
+        draw_frame(canvas);
+        return;
+    }
     auto answer = settings.tools_enabled
                       ? cloud_chat_agent(*transport, provider, g_cloud_model, key, messages, 1024, registry, &tool_log, 8)
                       : cloud_chat(*transport, provider, g_cloud_model, key, messages, 1024);
@@ -1718,6 +1817,19 @@ int main(int argc, char** argv) {
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
     hidInitializeTouchScreen();
+    padUpdate(&g_pad);
+    g_safe_mode = (padGetButtons(&g_pad) & HidNpadButton_L) != 0;
+    g_psm_ready = R_SUCCEEDED(psmInitialize());
+    if (g_psm_ready) {
+        u32 pct = 0;
+        if (R_SUCCEEDED(psmGetBatteryChargePercentage(&pct))) g_battery_pct = static_cast<int>(pct);
+    }
+    if (R_SUCCEEDED(hidInitializeVibrationDevices(g_vibe_handles, 2, HidNpadIdType_Handheld,
+                                                  HidNpadStyleTag_NpadHandheld))) {
+        g_vibe_ready = true;
+    }
+    AppletHookCookie applet_hook{};
+    appletHook(&applet_hook, on_applet_hook, nullptr);
 
     auto platform = create_platform();
     const HardwareProfile hw = platform->detect();
@@ -1729,6 +1841,14 @@ int main(int argc, char** argv) {
     Settings settings;
     load_settings(&settings, paths);
     settings.validate();
+    if (g_safe_mode) {
+        settings.theme = "midnight";
+        settings.last_model.clear();
+    }
+    g_crash_snap.safe_mode = g_safe_mode;
+    g_crash_snap.battery_pct = g_battery_pct;
+    if (hw.memory.heap_measured) g_crash_snap.free_heap_bytes = hw.memory.app_heap_bytes;
+    install_crash_hooks(paths, &g_crash_snap);
     if (!settings.setup_seen) g_screen = Screen::Setup;
     g_hw = &hw;
     g_paths = &paths;
@@ -1819,15 +1939,39 @@ int main(int argc, char** argv) {
     if (!log.file_open()) {
         g_state.notice = "SD logging unavailable. Check the SD card.";
         g_state.notice_tone = "warn";
+    } else if (g_safe_mode) {
+        g_state.notice = "Safe Mode (L held): plugins & auto-load disabled.";
+        g_state.notice_tone = "warn";
+    } else if (hw.applet_mode_measured && hw.applet_mode) {
+        g_state.notice = "Applet Mode (~440 MB RAM): hold R launching a game for full 3.2 GB!";
+        g_state.notice_tone = "warn";
     }
     draw_frame(canvas);
 
     bool running = true;
     bool dirty = false;
     bool touch_held = false;
+    uint64_t last_battery_ns = Clock::monotonic_ns();
     while (running && appletMainLoop()) {
         padUpdate(&g_pad);
         api_service();
+        if (g_applet_redraw_needed) {
+            g_applet_redraw_needed = false;
+            dirty = true;
+        }
+        if (g_psm_ready && Clock::monotonic_ns() - last_battery_ns >= 15000000000ULL) {
+            last_battery_ns = Clock::monotonic_ns();
+            u32 pct = 0;
+            if (R_SUCCEEDED(psmGetBatteryChargePercentage(&pct))) {
+                g_battery_pct = static_cast<int>(pct);
+                if (g_battery_pct > 0 && g_battery_pct <= 10 && settings.threads > 2) {
+                    settings.threads = 2;
+                    g_state.notice = "Low battery (" + std::to_string(g_battery_pct) + "%): threads capped to 2";
+                    g_state.notice_tone = "warn";
+                    dirty = true;
+                }
+            }
+        }
         if (tick_notice(g_state, Clock::monotonic_ns())) draw_frame(canvas);
         if (g_screen == Screen::Video && g_video_playing && g_video_frames.size() > 1) {
             const uint64_t now_ns = Clock::monotonic_ns();
@@ -1841,6 +1985,20 @@ int main(int argc, char** argv) {
         if (down & HidNpadButton_Plus) {
             running = false;
             break;
+        }
+
+        if ((down & HidNpadButton_StickR) && g_screen != Screen::Chat && g_screen != Screen::Cloud) {
+            scan_models(paths);
+            scan_loras(paths);
+            scan_templates(paths);
+            scan_workflows(paths);
+            scan_docs_and_artifacts(paths);
+            scan_gallery(paths);
+            scan_audio(paths);
+            scan_videos(paths);
+            g_state.notice = "Library rescan complete.";
+            g_state.notice_tone = "success";
+            dirty = true;
         }
 
         InputState in;
@@ -1916,8 +2074,14 @@ int main(int argc, char** argv) {
         g_state.activate_requested = false;
 
         if (down & HidNpadButton_Minus) {
-            settings.simple_mode = !settings.simple_mode;
-            save_settings(settings, paths);
+            if ((padGetButtons(&g_pad) & HidNpadButton_L) != 0) {
+                g_show_perf_hud = !g_show_perf_hud;
+                g_state.notice = g_show_perf_hud ? "Performance HUD: ON (L+-)" : "Performance HUD: OFF";
+                g_state.notice_tone = "info";
+            } else {
+                settings.simple_mode = !settings.simple_mode;
+                save_settings(settings, paths);
+            }
             refresh_state(hw, paths, settings);
             dirty = true;
         }
@@ -2146,7 +2310,7 @@ int main(int argc, char** argv) {
                 } else if (in.zl) {
                     Credentials creds;
                     creds.load(fs::join(paths.config, "credentials.json"));
-                    const std::string tok = ask_text("Bearer / API Token for " + sid);
+                    const std::string tok = ask_text("Bearer / API Token for " + sid, "", false, {}, true);
                     if (!tok.empty()) {
                         if (!creds.mcp_tokens.is_object()) creds.mcp_tokens = Json::object();
                         creds.mcp_tokens[sid] = tok;
@@ -2287,7 +2451,8 @@ int main(int argc, char** argv) {
         }
         if (g_screen == Screen::Settings && (down & HidNpadButton_Y)) {
             if (settings.theme == "midnight") settings.theme = "aurora";
-            else if (settings.theme == "aurora") settings.theme = "paper";
+            else if (settings.theme == "aurora") settings.theme = "oled";
+            else if (settings.theme == "oled") settings.theme = "paper";
             else if (settings.theme == "paper") settings.theme = "contrast";
             else settings.theme = "midnight";
             save_settings(settings, paths);
@@ -2327,6 +2492,7 @@ int main(int argc, char** argv) {
         if (g_screen == Screen::Settings && (in.up || in.down)) {
             if (settings.kv_quant == "fp32") settings.kv_quant = "fp16";
             else if (settings.kv_quant == "fp16") settings.kv_quant = "q8_0";
+            else if (settings.kv_quant == "q8_0") settings.kv_quant = "q4_0";
             else settings.kv_quant = "fp32";
             save_settings(settings, paths);
             g_state.notice = "KV cache: " + settings.kv_quant + " (reload model to apply)";
@@ -2579,6 +2745,10 @@ int main(int argc, char** argv) {
     }
 
     api_stop();
+    appletUnhook(&applet_hook);
+    if (g_psm_ready) psmExit();
+    g_crash_snap.reason = running ? "system_exit" : "user_exit";
+    write_crash_snapshot(paths, g_crash_snap);
     if (g_engine) {
         TN_INFO("app", "unloading model");
         g_engine.reset();

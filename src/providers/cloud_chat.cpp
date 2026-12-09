@@ -37,6 +37,129 @@ std::string extract_assistant_text(const Json& msg) {
     return msg["reasoning_content"].as_string();
 }
 
+struct SseAccumulator {
+    const CloudDeltaFn& on_delta;
+    std::string pending_line;
+    std::string event_data;
+    std::string answer;
+    Status status = Status::success();
+    size_t stream_bytes = 0;
+    bool first_line = true;
+    bool has_data_field = false;
+    bool saw_event = false;
+    bool saw_done = false;
+    bool done = false;
+
+    bool dispatch_event() {
+        if (!has_data_field) return true;
+        saw_event = true;
+        has_data_field = false;
+        if (event_data == "[DONE]") {
+            saw_done = true;
+            done = true;
+            event_data.clear();
+            return true;
+        }
+        const auto parsed = Json::parse(event_data);
+        event_data.clear();
+        if (!parsed.ok() || !parsed->is_object()) {
+            status = Status(Code::ParseError, "Provider sent an invalid streaming event.");
+            return false;
+        }
+        if ((*parsed)["error"].is_object()) {
+            status = Status(Code::Network, "Provider stream returned an error.");
+            return false;
+        }
+        const auto& choices = (*parsed)["choices"];
+        if (!choices.is_array() || choices.size() == 0) return true;
+        const auto& choice = choices[size_t{0}];
+        std::string text = choice["delta"]["content"].as_string();
+        if (text.empty()) text = choice["text"].as_string();
+        if (text.empty()) return true;
+        constexpr size_t kMaxAnswerBytes = 1024 * 1024;
+        if (text.size() > kMaxAnswerBytes - answer.size()) {
+            status = Status(Code::Exhausted, "Hosted chat response exceeded 1 MiB.");
+            return false;
+        }
+        answer += text;
+        if (on_delta && !on_delta(text)) {
+            status = Status(Code::Cancelled, "Hosted chat stream cancelled.");
+            return false;
+        }
+        return true;
+    }
+
+    bool process_line(std::string line) {
+        if (done) return true;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (first_line) {
+            first_line = false;
+            if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+                static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF)
+                line.erase(0, 3);
+        }
+        if (line.empty()) return dispatch_event();
+        if (line[0] == ':') return true;
+        const size_t colon = line.find(':');
+        const std::string_view field(line.data(), colon == std::string::npos ? line.size() : colon);
+        if (field != "data") return true;
+        size_t start = colon == std::string::npos ? line.size() : colon + 1;
+        if (start < line.size() && line[start] == ' ') ++start;
+        constexpr size_t kMaxEventBytes = 64 * 1024;
+        const size_t separator = has_data_field ? 1 : 0;
+        if (line.size() - start > kMaxEventBytes - event_data.size() - separator) {
+            status = Status(Code::Exhausted, "Hosted chat stream event exceeded 64 KiB.");
+            return false;
+        }
+        if (separator) event_data.push_back('\n');
+        event_data.append(line.data() + start, line.size() - start);
+        has_data_field = true;
+        return true;
+    }
+
+    bool feed(const void* bytes, size_t size) {
+        if (!status.ok()) return false;
+        if (done) return true;
+        constexpr size_t kMaxStreamBytes = 2 * 1024 * 1024;
+        if (size > kMaxStreamBytes - stream_bytes) {
+            status = Status(Code::Exhausted, "Hosted chat stream exceeded 2 MiB.");
+            return false;
+        }
+        stream_bytes += size;
+        pending_line.append(static_cast<const char*>(bytes), size);
+        constexpr size_t kMaxEventBytes = 64 * 1024;
+        while (true) {
+            const size_t separator = pending_line.find_first_of("\r\n");
+            if (separator == std::string::npos ||
+                (pending_line[separator] == '\r' && separator + 1 == pending_line.size())) {
+                if (pending_line.size() > kMaxEventBytes) {
+                    status = Status(Code::Exhausted, "Hosted chat stream line exceeded 64 KiB.");
+                    return false;
+                }
+                return true;
+            }
+            const size_t terminator = pending_line[separator] == '\r' && pending_line[separator + 1] == '\n' ? 2 : 1;
+            std::string line = pending_line.substr(0, separator);
+            pending_line.erase(0, separator + terminator);
+            if (!process_line(std::move(line))) return false;
+            if (done) return true;
+        }
+    }
+
+    bool finish() {
+        if (!status.ok()) return false;
+        if (!pending_line.empty()) {
+            status = Status(Code::ParseError, "Provider stream ended before the final SSE event delimiter.");
+            return false;
+        }
+        if (!saw_done) {
+            status = Status(Code::ParseError, "Provider stream ended without a [DONE] event.");
+            return false;
+        }
+        return true;
+    }
+};
+
 }  // namespace
 
 const CloudProvider* find_cloud_provider(const std::string& id) {
@@ -156,7 +279,7 @@ bool is_kilo_free_model(const std::string& model) {
 
 Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& provider, const std::string& model,
                                const std::string& key, const std::vector<ChatMessage>& messages, int max_tokens,
-                               bool enable_tools) {
+                               bool enable_tools, const CloudDeltaFn& on_delta) {
     using Reply = Result<std::string>;
     const bool ollama = std::string(provider.id) == "ollama";
     const bool llamacpp = std::string(provider.id) == "llamacpp";
@@ -177,7 +300,7 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
     } else {
         payload["max_tokens"] = max_tokens;
     }
-    payload["stream"] = false;
+    payload["stream"] = static_cast<bool>(on_delta);
     Json history = Json::array();
     size_t input_bytes = 0;
     for (const auto& message : messages) {
@@ -191,6 +314,8 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
         entry["content"] = message.content;
         history.push_back(std::move(entry));
     }
+    if (enable_tools && on_delta)
+        return Reply::failure(Code::InvalidArgument, "Streaming is not supported when hosted tools are enabled.");
     if (enable_tools) {
         Json parameters = Json::object();
         parameters["type"] = "object";
@@ -215,13 +340,20 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
     req.url = provider.endpoint;
     req.content_type = "application/json";
     if (!ollama && !key.empty()) req.headers.emplace_back("Authorization", "Bearer " + key);
+    if (on_delta) req.headers.emplace_back("Accept", "text/event-stream");
     HttpOptions options;
     options.follow_redirects = false;
     options.timeout_ms = 90000;
-    options.max_body_bytes = 1024 * 1024;
+    options.max_body_bytes = 2 * 1024 * 1024;
     auto request_message = [&]() -> Result<Json> {
         req.body = payload.dump();
-        auto response = transport.request(req, options);
+        Result<HttpResponse> response = Result<HttpResponse>::failure(Code::Network, "uninitialized");
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            response = transport.request(req, options);
+            const bool retry_net = !response.ok() && response.status.code == Code::Network;
+            const bool retry_http = response.ok() && (response->status == 502 || response->status == 503);
+            if (!(retry_net || retry_http) || attempt == 1) break;
+        }
         if (!response.ok())
             return Result<Json>::failure(response.status.code, local ?
                 "The inference server is unavailable on localhost." : "Could not complete the HTTPS request.");
@@ -239,6 +371,30 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
             return Result<Json>::failure(Code::ParseError, "Provider response contained no assistant message.");
         return Result<Json>::success(message);
     };
+
+    if (on_delta) {
+        SseAccumulator stream{on_delta};
+        req.body = payload.dump();
+        const auto response = transport.request(req, options, [&](const void* data, size_t size) {
+            return stream.feed(data, size);
+        });
+        if (!response.ok()) {
+            if (!stream.status.ok()) return Reply::failure(stream.status);
+            return Reply::failure(response.status.code, local ?
+                "The inference server is unavailable on localhost." : "Could not complete the HTTPS stream.");
+        }
+        if (!response->ok()) {
+            const int status = response->status;
+            const auto code = status == 401 || status == 403 ? Code::Auth :
+                              status == 429 || status == 402 ? Code::Exhausted : Code::Network;
+            return Reply::failure(code, std::string(provider.id) + " returned HTTP " + std::to_string(status) + ".");
+        }
+        if (response->truncated) return Reply::failure(Code::Exhausted, "Hosted chat response exceeded 1 MiB.");
+        if (!stream.finish()) return Reply::failure(stream.status);
+        if (!stream.saw_event || stream.answer.empty())
+            return Reply::failure(Code::ParseError, "Provider stream contained no assistant text.");
+        return Reply::success(std::move(stream.answer));
+    }
 
     auto reply = request_message();
     if (!reply.ok()) return Reply::failure(reply.status);
@@ -333,7 +489,13 @@ Result<std::string> cloud_chat_agent(HttpTransport& transport, const CloudProvid
     for (int step = 0; step <= steps; ++step) {
         if (step == steps) payload["tool_choice"] = "none";
         req.body = payload.dump();
-        auto response = transport.request(req, options);
+        Result<HttpResponse> response = Result<HttpResponse>::failure(Code::Network, "uninitialized");
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            response = transport.request(req, options);
+            const bool retry_net = !response.ok() && response.status.code == Code::Network;
+            const bool retry_http = response.ok() && (response->status == 502 || response->status == 503);
+            if (!(retry_net || retry_http) || attempt == 1) break;
+        }
         if (!response.ok()) {
             return Reply::failure(response.status.code, local ? "The inference server is unavailable on localhost."
                                                                : "Could not complete the HTTPS request.");

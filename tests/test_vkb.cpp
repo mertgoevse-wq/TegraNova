@@ -117,6 +117,35 @@ TEST_CASE(vkb_controller_navigation_typing_layers_and_umlauts) {
     CHECK(vkb.consume_cancelled());
 }
 
+TEST_CASE(vkb_masks_sensitive_text_but_submits_original_unicode_value) {
+    VirtualKeyboard vkb;
+    vkb.open("API key", "ab\xC3\xA4", {}, 128, true, true);
+    CHECK(vkb.sensitive());
+    CHECK_EQ(vkb.display_text(), std::string("\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2"));
+    CHECK(vkb.display_text().find("ab") == std::string::npos);
+
+    const auto keys = vkb.layout(1280.0f, 720.0f);
+    for (const auto& key : keys) {
+        if (key.insert == "x") {
+            InputState tap;
+            tap.touch_down = true;
+            tap.touch_x = key.rect.cx();
+            tap.touch_y = key.rect.cy();
+            CHECK(vkb.handle_input(tap, 1280.0f, 720.0f));
+            break;
+        }
+    }
+    CHECK_EQ(vkb.text(), std::string("ab\xC3\xA4x"));
+    CHECK(vkb.display_text().find('x') == std::string::npos);
+
+    InputState submit;
+    submit.zr = true;
+    CHECK(vkb.handle_input(submit, 1280.0f, 720.0f));
+    std::string submitted;
+    CHECK(vkb.consume_submitted(&submitted));
+    CHECK_EQ(submitted, std::string("ab\xC3\xA4x"));
+}
+
 TEST_CASE(vkb_renders_non_blank_overlay_dock) {
     auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
     CHECK(font.ok());

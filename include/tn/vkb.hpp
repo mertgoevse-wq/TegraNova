@@ -30,7 +30,8 @@ struct VkbKeyRect {
 class VirtualKeyboard {
 public:
     void open(const std::string& title, const std::string& initial = "",
-              const std::vector<std::string>& suggestions = {}, size_t max_len = 512, bool german_layout = true);
+              const std::vector<std::string>& suggestions = {}, size_t max_len = 512, bool german_layout = true,
+              bool sensitive = false);
     void close();
 
     bool is_open() const { return open_; }
@@ -38,6 +39,8 @@ public:
     bool consume_cancelled();
 
     const std::string& text() const { return buffer_; }
+    std::string display_text() const;
+    bool sensitive() const { return sensitive_; }
     const std::string& title() const { return title_; }
     VkbLayer layer() const { return layer_; }
     bool german_layout() const { return german_layout_; }
@@ -67,6 +70,7 @@ private:
     std::vector<std::string> suggestions_;
     size_t max_len_ = 512;
     bool german_layout_ = true;
+    bool sensitive_ = false;
     VkbLayer layer_ = VkbLayer::Lower;
     int focus_row_ = 1;
     int focus_col_ = 0;

@@ -7,12 +7,15 @@
 #include <string>
 #include <vector>
 
+#include "tn/chat.hpp"
+#include "tn/diag.hpp"
 #include "tn/fs.hpp"
 #include "tn/mcp.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
 #include "tn/plugin_installer.hpp"
 #include "tn/rag.hpp"
+#include "tn/safety.hpp"
 #include "tn/workflows.hpp"
 
 namespace tn {
@@ -246,12 +249,62 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
             res.notice = res.response_text;
             return res;
         }
+        if (lsub == "catalog") {
+            const auto& cat = starter_github_plugins();
+            std::string out = "Starter GitHub plugins (/install <url>):";
+            for (const auto& s : cat) {
+                out += "\n- " + s.name + " [" + s.format + "] -> " + s.repo + " (" + s.summary + ")";
+            }
+            res.response_text = std::move(out);
+            res.notice = "Listed starter plugin catalog.";
+            return res;
+        }
+        if (lsub == "export" || lsub == "import") {
+            PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+            preg.load();
+            McpManager local_mcp;
+            McpManager* mcp = registry.mcp() ? registry.mcp() : &local_mcp;
+            if (!registry.mcp()) mcp->load(fs::join(paths.config, "mcp_servers.json"));
+            const std::string name = trim_copy(rest).empty() ? "plugins_bundle.json" : sanitize_fat32_filename(rest);
+            const std::string bpath = fs::join(paths.outputs, name);
+            if (lsub == "export") {
+                const Status st = export_plugin_bundle(preg, *mcp, bpath);
+                if (st.ok()) res.created_file = bpath;
+                res.response_text = st.ok() ? ("Exported plugin bundle (no secrets): " + bpath) : st.message;
+                res.notice = res.response_text;
+                return res;
+            }
+            const Status st = import_plugin_bundle(bpath, preg, *mcp);
+            res.reload_runtime = st.ok();
+            if (st.ok()) registry.refresh_mcp_specs();
+            res.response_text = st.ok() ? ("Imported plugin bundle from " + bpath) : st.message;
+            res.notice = res.response_text;
+            return res;
+        }
         if (lsub == "enable" || lsub == "disable") {
             const bool en = (lsub == "enable");
             const Status st = mgr->set_enabled(rest, en);
             if (st.ok()) registry.refresh_mcp_specs();
             res.response_text = st.ok() ? ("MCP '" + rest + "' " + (en ? "enabled." : "disabled.")) : ("Error: " + st.message);
             res.notice = res.response_text;
+            return res;
+        }
+        if (lsub == "sync-all") {
+            HttpTransport* http = registry.mcp_http();
+            if (!http) {
+                res.response_text = "MCP HTTP transport unavailable (offline).";
+                return res;
+            }
+            Credentials empty_creds;
+            const Credentials& c = registry.mcp_creds() ? *registry.mcp_creds() : empty_creds;
+            const auto results = mgr->sync_all_enabled(*http, c);
+            registry.refresh_mcp_specs();
+            std::string out = "Synced " + std::to_string(results.size()) + " enabled MCP server(s):";
+            for (const auto& kv : results) {
+                out += "\n- " + kv.first + ": " + (kv.second.ok() ? "OK" : kv.second.message);
+            }
+            res.response_text = std::move(out);
+            res.notice = "Batch MCP sync finished.";
             return res;
         }
         if (lsub == "sync") {
@@ -690,6 +743,38 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
             res.notice = exec.output;
             return res;
         }
+        if (lsub == "catalog") {
+            const auto& cat = starter_github_plugins();
+            std::string out = "Starter GitHub plugins (/install <url>):";
+            for (const auto& s : cat) {
+                out += "\n- " + s.name + " [" + s.format + "] -> " + s.repo + " (" + s.summary + ")";
+            }
+            res.response_text = std::move(out);
+            res.notice = "Listed starter plugin catalog.";
+            return res;
+        }
+        if (lsub == "export" || lsub == "import") {
+            PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+            preg.load();
+            McpManager local_mcp;
+            McpManager* mcp = registry.mcp() ? registry.mcp() : &local_mcp;
+            if (!registry.mcp()) mcp->load(fs::join(paths.config, "mcp_servers.json"));
+            const std::string name = trim_copy(rest).empty() ? "plugins_bundle.json" : sanitize_fat32_filename(rest);
+            const std::string bpath = fs::join(paths.outputs, name);
+            if (lsub == "export") {
+                const Status st = export_plugin_bundle(preg, *mcp, bpath);
+                if (st.ok()) res.created_file = bpath;
+                res.response_text = st.ok() ? ("Exported plugin bundle (no secrets): " + bpath) : st.message;
+                res.notice = res.response_text;
+                return res;
+            }
+            const Status st = import_plugin_bundle(bpath, preg, *mcp);
+            res.reload_runtime = st.ok();
+            if (st.ok()) registry.refresh_mcp_specs();
+            res.response_text = st.ok() ? ("Imported plugin bundle from " + bpath) : st.message;
+            res.notice = res.response_text;
+            return res;
+        }
         if (lsub == "enable" || lsub == "disable") {
             const bool en = (lsub == "enable");
             PluginRegistry preg(fs::join(paths.config, "plugins.json"));
@@ -702,7 +787,43 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
             res.notice = res.response_text;
             return res;
         }
-        res.response_text = "Usage: /plugin [list | enable <id> | disable <id> | remove <id>]";
+        res.response_text = "Usage: /plugin [list | catalog | export [f] | import <f> | enable <id> | disable <id> | remove <id>]";
+        return res;
+    }
+
+    if (cmd == "/search") {
+        if (arg.empty()) {
+            res.response_text = "Usage: /search <query>";
+            return res;
+        }
+        const auto local_hits = ChatArchive(paths.chats).search(arg, 6);
+        const auto cloud_hits = ChatArchive(fs::join(paths.chats, "cloud")).search(arg, 6);
+        std::string out = "Chat search results for '" + arg + "':";
+        for (const auto& s : local_hits) {
+            out += "\n- [local] " + s.title + " (" + std::to_string(s.message_count) + " msgs) [" + s.id + "]";
+        }
+        for (const auto& s : cloud_hits) {
+            out += "\n- [cloud] " + s.title + " (" + std::to_string(s.message_count) + " msgs) [" + s.id + "]";
+        }
+        if (local_hits.empty() && cloud_hits.empty()) out += "\n(no matching chats found)";
+        res.response_text = std::move(out);
+        res.notice = "Chat search complete.";
+        return res;
+    }
+
+    if (cmd == "/cache-prune") {
+        const size_t removed = prune_cache_dir(paths.cache, 64ull * 1024 * 1024);
+        res.response_text = "Cache pruned cleanly: removed " + std::to_string(removed) + " old file(s).";
+        res.notice = res.response_text;
+        return res;
+    }
+
+    if (cmd == "/preflight") {
+        auto plat = create_platform();
+        const HardwareProfile hw = plat->detect();
+        const PreflightReport pf = run_preflight_selftest(hw, paths, registry.mcp_http(), false);
+        res.response_text = pf.to_text();
+        res.notice = pf.has_fail() ? "Pre-flight found issues." : "Pre-flight selftest OK.";
         return res;
     }
 

@@ -558,6 +558,21 @@ Result<std::string> McpManager::call_tool(const std::string& id, const std::stri
     return Out::success(std::move(out_text));
 }
 
+std::vector<std::pair<std::string, Status>> McpManager::sync_all_enabled(HttpTransport& http,
+                                                                      const Credentials& creds) {
+    std::vector<std::pair<std::string, Status>> results;
+    std::vector<std::string> ids;
+    for (const auto& s : servers_) {
+        if (s.enabled) ids.push_back(s.id);
+    }
+    for (const auto& id : ids) {
+        auto r = sync_tools(id, http, creds);
+        results.emplace_back(id, r.status);
+    }
+    if (!path_.empty()) save(path_);
+    return results;
+}
+
 std::string McpManager::summary() const {
     if (servers_.empty()) return "No MCP connectors configured.";
     std::string out = "MCP Connectors (" + std::to_string(servers_.size()) + "):\n";

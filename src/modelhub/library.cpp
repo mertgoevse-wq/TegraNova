@@ -36,6 +36,7 @@ bool valid_file(const LibraryFile& file) {
     const auto name = fs::basename(file.name);
     const auto url = parse_url(file.url);
     if (name.empty() || name.size() > 160 || file.name.find("..") != std::string::npos ||
+        file.name.find_first_of(":*?\"<>|\\\\") != std::string::npos ||
         file.name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./- ") !=
             std::string::npos ||
         !url.ok() || !url->tls || url->port != 443 || !url->userinfo.empty())

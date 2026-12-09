@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "tn/backend.hpp"
+#include "tn/config.hpp"
+#include "tn/http.hpp"
 #include "tn/json.hpp"
 #include "tn/platform.hpp"
 #include "tn/status.hpp"
@@ -39,6 +41,25 @@ struct DiagReport {
     Status write(const std::string& path) const;
 };
 
+struct PreflightCheck {
+    std::string id;
+    std::string name;
+    std::string status;  // pass | warn | fail
+    std::string detail;
+};
+
+struct PreflightReport {
+    std::string generated_at;
+    bool online_tested = false;
+    std::vector<PreflightCheck> checks;
+
+    bool has_fail() const;
+    Json to_json() const;
+    std::string to_text() const;
+};
+
 DiagReport collect_diagnostics(const HardwareProfile& hw, const std::string& build_info = "");
+PreflightReport run_preflight_selftest(const HardwareProfile& hw, const Paths& paths,
+                                       HttpTransport* http = nullptr, bool test_online = false);
 
 }  // namespace tn

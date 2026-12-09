@@ -303,6 +303,12 @@ CompatibilityVerdict evaluate(const ModelFacts& facts, const HardwareProfile& hw
             "Modell braucht mehr RAM; in Einstellungen Hybrid+Stream + Q8_0 KV aktivieren.",
             "Model exceeds RAM budget; enable Hybrid+Stream + Q8_0 KV in Settings to stream layers from SD.");
         v.details.push_back("hybrid+stream supported when stored on SD/disk");
+    } else if (hw.platform == PlatformKind::Horizon && hw.applet_mode_measured && hw.applet_mode &&
+               !v.memory.fits_applet) {
+        set(CompatibilityState::InsufficientMemory,
+            "Dieses Modell passt nicht in den gemessenen Applet-Speicher. TegraNova per Titel-Override starten.",
+            "This model does not fit in measured applet memory. Launch TegraNova with a title override.");
+        v.details.push_back("applet mode memory limit is lower than title-override application mode");
     } else {
         // Nothing has been tested on physical hardware yet, so the best we can
         // honestly say is "expected compatible".
@@ -317,8 +323,11 @@ CompatibilityVerdict evaluate(const ModelFacts& facts, const HardwareProfile& hw
     // Experimental is not activatable: nothing in this tree can run an
     // experimental workload (diffusion has no engine at all). Only a model the
     // LLM engine is expected to handle may reach the load button.
-    v.can_activate = v.memory.fits && (v.state == CompatibilityState::ExpectedUntested ||
-                                       v.state == CompatibilityState::VerifiedOnSwitch);
+    const bool applet_memory_block = hw.platform == PlatformKind::Horizon && hw.applet_mode_measured &&
+                                     hw.applet_mode && !v.memory.fits_applet;
+    v.can_activate = v.memory.fits && !applet_memory_block &&
+                     (v.state == CompatibilityState::ExpectedUntested ||
+                      v.state == CompatibilityState::VerifiedOnSwitch);
     if (facts.unsupported_tensors.size() > 0) v.can_activate = false;
     return v;
 }

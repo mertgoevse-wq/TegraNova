@@ -74,6 +74,9 @@ public:
     // Discovers tools via `tools/list` and updates cached_tools on the matching server.
     Result<std::vector<ToolSpec>> sync_tools(const std::string& id, HttpTransport& http, const Credentials& creds);
 
+    // Synchronizes all enabled MCP servers cleanly and returns per-server status.
+    std::vector<std::pair<std::string, Status>> sync_all_enabled(HttpTransport& http, const Credentials& creds);
+
     // Invokes `tools/call` on an enabled MCP server and returns combined text/resource output.
     Result<std::string> call_tool(const std::string& id, const std::string& tool_name, const Json& arguments,
                                   HttpTransport& http, const Credentials& creds);

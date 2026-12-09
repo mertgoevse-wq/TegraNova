@@ -40,6 +40,27 @@ TEST_CASE(compat_small_llama_is_expected_and_activatable) {
     CHECK(v.can_activate);
 }
 
+TEST_CASE(compat_applet_mode_blocks_models_that_only_fit_title_override_memory) {
+    ModelFacts facts = llama_facts();
+    facts.weight_bytes = 500ull * kMib;
+    HardwareProfile hw;
+    hw.platform = PlatformKind::Horizon;
+    hw.applet_mode = true;
+    hw.applet_mode_measured = true;
+    hw.memory.app_heap_bytes = 2ull * 1024 * kMib;
+
+    const auto verdict = evaluate(facts, hw, 512);
+    CHECK(verdict.memory.fits);
+    CHECK(!verdict.memory.fits_applet);
+    CHECK(!verdict.can_activate);
+    CHECK(verdict.reason_en.find("applet") != std::string::npos);
+    CHECK(verdict.reason_en.find("title override") != std::string::npos);
+
+    hw.applet_mode = false;
+    const auto title_override = evaluate(facts, hw, 512);
+    CHECK(title_override.can_activate);
+}
+
 TEST_CASE(compat_diffusion_verdict_never_activatable) {
     // The image engine does not exist; a diffusion GGUF must not reach a load
     // button even when its weights would fit in memory.

@@ -30,7 +30,7 @@ struct KeySpec {
 }  // namespace
 
 void VirtualKeyboard::open(const std::string& title, const std::string& initial,
-                           const std::vector<std::string>& suggestions, size_t max_len, bool german_layout) {
+                           const std::vector<std::string>& suggestions, size_t max_len, bool german_layout, bool sensitive) {
     open_ = true;
     submitted_ = false;
     cancelled_ = false;
@@ -41,6 +41,7 @@ void VirtualKeyboard::open(const std::string& title, const std::string& initial,
     suggestions_ = suggestions;
     if (suggestions_.size() > 6) suggestions_.resize(6);
     german_layout_ = german_layout;
+    sensitive_ = sensitive;
     layer_ = VkbLayer::Lower;
     focus_row_ = suggestions_.empty() ? 0 : 1;
     focus_col_ = 0;
@@ -48,18 +49,39 @@ void VirtualKeyboard::open(const std::string& title, const std::string& initial,
 
 void VirtualKeyboard::close() {
     open_ = false;
+    if (sensitive_) {
+        buffer_.clear();
+        sensitive_ = false;
+    }
+}
+
+std::string VirtualKeyboard::display_text() const {
+    if (!sensitive_) return buffer_;
+    std::string masked;
+    for (const unsigned char byte : buffer_) {
+        if ((byte & 0xC0u) != 0x80u) masked += "\xE2\x80\xA2";
+    }
+    return masked;
 }
 
 bool VirtualKeyboard::consume_submitted(std::string* out) {
     if (!submitted_) return false;
     submitted_ = false;
     if (out) *out = buffer_;
+    if (sensitive_) {
+        buffer_.clear();
+        sensitive_ = false;
+    }
     return true;
 }
 
 bool VirtualKeyboard::consume_cancelled() {
     if (!cancelled_) return false;
     cancelled_ = false;
+    if (sensitive_) {
+        buffer_.clear();
+        sensitive_ = false;
+    }
     return true;
 }
 
@@ -360,8 +382,12 @@ void VirtualKeyboard::render(Canvas& c, const Font& font, const Theme& theme, fl
     c.text(font, title_.empty() ? std::string("TegraNova Keyboard") : title_, dock.x + 20.0f * S, dock.y + 12.0f * S,
            13.0f * S, theme.text);
     char meta[48];
-    std::snprintf(meta, sizeof(meta), "%s  |  %zu / %zu", german_layout_ ? "DE QWERTZ" : "EN QWERTY", buffer_.size(),
-                  max_len_);
+    if (sensitive_) {
+        std::snprintf(meta, sizeof(meta), "%s  |  private", german_layout_ ? "DE QWERTZ" : "EN QWERTY");
+    } else {
+        std::snprintf(meta, sizeof(meta), "%s  |  %zu / %zu", german_layout_ ? "DE QWERTZ" : "EN QWERTY",
+                      buffer_.size(), max_len_);
+    }
     c.text_right(font, meta, Rect{dock.x + 20.0f * S, dock.y + 12.0f * S, dock.w - 40.0f * S, 18.0f * S}, 11.0f * S,
                  theme.muted);
 
@@ -369,7 +395,8 @@ void VirtualKeyboard::render(Canvas& c, const Font& font, const Theme& theme, fl
     const Rect input_box{dock.x + 18.0f * S, dock.y + 38.0f * S, dock.w - 36.0f * S, 42.0f * S};
     c.fill_round_rect(input_box, 6.0f * S, theme.bg);
     c.stroke_round_rect(input_box, 6.0f * S, 1.0f, theme.accent.with_alpha(130));
-    std::string shown = buffer_.empty() ? std::string("|") : (buffer_ + "|");
+    const std::string visible_text = display_text();
+    std::string shown = visible_text.empty() ? std::string("|") : (visible_text + "|");
     const std::string el = font.ellipsize(shown, 15.0f * S, input_box.w - 28.0f * S);
     c.text(font, el, input_box.x + 14.0f * S, input_box.y + 11.0f * S, 15.0f * S, theme.text);
 

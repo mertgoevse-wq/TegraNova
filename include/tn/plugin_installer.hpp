@@ -112,4 +112,16 @@ Result<PluginInstallReport> install_github_plugin(const Paths& paths, HttpTransp
                                                   ToolRegistry* tools_override = nullptr,
                                                   bool sync_remote_mcp = true);
 
+struct StarterPluginSpec {
+    std::string id;
+    std::string name;
+    std::string repo;
+    std::string format;
+    std::string summary;
+};
+
+const std::vector<StarterPluginSpec>& starter_github_plugins();
+Status export_plugin_bundle(const PluginRegistry& reg, const McpManager& mcp, const std::string& out_path);
+Status import_plugin_bundle(const std::string& in_path, PluginRegistry& reg, McpManager& mcp);
+
 }  // namespace tn

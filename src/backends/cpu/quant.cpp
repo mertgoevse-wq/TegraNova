@@ -79,6 +79,12 @@ float bf16_to_fp32(uint16_t h) {
     return out;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define TN_PREFETCH(ptr) __builtin_prefetch((ptr), 0, 1)
+#else
+#define TN_PREFETCH(ptr) ((void)0)
+#endif
+
 namespace quant {
 namespace {
 
@@ -170,6 +176,10 @@ float dot_q8_0(const void* row, const float* x, uint64_t n) {
     const uint64_t nb = n / 32;
     float acc = 0.0f;
     for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 2 < nb) {
+            TN_PREFETCH(&blocks[b + 2]);
+            TN_PREFETCH(x + (b + 2) * 32);
+        }
         const float d = fp16_to_fp32(blocks[b].d);
         const int8_t* q = blocks[b].qs;
         const float* xb = x + b * 32;
@@ -209,6 +219,10 @@ float dot_q4_0(const void* row, const float* x, uint64_t n) {
     const int16x8_t bias8 = vdupq_n_s16(8);
 #endif
     for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 2 < nb) {
+            TN_PREFETCH(&blocks[b + 2]);
+            TN_PREFETCH(x + (b + 2) * 32);
+        }
         const float d = fp16_to_fp32(blocks[b].d);
         const uint8_t* q = blocks[b].qs;
         const float* xb = x + b * 32;
@@ -248,6 +262,10 @@ float dot_q4_1(const void* row, const float* x, uint64_t n) {
     const uint64_t nb = n / 32;
     float acc = 0.0f;
     for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 2 < nb) {
+            TN_PREFETCH(&blocks[b + 2]);
+            TN_PREFETCH(x + (b + 2) * 32);
+        }
         const float d = fp16_to_fp32(blocks[b].d);
         const float m = fp16_to_fp32(blocks[b].m);
         const uint8_t* q = blocks[b].qs;
@@ -267,6 +285,10 @@ float dot_q5_0(const void* row, const float* x, uint64_t n) {
     const uint64_t nb = n / 32;
     float acc = 0.0f;
     for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 2 < nb) {
+            TN_PREFETCH(&blocks[b + 2]);
+            TN_PREFETCH(x + (b + 2) * 32);
+        }
         const float d = fp16_to_fp32(blocks[b].d);
         uint32_t qh;
         std::memcpy(&qh, blocks[b].qh, 4);
@@ -290,6 +312,10 @@ float dot_q5_1(const void* row, const float* x, uint64_t n) {
     const uint64_t nb = n / 32;
     float acc = 0.0f;
     for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 2 < nb) {
+            TN_PREFETCH(&blocks[b + 2]);
+            TN_PREFETCH(x + (b + 2) * 32);
+        }
         const float d = fp16_to_fp32(blocks[b].d);
         const float m = fp16_to_fp32(blocks[b].m);
         uint32_t qh;
@@ -430,6 +456,10 @@ float dot_q3_K(const void* row, const float* x, uint64_t n) {
     const uint64_t nb = n / 256;
     float acc = 0.0f;
     for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 1 < nb) {
+            TN_PREFETCH(&blocks[b + 1]);
+            TN_PREFETCH(x + (b + 1) * 256);
+        }
         const BlockQ3_K& blk = blocks[b];
         uint8_t scales[16];
         unpack_q3_scales(blk.scales, scales);
@@ -474,6 +504,10 @@ float dot_q5_K(const void* row, const float* x, uint64_t n) {
     const uint64_t nb = n / 256;
     float acc = 0.0f;
     for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 1 < nb) {
+            TN_PREFETCH(&blocks[b + 1]);
+            TN_PREFETCH(x + (b + 1) * 256);
+        }
         const BlockQ5_K& blk = blocks[b];
         const float d = fp16_to_fp32(blk.d);
         const float dmin = fp16_to_fp32(blk.dmin);
@@ -489,6 +523,46 @@ float dot_q5_K(const void* row, const float* x, uint64_t n) {
             const float d1 = d * sc0, mn1 = dmin * m0;
             const float d2 = d * sc1, mn2 = dmin * m1;
             float s0 = 0.0f, s1 = 0.0f, sx0 = 0.0f, sx1 = 0.0f;
+#if TN_HAVE_NEON && defined(__aarch64__)
+            const uint8x16_t mask_lo = vdupq_n_u8(0x0Fu);
+            const uint8x16_t vu1 = vdupq_n_u8(u1);
+            const uint8x16_t vu2 = vdupq_n_u8(u2);
+            const uint8x16_t bit4 = vdupq_n_u8(16);
+            float32x4_t acc0 = vdupq_n_f32(0.0f), acc1 = vdupq_n_f32(0.0f);
+            float32x4_t vsx0 = vdupq_n_f32(0.0f), vsx1 = vdupq_n_f32(0.0f);
+            for (int l = 0; l < 32; l += 16) {
+                const uint8x16_t qlv = vld1q_u8(ql + l);
+                const uint8x16_t qhv = vld1q_u8(qh + l);
+                const uint8x16_t h0 = vandq_u8(vtstq_u8(qhv, vu1), bit4);
+                const uint8x16_t h1 = vandq_u8(vtstq_u8(qhv, vu2), bit4);
+                const uint8x16_t q0u = vaddq_u8(vandq_u8(qlv, mask_lo), h0);
+                const uint8x16_t q1u = vaddq_u8(vshrq_n_u8(qlv, 4), h1);
+                const uint16x8_t q0_lo = vmovl_u8(vget_low_u8(q0u));
+                const uint16x8_t q0_hi = vmovl_u8(vget_high_u8(q0u));
+                const uint16x8_t q1_lo = vmovl_u8(vget_low_u8(q1u));
+                const uint16x8_t q1_hi = vmovl_u8(vget_high_u8(q1u));
+                const float* pxb0 = xb + off + l;
+                const float* pxb1 = xb + off + 32 + l;
+                const float32x4_t x00 = vld1q_f32(pxb0 + 0), x01 = vld1q_f32(pxb0 + 4);
+                const float32x4_t x02 = vld1q_f32(pxb0 + 8), x03 = vld1q_f32(pxb0 + 12);
+                const float32x4_t x10 = vld1q_f32(pxb1 + 0), x11 = vld1q_f32(pxb1 + 4);
+                const float32x4_t x12 = vld1q_f32(pxb1 + 8), x13 = vld1q_f32(pxb1 + 12);
+                acc0 = vfmaq_f32(acc0, vcvtq_f32_u32(vmovl_u16(vget_low_u16(q0_lo))), x00);
+                acc0 = vfmaq_f32(acc0, vcvtq_f32_u32(vmovl_u16(vget_high_u16(q0_lo))), x01);
+                acc0 = vfmaq_f32(acc0, vcvtq_f32_u32(vmovl_u16(vget_low_u16(q0_hi))), x02);
+                acc0 = vfmaq_f32(acc0, vcvtq_f32_u32(vmovl_u16(vget_high_u16(q0_hi))), x03);
+                acc1 = vfmaq_f32(acc1, vcvtq_f32_u32(vmovl_u16(vget_low_u16(q1_lo))), x10);
+                acc1 = vfmaq_f32(acc1, vcvtq_f32_u32(vmovl_u16(vget_high_u16(q1_lo))), x11);
+                acc1 = vfmaq_f32(acc1, vcvtq_f32_u32(vmovl_u16(vget_low_u16(q1_hi))), x12);
+                acc1 = vfmaq_f32(acc1, vcvtq_f32_u32(vmovl_u16(vget_high_u16(q1_hi))), x13);
+                vsx0 = vaddq_f32(vsx0, vaddq_f32(vaddq_f32(x00, x01), vaddq_f32(x02, x03)));
+                vsx1 = vaddq_f32(vsx1, vaddq_f32(vaddq_f32(x10, x11), vaddq_f32(x12, x13)));
+            }
+            s0 = vaddvq_f32(acc0);
+            s1 = vaddvq_f32(acc1);
+            sx0 = vaddvq_f32(vsx0);
+            sx1 = vaddvq_f32(vsx1);
+#else
             for (int l = 0; l < 32; ++l) {
                 const float x0 = xb[off + l];
                 const float x1 = xb[off + 32 + l];
@@ -497,6 +571,7 @@ float dot_q5_K(const void* row, const float* x, uint64_t n) {
                 sx0 += x0;
                 sx1 += x1;
             }
+#endif
             acc += d1 * s0 - mn1 * sx0 + d2 * s1 - mn2 * sx1;
             ql += 32;
             is += 2;
@@ -512,6 +587,10 @@ float dot_q6_K(const void* row, const float* x, uint64_t n) {
     const uint64_t nb = n / 256;
     float acc = 0.0f;
     for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 1 < nb) {
+            TN_PREFETCH(&blocks[b + 1]);
+            TN_PREFETCH(x + (b + 1) * 256);
+        }
         const BlockQ6_K& blk = blocks[b];
         const float d = fp16_to_fp32(blk.d);
         const uint8_t* ql = blk.ql;
@@ -835,6 +914,25 @@ const char* active_kernel_isa() {
 #else
     return "portable-scalar";
 #endif
+}
+
+float fast_expf(float x) {
+    if (x < -80.0f) return 0.0f;
+    if (x > 80.0f) x = 80.0f;
+    constexpr float kInvLn2 = 1.44269504f;
+    constexpr float kLn2 = 0.69314718f;
+    const float kf = std::floor(x * kInvLn2 + 0.5f);
+    const int k = static_cast<int>(kf);
+    const float r = x - kf * kLn2;
+    const float er = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f + 0.04166667f * r)));
+    const int32_t scale_bits = (k + 127) << 23;
+    float pow2k = 1.0f;
+    std::memcpy(&pow2k, &scale_bits, sizeof(pow2k));
+    return er * pow2k;
+}
+
+float fast_siluf(float x) {
+    return x / (1.0f + fast_expf(-x));
 }
 
 }  // namespace quant

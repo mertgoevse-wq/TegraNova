@@ -86,6 +86,7 @@ const char* kv_quant_name(KvQuant q) {
         case KvQuant::Fp32: return "fp32";
         case KvQuant::Fp16: return "fp16";
         case KvQuant::Q8_0: return "q8_0";
+        case KvQuant::Q4_0: return "q4_0";
     }
     return "fp32";
 }
@@ -95,6 +96,7 @@ KvQuant parse_kv_quant(const std::string& s) {
     for (char& ch : l) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     if (l == "fp16" || l == "f16" || l == "16") return KvQuant::Fp16;
     if (l == "q8_0" || l == "q8" || l == "int8" || l == "8") return KvQuant::Q8_0;
+    if (l == "q4_0" || l == "q4" || l == "int4" || l == "4") return KvQuant::Q4_0;
     return KvQuant::Fp32;
 }
 
@@ -566,6 +568,12 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
         engine->v_cache_q8_.assign(kv_elems, 0);
         engine->k_scale_q8_.assign(kv_heads_total, 1.0f);
         engine->v_scale_q8_.assign(kv_heads_total, 1.0f);
+    } else if (options.kv_quant == KvQuant::Q4_0) {
+        const size_t packed_elems = static_cast<size_t>(info.n_layer) * ctx * info.n_head_kv * ((hd + 1u) / 2u);
+        engine->k_cache_q4_.assign(packed_elems, 0x88u);
+        engine->v_cache_q4_.assign(packed_elems, 0x88u);
+        engine->k_scale_q4_.assign(kv_heads_total, 1.0f);
+        engine->v_scale_q4_.assign(kv_heads_total, 1.0f);
     } else {
         engine->k_cache_.assign(kv_elems, 0.0f);
         engine->v_cache_.assign(kv_elems, 0.0f);
@@ -882,6 +890,41 @@ void Engine::store_kv(uint32_t layer, uint32_t pos, const float* k, const float*
                 vdh[d] = static_cast<int8_t>(std::clamp(vq, -127, 127));
             }
         }
+    } else if (kv_quant_ == KvQuant::Q4_0) {
+        const uint64_t hd_packed = (static_cast<uint64_t>(hd) + 1ull) / 2ull;
+        const uint64_t packed_head_elems = static_cast<uint64_t>(info_.n_head_kv) * hd_packed;
+        const uint64_t packed_layer_stride = static_cast<uint64_t>(info_.n_ctx_configured) * packed_head_elems;
+        const uint64_t packed_off =
+            static_cast<uint64_t>(layer) * packed_layer_stride + static_cast<uint64_t>(pos) * packed_head_elems;
+        uint8_t* kd = k_cache_q4_.data() + packed_off;
+        uint8_t* vd = v_cache_q4_.data() + packed_off;
+        const uint64_t scale_base =
+            (static_cast<uint64_t>(layer) * info_.n_ctx_configured + pos) * info_.n_head_kv;
+        for (uint32_t kvh = 0; kvh < info_.n_head_kv; ++kvh) {
+            const float* kh = k + static_cast<uint64_t>(kvh) * hd;
+            const float* vh = v + static_cast<uint64_t>(kvh) * hd;
+            uint8_t* kdh = kd + static_cast<uint64_t>(kvh) * hd_packed;
+            uint8_t* vdh = vd + static_cast<uint64_t>(kvh) * hd_packed;
+            float kamax = 0.0f, vamax = 0.0f;
+            for (uint32_t d = 0; d < hd; ++d) {
+                kamax = std::max(kamax, std::fabs(kh[d]));
+                vamax = std::max(vamax, std::fabs(vh[d]));
+            }
+            const float kscale = kamax > 0.0f ? (kamax / 7.0f) : 1.0f;
+            const float vscale = vamax > 0.0f ? (vamax / 7.0f) : 1.0f;
+            const float kinv = 1.0f / kscale;
+            const float vinv = 1.0f / vscale;
+            k_scale_q4_[scale_base + kvh] = kscale;
+            v_scale_q4_[scale_base + kvh] = vscale;
+            for (uint32_t d = 0; d < hd; d += 2) {
+                const int kq0 = std::clamp(static_cast<int>(std::lround(kh[d] * kinv)), -7, 7) + 8;
+                const int vq0 = std::clamp(static_cast<int>(std::lround(vh[d] * vinv)), -7, 7) + 8;
+                const int kq1 = (d + 1 < hd) ? (std::clamp(static_cast<int>(std::lround(kh[d + 1] * kinv)), -7, 7) + 8) : 8;
+                const int vq1 = (d + 1 < hd) ? (std::clamp(static_cast<int>(std::lround(vh[d + 1] * vinv)), -7, 7) + 8) : 8;
+                kdh[d / 2] = static_cast<uint8_t>((kq0 & 0xF) | ((kq1 & 0xF) << 4));
+                vdh[d / 2] = static_cast<uint8_t>((vq0 & 0xF) | ((vq1 & 0xF) << 4));
+            }
+        }
     } else {
         std::memcpy(k_cache_.data() + elem_off, k, sizeof(float) * head_elems);
         std::memcpy(v_cache_.data() + elem_off, v, sizeof(float) * head_elems);
@@ -1028,6 +1071,43 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
                     const float vs = v_scale_q8_[s_layer + static_cast<uint64_t>(p) * info_.n_head_kv + kvh];
                     const float ws = w * vs;
                     for (uint32_t d = 0; d < hd; ++d) oh[d] += ws * static_cast<float>(vh[d]);
+                }
+            } else if (kv_quant_ == KvQuant::Q4_0) {
+                const uint64_t hd_packed = (static_cast<uint64_t>(hd) + 1ull) / 2ull;
+                const uint64_t packed_stride =
+                    static_cast<uint64_t>(ctx) * static_cast<uint64_t>(info_.n_head_kv) * hd_packed;
+                const uint8_t* kbase = k_cache_q4_.data() + static_cast<uint64_t>(layer) * packed_stride;
+                const uint8_t* vbase = v_cache_q4_.data() + static_cast<uint64_t>(layer) * packed_stride;
+                const uint64_t s_layer = static_cast<uint64_t>(layer) * ctx * info_.n_head_kv;
+                for (uint32_t p = 0; p < n; ++p) {
+                    const uint8_t* kh = kbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd_packed;
+                    const float ks = k_scale_q4_[s_layer + static_cast<uint64_t>(p) * info_.n_head_kv + kvh];
+                    float dot = 0.0f;
+                    for (uint32_t d = 0; d < hd; d += 2) {
+                        const uint8_t b = kh[d / 2];
+                        dot += qh[d] * static_cast<float>(static_cast<int>(b & 0xFu) - 8);
+                        if (d + 1 < hd) dot += qh[d + 1] * static_cast<float>(static_cast<int>(b >> 4) - 8);
+                    }
+                    scores[p] = dot * ks * scale;
+                }
+                if (info_.attn_logit_softcap > 0.0f) {
+                    const float cap = info_.attn_logit_softcap;
+                    for (uint32_t p = 0; p < n; ++p) scores[p] = cap * std::tanh(scores[p] / cap);
+                }
+                softmax_inplace(scores, n);
+                float* oh = out + static_cast<uint64_t>(h) * hd;
+                for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
+                for (uint32_t p = 0; p < n; ++p) {
+                    const float w = scores[p];
+                    if (w == 0.0f) continue;
+                    const uint8_t* vh = vbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd_packed;
+                    const float vs = v_scale_q4_[s_layer + static_cast<uint64_t>(p) * info_.n_head_kv + kvh];
+                    const float ws = w * vs;
+                    for (uint32_t d = 0; d < hd; d += 2) {
+                        const uint8_t b = vh[d / 2];
+                        oh[d] += ws * static_cast<float>(static_cast<int>(b & 0xFu) - 8);
+                        if (d + 1 < hd) oh[d + 1] += ws * static_cast<float>(static_cast<int>(b >> 4) - 8);
+                    }
                 }
             } else {
                 const float* kbase = k_cache_.data() + static_cast<uint64_t>(layer) * layer_stride;
