@@ -36,6 +36,13 @@ bool matvec(gguf::TensorType type, const void* weights, const float* x, float* y
 bool matvec_parallel(ThreadPool& pool, gguf::TensorType type, const void* weights, const float* x, float* y,
                      uint64_t n_out, uint64_t n_in);
 
+// Batched projection for prompt prefill: y[t * y_stride + row] = dot(weight_row, x + t * x_stride).
+// One weight row is read once and reused across all `n_batch` tokens, then output
+// rows are split across the pool. Not a blocked BLAS3 GEMM; it removes repeated
+// weight streaming for the common prefill case.
+bool matmul_parallel(ThreadPool& pool, gguf::TensorType type, const void* weights, const float* x, float* y,
+                     uint64_t n_out, uint64_t n_in, uint64_t n_batch, uint64_t x_stride, uint64_t y_stride);
+
 // Scalar reference implementation used to validate the NEON path in tests.
 float row_dot_scalar(gguf::TensorType type, const void* row, const float* x, uint64_t n_in);
 
@@ -63,12 +70,20 @@ bool matvec_int8_activation(ThreadPool& pool, gguf::TensorType type, const void*
                             int8_t* qx, float* dx, float* y, uint64_t n_out, uint64_t n_in);
 
 // --- Fused elementwise kernels --------------------------------------------
-// RMSNorm in one pass; safe when out == x (qk_norm normalises in place).
+// RMSNorm over one activation vector; safe when out == x (qk_norm normalises in place).
 void rmsnorm_f32(const float* x, const float* w, float* out, uint32_t n, float eps, bool add_one);
 // SwiGLU activation fused with the gate multiply: dst = silu(gate) * up.
 void swiglu_f32(const float* gate, const float* up, float* dst, uint32_t n);
-// Same with the range-reduced polynomial exp (ARMv8 hot loop, ~1e-3 accurate).
-void swiglu_f32_fast(const float* gate, const float* up, float* dst, uint32_t n);
+
+// --- Streaming attention softmax ------------------------------------------
+// FlashAttention-style running softmax: one pass over the key/value rows, no
+// O(context) score array. push() returns the factor that the accumulated
+// output vector must be multiplied by before adding the new weighted value.
+struct OnlineSoftmaxState {
+    float max = -3.4e38f;
+    double sum = 0.0;
+};
+float online_softmax_push(OnlineSoftmaxState& state, float score, float& weight);
 
 // Kernel self-identification for diagnostics/benchmarks.
 const char* active_kernel_isa();

@@ -28,15 +28,15 @@ Status legend (strictly verified, never overstated):
 
 ## 2. CPU-Inferenz, ARMv8 NEON & Quantisierungs-Speedups (11-20)
 - [~] #11 ARMv8 NEON K-quant kernels (`dot_q4_K`, `dot_q5_K`, `dot_q3_K` and `dot_q6_K` NEON paths in `src/backends/cpu/quant.cpp`; Q6_K scalar parity host-tested, NEON paths `CROSS_COMPILED` only because no ARM64 runner is available for execution tests)
-- [ ] #12 Batched prompt processing (multi-token GEMM prefill)
-- [~] #13 Int8/`vmlal_s16` online activation quantization against `Q4_0`/`Q4_K` (opt-in `--int8-activations`; `quant::quantize_activation_q8_0` plus `dot_q8_0_q8`/`dot_q4_0_q8`/`dot_q4_K_q8`, engine dispatch host-tested for logit parity; no Switch UI toggle and no hardware speed measurement yet)
+- [~] #12 Batched prompt projection (multi-token prefill) (`quant::matmul_parallel` reuses one weight row across a token tile; `Engine::eval_tile` batches Q/K/V, attention-output and FFN projections for dense Llama/Qwen/Mistral/Gemma layers, default tile 4; host-tested for exact logits parity against the serial path. MoE, fused-QKV Phi-3 and accelerator runs keep the token-serial loop, and there is no tok/s measurement yet)
+- [~] #13 Int8/`vmlal_s16` online activation quantization against `Q4_0`/`Q4_K` (opt-in `--int8-activations`; `quant::quantize_activation_q8_0` plus `dot_q8_0_q8`/`dot_q4_0_q8`/`dot_q4_K_q8`, engine dispatch host-tested for argmax parity and <=2% logit drift; no Switch UI toggle and no hardware speed measurement yet)
 - [ ] #14 64-byte aligned arena buffers for Cortex-A57 cache lines
 - [x] #15 Software prefetching (`TN_PREFETCH` / `__builtin_prefetch` in `Q8_0`, `Q4_0`, `Q3_K`, `Q5_K`, `Q6_K` loops in `src/backends/cpu/quant.cpp`)
-- [ ] #16 FlashAttention-style online softmax (avoid O(ctx) score buffer allocations)
-- [x] #17 Fused NEON RMSNorm + Scale and SwiGLU kernels (`quant::rmsnorm_f32`, `quant::swiglu_f32`, `quant::swiglu_f32_fast` in `src/backends/cpu/quant.cpp`; the engine uses the first two, the fast SwiGLU variant is tested but not wired; host-tested against scalar references)
+- [x] #16 FlashAttention-style online softmax (avoid O(ctx) score buffer allocations) (`quant::online_softmax_push` running max/sum; the attention loop keeps one output vector per head and no score array across F32/FP16/Q8_0/Q4_0 KV caches; host-tested against two-pass softmax and the float64 reference; NEON path is `CROSS_COMPILED` only)
+- [~] #17 Fused scalar RMSNorm + Scale and SwiGLU kernels (`quant::rmsnorm_f32`, `quant::swiglu_f32` in `src/backends/cpu/quant.cpp`; the engine uses both; host-tested against scalar references. The NEON versions are not written yet, so this is scalar code, not a NEON kernel)
 - [x] #18 `Q4_0` KV cache (`KvQuant::Q4_0` implemented end-to-end in `include/tn/engine.hpp`, `src/engines/llm/engine.cpp`, `src/memory/memory.cpp`, Settings cycle)
 - [x] #19 Fast `expf`/`siluf` approximation (`quant::fast_expf` & `quant::fast_siluf` in `include/tn/quant.hpp`, `src/backends/cpu/quant.cpp`)
-- [ ] #20 Zero-allocation token loop audit across decode step
+- [x] #20 Zero-allocation token loop audit across decode step (MoE top-k mask and sampling score/index scratch are preallocated at load; `Engine::hot_path_allocations()` stays 0 in the token-loop test. Tokenizer `decode` still builds the output string, which is outside the model step)
 
 ## 3. Hybrid-Engine, GPU (deko3d Maxwell GM20B) & Grosse Modelle (21-30)
 - [ ] #21 Direct deko3d compute shaders for `Q4_K` and `Q4_0` (currently `gpu_q8_matvec.comp` exists)

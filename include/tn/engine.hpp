@@ -156,6 +156,9 @@ public:
         // llama.cpp ships this as the standard fast path, but it changes logits
         // slightly, so a caller must ask for it explicitly.
         bool int8_activations = false;
+        // Prompt tokens projected together per weight pass. 1 = token-serial.
+        // Dense Llama/Qwen-style layers only; MoE and fused-QKV models fall back.
+        uint32_t prefill_batch = 4;
     };
 
     ~Engine();
@@ -174,6 +177,8 @@ public:
     uint64_t memory_bytes() const;
     // Number of matvec calls served by the int8 activation kernels since load.
     uint64_t int8_matvec_calls() const { return int8_matvec_calls_; }
+    // Allocations made inside the eval/sample token loop. Should stay 0.
+    uint64_t hot_path_allocations() const { return hot_path_allocations_; }
 
     void reset();
     void cancel();
@@ -228,6 +233,9 @@ private:
     void rmsnorm(const float* x, const float* w, float* out, uint32_t n) const;
     void rope(float* q, float* k, uint32_t pos) const;
     void attention(uint32_t layer, const float* q, float* out, uint32_t n_past) const;
+    VoidResult eval_one(int32_t token, uint32_t pos, const CancelFn& should_cancel, bool final_token);
+    VoidResult eval_tile(const int32_t* tokens, uint32_t start_pos, uint32_t count, const CancelFn& should_cancel,
+                         bool final_token);
     void matvec(const TensorRef& w, const float* x, float* y, const char* what,
                 uint32_t layer_index = UINT32_MAX) const;
     int32_t select_token(const GenerationParams& params, const std::vector<int32_t>& recent) const;
@@ -257,7 +265,15 @@ private:
     mutable ThreadPool pool_{1};
     std::vector<float> x_, hb_, hb2_, q_, k_, v_, qkv_buf_, attn_out_, gate_, up_, ffn_gate_up_buf_, ff_, logits_;
     std::vector<float> moe_router_logits_, moe_acc_, moe_sub_;
-    mutable std::vector<float> attn_scores_;
+    mutable std::vector<uint8_t> moe_used_;
+    // Prefill scratch: one row per token in the current tile.
+    uint32_t prefill_batch_ = 1;
+    bool batched_prefill_ok_ = false;
+    std::vector<float> pb_x_, pb_n_, pb_q_, pb_k_, pb_v_, pb_attn_, pb_gate_, pb_up_, pb_ff_;
+    // Sampling scratch, sized at load so select_token does not allocate.
+    mutable std::vector<float> sample_scores_;
+    mutable std::vector<uint32_t> sample_idx_;
+    mutable uint64_t hot_path_allocations_ = 0;
     KvQuant kv_quant_ = KvQuant::Fp32;
     std::vector<float> k_cache_, v_cache_;
     std::vector<uint16_t> k_cache_f16_, v_cache_f16_;

@@ -439,7 +439,7 @@
         "tests/test_quant_wave2.cpp"
       ],
       "verified_by": [
-        "211 tests, 7955 checks, 0 failures (2026-12-09; socket API, quant kernels, int8/fused kernels, chat trim)"
+        "214 tests, 8204 checks, 0 failures (2026-12-09; batched prefill, online softmax, zero-allocation decode, socket API, quant kernels, int8/fused kernels)"
       ],
       "blocked_by": [
         "no hardware tests",
@@ -850,7 +850,7 @@
       "verified_by": [
         "test_hybrid_compiler (aot_model_compiler_emits_glsl_cpp_and_wgsl_targets): GLSL/C++/WGSL emission, compile_model tool (#22), /compile slash command",
         "CLI smoke: tegranova hybrid-plan & tegranova compile --target wgsl --switch",
-        "Host suite 172 tests (3660 checks, 0 failures) + devkitA64 NRO link (3,110,030 bytes, 0 warnings)"
+        "Host suite 171 tests (3660 checks, 0 failures) + devkitA64 NRO link (3,110,030 bytes, 0 warnings)"
       ],
       "blocked_by": ["Switch hardware unavailable"],
       "acceptance": "Compile a GGUF model via CLI or /compile into target GLSL/C++/WGSL shaders and run them on Switch uam/deko3d or a browser WebGPU host."
@@ -870,9 +870,9 @@
         "tests/tiny_model.hpp"
       ],
       "verified_by": [
-        "test_quant_wave2 (12 tests): 32-value activation block error bound, Q8_0/Q4_0/Q4_K int8 dot parity against reconstructed activations, unaligned-row rejection, serial-vs-parallel equality, fused RMSNorm (incl. in-place) and SwiGLU against scalar references, Q6_K scalar dequant/dot parity",
+        "test_quant_wave2 (15 tests): 32-value activation block error bound, Q8_0/Q4_0/Q4_K int8 dot parity against reconstructed activations, unaligned-row rejection, serial-vs-parallel equality, fused RMSNorm (incl. in-place) and SwiGLU against scalar references, Q6_K scalar dequant/dot parity",
         "Q8_0 tiny-model engine run: --int8-activations logits keep the fp32 argmax and stay within 2% of the logit scale",
-        "211 host tests, 7955 checks, 0 failures (MSVC Release)"
+        "214 host tests, 8204 checks, 0 failures (MSVC Release)"
       ],
       "blocked_by": [
         "no ARM64 execution or console run",
@@ -893,7 +893,8 @@
       ],
       "verified_by": [
         "Q6_K scalar dequant and dot parity against an independent block decoder on host",
-        "devkitA64 GCC 16.1.0 NRO link (3,449,998 bytes, 0 warnings); NEON code paths are not executed by the host tests"
+        "Q3_K NEON sign-extension fix: uint8 subtraction of 4 now reinterprets as int8 and widens with vmovl_s8",
+        "devkitA64 GCC 16.1.0 NRO link (3,458,190 bytes, 0 warnings); NEON code paths are not executed by the host tests"
       ],
       "blocked_by": ["no ARM64 runner/qemu and no console hardware"],
       "acceptance": "Run the NEON Q3_K/Q6_K paths under qemu-aarch64 or on a console and compare against the scalar rows."
@@ -915,6 +916,66 @@
       ],
       "blocked_by": ["no console hardware to read back the mask or stack usage"],
       "acceptance": "On a console, confirm each worker's mask is one core in 0..2 and its stack is 256 KiB."
+    },
+    {
+      "id": "CPU-BATCHED-PREFILL",
+      "title": "Batched prompt projection with weight-row reuse across a token tile",
+      "milestone": "M2",
+      "status": "HOST_TESTED",
+      "evidence": [
+        "include/tn/quant.hpp",
+        "src/backends/cpu/quant.cpp",
+        "include/tn/engine.hpp",
+        "src/engines/llm/engine.cpp",
+        "tests/test_quant_wave2.cpp"
+      ],
+      "verified_by": [
+        "quant_matmul_batch_matches_individual_matvec: 5 tokens x 8 Q4_K rows equal per-column row_dot_scalar; short stride refused",
+        "engine_batched_prefill_matches_token_serial: 7-token Q8_0 llama prompt, prefill_batch 1 vs 4 within 1e-6",
+        "214 host tests, 8204 checks, 0 failures (MSVC Release)"
+      ],
+      "blocked_by": [
+        "no tok/s measurement",
+        "MoE, fused-QKV Phi-3, layer streaming and accelerator runs stay token-serial"
+      ],
+      "acceptance": "Measure prompt tok/s with prefilling on and off on a console, then extend the tile path to MoE and fused-QKV layers."
+    },
+    {
+      "id": "CPU-ONLINE-SOFTMAX",
+      "title": "FlashAttention-style online softmax without an O(context) score buffer",
+      "milestone": "M2",
+      "status": "HOST_TESTED",
+      "evidence": [
+        "include/tn/quant.hpp",
+        "src/backends/cpu/quant.cpp",
+        "src/engines/llm/engine.cpp",
+        "tests/test_quant_wave2.cpp"
+      ],
+      "verified_by": [
+        "quant_online_softmax_matches_two_pass_reference: weighted average within 1e-5, stable at logits 1000/1001/999",
+        "existing float64 Llama/Qwen2/Qwen3 logits reference still passes at 1e-5 with the online attention loop",
+        "214 host tests, 8204 checks, 0 failures (MSVC Release)"
+      ],
+      "blocked_by": ["NEON execution not available"],
+      "acceptance": "Run the online attention loop on a console and compare long-context logits with the two-pass reference."
+    },
+    {
+      "id": "CPU-ZERO-ALLOC-DECODE",
+      "title": "Zero-allocation eval and sampling token loop",
+      "milestone": "M2",
+      "status": "HOST_TESTED",
+      "evidence": [
+        "include/tn/engine.hpp",
+        "src/engines/llm/engine.cpp",
+        "tests/test_quant_wave2.cpp"
+      ],
+      "verified_by": [
+        "engine_token_loop_allocates_no_scratch: greedy generation leaves Engine::hot_path_allocations() at 0",
+        "MoE top-k mask and sampling score/index scratch are sized once at load",
+        "214 host tests, 8204 checks, 0 failures (MSVC Release)"
+      ],
+      "blocked_by": ["tokenizer decode still builds the returned text string"],
+      "acceptance": "Keep hot_path_allocations() at 0 for a streaming (token-callback) generation run on a console."
     }
   ]
 }

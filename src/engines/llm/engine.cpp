@@ -558,7 +558,32 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
         engine->moe_acc_.assign(info.n_embd, 0.0f);
         engine->moe_sub_.assign(info.n_embd, 0.0f);
     }
-    engine->attn_scores_.assign(static_cast<size_t>(info.n_head) * ctx, 0.0f);
+    engine->prefill_batch_ = std::clamp(options.prefill_batch, 1u, 16u);
+    // The accelerator hook works on one activation column, so batched prefill
+    // would bypass it. Keep the token loop when an accelerator is installed.
+    // Layers are bound later in load(); bind_tensors() clears this flag when a
+    // model uses fused QKV or a fused gate+up projection.
+    engine->batched_prefill_ok_ = info.expert_count == 0 && !options.matvec_accelerator;
+    if (engine->batched_prefill_ok_ && engine->prefill_batch_ > 1) {
+        const uint64_t attn_width = static_cast<uint64_t>(info.n_head) * hd;
+        const uint64_t kv_width = static_cast<uint64_t>(info.n_head_kv) * hd;
+        const size_t pb = engine->prefill_batch_;
+        engine->pb_x_.assign(pb * info.n_embd, 0.0f);
+        engine->pb_n_.assign(pb * std::max<uint64_t>({info.n_embd, attn_width, kv_width}), 0.0f);
+        engine->pb_q_.assign(pb * attn_width, 0.0f);
+        engine->pb_k_.assign(pb * kv_width, 0.0f);
+        engine->pb_v_.assign(pb * kv_width, 0.0f);
+        engine->pb_attn_.assign(pb * attn_width, 0.0f);
+        engine->pb_gate_.assign(pb * ff_scratch, 0.0f);
+        engine->pb_up_.assign(pb * ff_scratch, 0.0f);
+        engine->pb_ff_.assign(pb * ff_scratch, 0.0f);
+        info.warnings.push_back("prefill: batched projections, " + std::to_string(pb) + " tokens per tile");
+    } else {
+        engine->prefill_batch_ = 1;
+    }
+    engine->sample_scores_.assign(info.n_vocab, 0.0f);
+    engine->sample_idx_.assign(info.n_vocab, 0u);
+    if (info.expert_count > 0) engine->moe_used_.assign(info.expert_count, 0u);
     // int8 activation scratch covers every matvec input width in the model.
     const uint64_t int8_cols = std::max<uint64_t>({static_cast<uint64_t>(info.n_embd),
                                                    static_cast<uint64_t>(ff_scratch),
@@ -781,6 +806,26 @@ Status Engine::bind_tensors() {
         if (bind_error_) return Status(Code::Unsupported, bind_error_message_);
     }
     if (bind_error_) return Status(Code::Unsupported, bind_error_message_);
+    for (const auto& layer : layers_) {
+        if (!layer.attn_q.present() || !layer.ffn_gate.present()) {
+            batched_prefill_ok_ = false;
+            break;
+        }
+    }
+    if (!batched_prefill_ok_) {
+        // Fused-QKV / Phi-3 / MoE models use the token-serial path; release the
+        // batched scratch instead of keeping it resident.
+        prefill_batch_ = 1;
+        pb_x_.clear();
+        pb_n_.clear();
+        pb_q_.clear();
+        pb_k_.clear();
+        pb_v_.clear();
+        pb_attn_.clear();
+        pb_gate_.clear();
+        pb_up_.clear();
+        pb_ff_.clear();
+    }
     return Status::success();
 }
 
@@ -1001,7 +1046,7 @@ VoidResult Engine::embed_row(int32_t token, float* out) const {
 }
 
 void Engine::rmsnorm(const float* x, const float* w, float* out, uint32_t n) const {
-    // Shared kernel: one pass, safe in place (qk_norm rewrites q/k per head).
+    // Shared kernel: sum-of-squares first, then scale; safe in place (qk_norm rewrites q/k per head).
     quant::rmsnorm_f32(x, w, out, n, static_cast<float>(info_.rms_eps), info_.norm_add_one);
 }
 
@@ -1031,7 +1076,16 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
         for (uint32_t h = static_cast<uint32_t>(h_begin); h < static_cast<uint32_t>(h_end); ++h) {
             const uint32_t kvh = h / group;
             const float* qh = q + static_cast<uint64_t>(h) * hd;
-            float* scores = attn_scores_.data() + static_cast<uint64_t>(h) * ctx;
+            float* oh = out + static_cast<uint64_t>(h) * hd;
+            std::fill(oh, oh + hd, 0.0f);
+            quant::OnlineSoftmaxState softmax;
+            auto constrain_score = [&](float s) {
+                if (info_.attn_logit_softcap > 0.0f) {
+                    const float cap = info_.attn_logit_softcap;
+                    return cap * std::tanh(s / cap);
+                }
+                return s;
+            };
 
             if (kv_quant_ == KvQuant::Fp16) {
                 const uint16_t* kbase = k_cache_f16_.data() + static_cast<uint64_t>(layer) * layer_stride;
@@ -1040,18 +1094,11 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
                     const uint16_t* kh = kbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
                     float dot = 0.0f;
                     for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * fp16_to_fp32(kh[d]);
-                    scores[p] = dot * scale;
-                }
-                if (info_.attn_logit_softcap > 0.0f) {
-                    const float cap = info_.attn_logit_softcap;
-                    for (uint32_t p = 0; p < n; ++p) scores[p] = cap * std::tanh(scores[p] / cap);
-                }
-                softmax_inplace(scores, n);
-                float* oh = out + static_cast<uint64_t>(h) * hd;
-                for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
-                for (uint32_t p = 0; p < n; ++p) {
-                    const float w = scores[p];
-                    if (w == 0.0f) continue;
+                    float w = 0.0f;
+                    const float corr = quant::online_softmax_push(softmax, constrain_score(dot * scale), w);
+                    if (corr != 1.0f) {
+                        for (uint32_t d = 0; d < hd; ++d) oh[d] *= corr;
+                    }
                     const uint16_t* vh = vbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
                     for (uint32_t d = 0; d < hd; ++d) oh[d] += w * fp16_to_fp32(vh[d]);
                 }
@@ -1064,18 +1111,11 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
                     const float ks = k_scale_q8_[s_layer + static_cast<uint64_t>(p) * info_.n_head_kv + kvh];
                     float dot = 0.0f;
                     for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * static_cast<float>(kh[d]);
-                    scores[p] = dot * ks * scale;
-                }
-                if (info_.attn_logit_softcap > 0.0f) {
-                    const float cap = info_.attn_logit_softcap;
-                    for (uint32_t p = 0; p < n; ++p) scores[p] = cap * std::tanh(scores[p] / cap);
-                }
-                softmax_inplace(scores, n);
-                float* oh = out + static_cast<uint64_t>(h) * hd;
-                for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
-                for (uint32_t p = 0; p < n; ++p) {
-                    const float w = scores[p];
-                    if (w == 0.0f) continue;
+                    float w = 0.0f;
+                    const float corr = quant::online_softmax_push(softmax, constrain_score(dot * ks * scale), w);
+                    if (corr != 1.0f) {
+                        for (uint32_t d = 0; d < hd; ++d) oh[d] *= corr;
+                    }
                     const int8_t* vh = vbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
                     const float vs = v_scale_q8_[s_layer + static_cast<uint64_t>(p) * info_.n_head_kv + kvh];
                     const float ws = w * vs;
@@ -1097,18 +1137,11 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
                         dot += qh[d] * static_cast<float>(static_cast<int>(b & 0xFu) - 8);
                         if (d + 1 < hd) dot += qh[d + 1] * static_cast<float>(static_cast<int>(b >> 4) - 8);
                     }
-                    scores[p] = dot * ks * scale;
-                }
-                if (info_.attn_logit_softcap > 0.0f) {
-                    const float cap = info_.attn_logit_softcap;
-                    for (uint32_t p = 0; p < n; ++p) scores[p] = cap * std::tanh(scores[p] / cap);
-                }
-                softmax_inplace(scores, n);
-                float* oh = out + static_cast<uint64_t>(h) * hd;
-                for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
-                for (uint32_t p = 0; p < n; ++p) {
-                    const float w = scores[p];
-                    if (w == 0.0f) continue;
+                    float w = 0.0f;
+                    const float corr = quant::online_softmax_push(softmax, constrain_score(dot * ks * scale), w);
+                    if (corr != 1.0f) {
+                        for (uint32_t d = 0; d < hd; ++d) oh[d] *= corr;
+                    }
                     const uint8_t* vh = vbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd_packed;
                     const float vs = v_scale_q4_[s_layer + static_cast<uint64_t>(p) * info_.n_head_kv + kvh];
                     const float ws = w * vs;
@@ -1125,22 +1158,17 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
                     const float* kh = kbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
                     float dot = 0.0f;
                     for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * kh[d];
-                    scores[p] = dot * scale;
-                }
-                if (info_.attn_logit_softcap > 0.0f) {
-                    const float cap = info_.attn_logit_softcap;
-                    for (uint32_t p = 0; p < n; ++p) scores[p] = cap * std::tanh(scores[p] / cap);
-                }
-                softmax_inplace(scores, n);
-                float* oh = out + static_cast<uint64_t>(h) * hd;
-                for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
-                for (uint32_t p = 0; p < n; ++p) {
-                    const float w = scores[p];
-                    if (w == 0.0f) continue;
+                    float w = 0.0f;
+                    const float corr = quant::online_softmax_push(softmax, constrain_score(dot * scale), w);
+                    if (corr != 1.0f) {
+                        for (uint32_t d = 0; d < hd; ++d) oh[d] *= corr;
+                    }
                     const float* vh = vbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
                     for (uint32_t d = 0; d < hd; ++d) oh[d] += w * vh[d];
                 }
             }
+            const float inv_sum = softmax.sum > 0.0 ? static_cast<float>(1.0 / softmax.sum) : 0.0f;
+            for (uint32_t d = 0; d < hd; ++d) oh[d] *= inv_sum;
         }
     };
 
@@ -1151,20 +1179,14 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
     }
 }
 
-VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, const CancelFn& should_cancel) {
-    if (tokens.empty()) return fail(Code::InvalidArgument, "empty token batch");
-    if (start_pos + tokens.size() > info_.n_ctx_configured) {
-        return fail(Code::Exhausted, "context window full");
-    }
+VoidResult Engine::eval_one(int32_t token, uint32_t pos, const CancelFn& should_cancel, bool final_token) {
     const uint32_t n_embd = info_.n_embd;
     const uint32_t hd = info_.head_dim;
-
-    for (size_t ti = 0; ti < tokens.size(); ++ti) {
+    {
         if (cancel_.load(std::memory_order_relaxed) || (should_cancel && should_cancel())) {
             return fail(Code::Cancelled, "generation cancelled during prompt processing");
         }
-        const uint32_t pos = start_pos + static_cast<uint32_t>(ti);
-        auto st = embed_row(tokens[ti], x_.data());
+        auto st = embed_row(token, x_.data());
         if (!st.ok()) return VoidResult::failure(st.status);
         if (info_.embd_scale != 1.0f) {
             for (uint32_t i = 0; i < n_embd; ++i) x_[i] *= info_.embd_scale;
@@ -1233,7 +1255,7 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
                     }
                     return;
                 }
-                // Fused SwiGLU: one pass over gate/up instead of two loops.
+                // Fused SwiGLU: gate and up are read once and written once.
                 quant::swiglu_f32(gate_.data(), up_.data(), ff_.data(), width);
                 if (ffn_sparsity_threshold_ > 0.0f) {
                     for (uint32_t i = 0; i < width; ++i) {
@@ -1252,7 +1274,13 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
                 uint32_t top_idx[32];
                 float top_w[32];
                 const uint32_t k_clamped = std::min<uint32_t>(k_exp, 32u);
-                std::vector<uint8_t> used(n_exp, 0);
+                // Reused scratch: the decode loop must not allocate per token.
+                if (moe_used_.size() < n_exp) {
+                    moe_used_.assign(n_exp, 0);
+                    ++hot_path_allocations_;
+                }
+                std::fill(moe_used_.begin(), moe_used_.end(), 0);
+                std::vector<uint8_t>& used = moe_used_;
                 double wsum = 0.0;
                 for (uint32_t sel = 0; sel < k_clamped; ++sel) {
                     uint32_t best = 0;
@@ -1324,7 +1352,7 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
             for (uint32_t i = 0; i < n_embd; ++i) x_[i] += hb2_[i];
         }
         // --- final norm + output projection (only for the last token of a batch)
-        if (ti + 1 == tokens.size()) {
+        if (final_token) {
             rmsnorm(x_.data(), reinterpret_cast<const float*>(out_norm_.data), hb_.data(), n_embd);
             matvec(out_weight_, hb_.data(), logits_.data(), "output");
             if (info_.final_logit_softcap > 0.0f) {
@@ -1332,6 +1360,157 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
                 for (uint32_t v = 0; v < info_.n_vocab; ++v) logits_[v] = cap * std::tanh(logits_[v] / cap);
             }
         }
+    }
+    return ok();
+}
+
+VoidResult Engine::eval_tile(const int32_t* tokens, uint32_t start_pos, uint32_t count, const CancelFn& should_cancel,
+                             bool final_token) {
+    const uint32_t n_embd = info_.n_embd;
+    const uint32_t hd = info_.head_dim;
+    const uint32_t qd = info_.n_head * hd;
+    const uint32_t kd = info_.n_head_kv * hd;
+    const uint32_t ff_w = info_.n_ff;
+    for (uint32_t t = 0; t < count; ++t) {
+        auto st = embed_row(tokens[t], pb_x_.data() + static_cast<uint64_t>(t) * n_embd);
+        if (!st.ok()) return VoidResult::failure(st.status);
+        if (info_.embd_scale != 1.0f) {
+            float* xt = pb_x_.data() + static_cast<uint64_t>(t) * n_embd;
+            for (uint32_t i = 0; i < n_embd; ++i) xt[i] *= info_.embd_scale;
+        }
+    }
+    for (uint32_t l = 0; l < info_.n_layer; ++l) {
+        if (cancel_.load(std::memory_order_relaxed) || (should_cancel && should_cancel())) {
+            return fail(Code::Cancelled, "generation cancelled during prompt processing");
+        }
+        const Layer* lp = resolve_layer(l);
+        if (!lp) return fail(Code::IoError, "failed to load transformer layer " + std::to_string(l));
+        const Layer& layer = *lp;
+        for (uint32_t t = 0; t < count; ++t) {
+            rmsnorm(pb_x_.data() + static_cast<uint64_t>(t) * n_embd,
+                    reinterpret_cast<const float*>(layer.attn_norm.data),
+                    pb_n_.data() + static_cast<uint64_t>(t) * n_embd, n_embd);
+        }
+        if (!quant::matmul_parallel(pool_, layer.attn_q.type, layer.attn_q.data, pb_n_.data(), pb_q_.data(), qd,
+                                    n_embd, count, n_embd, qd) ||
+            !quant::matmul_parallel(pool_, layer.attn_k.type, layer.attn_k.data, pb_n_.data(), pb_k_.data(), kd,
+                                    n_embd, count, n_embd, kd) ||
+            !quant::matmul_parallel(pool_, layer.attn_v.type, layer.attn_v.data, pb_n_.data(), pb_v_.data(), kd,
+                                    n_embd, count, n_embd, kd)) {
+            return fail(Code::Unsupported, "batched prefill attention projection failed");
+        }
+        for (uint32_t t = 0; t < count; ++t) {
+            const uint64_t to = static_cast<uint64_t>(t);
+            float* q = pb_q_.data() + to * qd;
+            float* k = pb_k_.data() + to * kd;
+            float* v = pb_v_.data() + to * kd;
+            if (layer.attn_q_bias.present()) {
+                const float* b = reinterpret_cast<const float*>(layer.attn_q_bias.data);
+                for (uint32_t i = 0; i < qd; ++i) q[i] += b[i];
+            }
+            if (layer.attn_k_bias.present()) {
+                const float* b = reinterpret_cast<const float*>(layer.attn_k_bias.data);
+                for (uint32_t i = 0; i < kd; ++i) k[i] += b[i];
+            }
+            if (layer.attn_v_bias.present()) {
+                const float* b = reinterpret_cast<const float*>(layer.attn_v_bias.data);
+                for (uint32_t i = 0; i < kd; ++i) v[i] += b[i];
+            }
+            if (layer.q_norm.present()) {
+                const float* w = reinterpret_cast<const float*>(layer.q_norm.data);
+                for (uint32_t h = 0; h < info_.n_head; ++h) rmsnorm(q + h * hd, w, q + h * hd, hd);
+            }
+            if (layer.k_norm.present()) {
+                const float* w = reinterpret_cast<const float*>(layer.k_norm.data);
+                for (uint32_t h = 0; h < info_.n_head_kv; ++h) rmsnorm(k + h * hd, w, k + h * hd, hd);
+            }
+            rope(q, k, start_pos + t);
+            store_kv(l, start_pos + t, k, v);
+            attention(l, q, pb_attn_.data() + to * qd, start_pos + t);
+        }
+        if (!quant::matmul_parallel(pool_, layer.attn_out.type, layer.attn_out.data, pb_attn_.data(), pb_n_.data(),
+                                    n_embd, qd, count, qd, n_embd)) {
+            return fail(Code::Unsupported, "batched prefill attention output failed");
+        }
+        for (uint32_t t = 0; t < count; ++t) {
+            const uint64_t to = static_cast<uint64_t>(t);
+            float* nrow = pb_n_.data() + to * n_embd;
+            float* xrow = pb_x_.data() + to * n_embd;
+            if (layer.post_attn_norm.present()) {
+                rmsnorm(nrow, reinterpret_cast<const float*>(layer.post_attn_norm.data), nrow, n_embd);
+            }
+            for (uint32_t i = 0; i < n_embd; ++i) xrow[i] += nrow[i];
+            rmsnorm(xrow, reinterpret_cast<const float*>(layer.ffn_norm.data), nrow, n_embd);
+        }
+        if (!quant::matmul_parallel(pool_, layer.ffn_gate.type, layer.ffn_gate.data, pb_n_.data(), pb_gate_.data(),
+                                    ff_w, n_embd, count, n_embd, ff_w) ||
+            !quant::matmul_parallel(pool_, layer.ffn_up.type, layer.ffn_up.data, pb_n_.data(), pb_up_.data(), ff_w,
+                                    n_embd, count, n_embd, ff_w)) {
+            return fail(Code::Unsupported, "batched prefill FFN projection failed");
+        }
+        for (uint32_t t = 0; t < count; ++t) {
+            const uint64_t to = static_cast<uint64_t>(t);
+            float* g = pb_gate_.data() + to * ff_w;
+            float* u = pb_up_.data() + to * ff_w;
+            float* f = pb_ff_.data() + to * ff_w;
+            if (info_.use_gelu) {
+                for (uint32_t i = 0; i < ff_w; ++i) {
+                    const float act = gelu_tanh(g[i]) * u[i];
+                    f[i] = (ffn_sparsity_threshold_ > 0.0f && std::fabs(act) < ffn_sparsity_threshold_) ? 0.0f : act;
+                }
+            } else {
+                quant::swiglu_f32(g, u, f, ff_w);
+                if (ffn_sparsity_threshold_ > 0.0f) {
+                    for (uint32_t i = 0; i < ff_w; ++i) {
+                        if (std::fabs(f[i]) < ffn_sparsity_threshold_) f[i] = 0.0f;
+                    }
+                }
+            }
+        }
+        if (!quant::matmul_parallel(pool_, layer.ffn_down.type, layer.ffn_down.data, pb_ff_.data(), pb_n_.data(),
+                                    n_embd, ff_w, count, ff_w, n_embd)) {
+            return fail(Code::Unsupported, "batched prefill FFN output failed");
+        }
+        for (uint32_t t = 0; t < count; ++t) {
+            const uint64_t to = static_cast<uint64_t>(t);
+            float* nrow = pb_n_.data() + to * n_embd;
+            float* xrow = pb_x_.data() + to * n_embd;
+            if (layer.post_ffn_norm.present()) {
+                rmsnorm(nrow, reinterpret_cast<const float*>(layer.post_ffn_norm.data), nrow, n_embd);
+            }
+            for (uint32_t i = 0; i < n_embd; ++i) xrow[i] += nrow[i];
+        }
+    }
+    if (final_token && count > 0) {
+        std::memcpy(x_.data(), pb_x_.data() + static_cast<uint64_t>(count - 1) * n_embd,
+                    sizeof(float) * n_embd);
+        rmsnorm(x_.data(), reinterpret_cast<const float*>(out_norm_.data), hb_.data(), n_embd);
+        matvec(out_weight_, hb_.data(), logits_.data(), "output");
+        if (info_.final_logit_softcap > 0.0f) {
+            const float cap = info_.final_logit_softcap;
+            for (uint32_t v = 0; v < info_.n_vocab; ++v) logits_[v] = cap * std::tanh(logits_[v] / cap);
+        }
+    }
+    return ok();
+}
+
+VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, const CancelFn& should_cancel) {
+    if (tokens.empty()) return fail(Code::InvalidArgument, "empty token batch");
+    if (start_pos + tokens.size() > info_.n_ctx_configured) {
+        return fail(Code::Exhausted, "context window full");
+    }
+    const bool use_tiles = batched_prefill_ok_ && prefill_batch_ > 1 && tokens.size() > 1;
+    size_t i = 0;
+    while (i < tokens.size()) {
+        const size_t left = tokens.size() - i;
+        const uint32_t count = use_tiles ? static_cast<uint32_t>(std::min<size_t>(prefill_batch_, left)) : 1u;
+        const bool final_token = (i + count == tokens.size());
+        auto st = count > 1
+                      ? eval_tile(tokens.data() + i, start_pos + static_cast<uint32_t>(i), count, should_cancel,
+                                  final_token)
+                      : eval_one(tokens[i], start_pos + static_cast<uint32_t>(i), should_cancel, final_token);
+        if (!st.ok()) return st;
+        i += count;
     }
     pos_ = start_pos + static_cast<uint32_t>(tokens.size());
     return ok();
@@ -1347,7 +1526,7 @@ Result<std::vector<float>> Engine::logits_for(const std::vector<int32_t>& tokens
 int32_t Engine::select_token(const GenerationParams& params, const std::vector<int32_t>& recent) const {
     const uint32_t n = static_cast<uint32_t>(logits_.size());
     if (n == 0) return -1;
-    std::vector<float> scores(n);
+    std::vector<float>& scores = sample_scores_;
     std::memcpy(scores.data(), logits_.data(), sizeof(float) * n);
     // Repetition penalty (llama.cpp semantics: divide positive, multiply negative).
     if (params.repeat_penalty != 1.0f && params.repeat_last_n > 0 && !recent.empty()) {
@@ -1381,45 +1560,46 @@ int32_t Engine::select_token(const GenerationParams& params, const std::vector<i
     const float inv_sum = static_cast<float>(1.0 / sum);
     for (uint32_t i = 0; i < n; ++i) scores[i] *= inv_sum;
 
-    // top-k
-    std::vector<uint32_t> idx(n);
-    std::iota(idx.begin(), idx.end(), 0u);
+    // top-k. The index scratch is sized once at load; `count` replaces resize().
+    std::vector<uint32_t>& idx = sample_idx_;
+    for (uint32_t i = 0; i < n; ++i) idx[i] = i;
+    size_t count = n;
     int32_t k = params.top_k > 0 ? params.top_k : 64;
     if (static_cast<uint32_t>(k) < n) {
         std::partial_sort(idx.begin(), idx.begin() + k, idx.end(),
                           [&](uint32_t a, uint32_t b) { return scores[a] > scores[b]; });
-        idx.resize(static_cast<size_t>(k));
+        count = static_cast<size_t>(k);
     }
     // min-p
     if (params.min_p > 0.0f) {
         const float threshold = scores[idx[0]] * params.min_p;
         size_t keep = 0;
-        while (keep < idx.size() && scores[idx[keep]] >= threshold) ++keep;
-        idx.resize(std::max<size_t>(keep, 1));
+        while (keep < count && scores[idx[keep]] >= threshold) ++keep;
+        count = std::max<size_t>(keep, 1);
     }
     // top-p
     if (params.top_p > 0.0f && params.top_p < 1.0f) {
         double cumulative = 0.0;
         size_t keep = 0;
-        for (; keep < idx.size(); ++keep) {
+        for (; keep < count; ++keep) {
             cumulative += scores[idx[keep]];
             if (cumulative >= params.top_p) {
                 ++keep;
                 break;
             }
         }
-        idx.resize(std::max<size_t>(keep, 1));
+        count = std::max<size_t>(keep, 1);
     }
     double total = 0.0;
-    for (uint32_t id : idx) total += scores[id];
+    for (size_t i = 0; i < count; ++i) total += scores[idx[i]];
     if (total <= 0.0) return static_cast<int32_t>(idx[0]);
     std::uniform_real_distribution<double> dist(0.0, total);
     double pick = dist(rng_);
-    for (uint32_t id : idx) {
-        pick -= scores[id];
-        if (pick <= 0.0) return static_cast<int32_t>(id);
+    for (size_t i = 0; i < count; ++i) {
+        pick -= scores[idx[i]];
+        if (pick <= 0.0) return static_cast<int32_t>(idx[i]);
     }
-    return static_cast<int32_t>(idx.back());
+    return static_cast<int32_t>(idx[count - 1]);
 }
 
 Result<GenerationStats> Engine::generate_ids(const std::vector<int32_t>& prompt, const GenerationParams& params,

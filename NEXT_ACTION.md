@@ -10,8 +10,9 @@ file and PROJECT_STATE.md when it is done.
    toggle. Acceptance: paired numbers in TEST_REPORT.md.
 2. Audit the remaining libnx threads (app main, HTTP/download); record thread name, stack size and
    owner. Acceptance: table in TEST_REPORT.md. This closes #8.
-3. Continue the roadmap at #12 (batched prefill), #16 (online softmax) and #20
-   (zero-allocation token loop). Acceptance: tests first, host suite green, NRO links.
+3. Done in CPU wave 3: #12 batched prefill, #16 online softmax and #20 zero-allocation
+   decode are host-tested; the NRO links. Next: measure batched prefill tok/s against the
+   token-serial path on a console. Acceptance: paired numbers in TEST_REPORT.md.
 
 ## Single-NRO library acceptance
 

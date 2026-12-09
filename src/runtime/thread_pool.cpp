@@ -71,8 +71,8 @@ void ThreadPool::set_concurrency(unsigned threads) {
 #ifdef __SWITCH__
     // The calling thread participates. Start one worker per other allowed core.
     // Core 3 is Horizon's system/applet core: workers stay on 0..2 so an
-    // applet-mode launch cannot starve the OS. The 256 KiB stack covers the
-    // recursive GGUF/JSON parsers and the TLS handshake path.
+    // applet-mode launch cannot starve the OS. Pool workers only run matvec
+    // row ranges; the 256 KiB stack is headroom for LTO-inlined kernels.
     const auto mask = horizon_allowed_core_mask();
     const auto caller_core = svcGetCurrentProcessorNumber();
     for (unsigned core = 0; core <= kMaxPinnedCore && concurrency() < threads; ++core) {

@@ -345,18 +345,71 @@ TEST_CASE(quant_swiglu_fused_matches_reference) {
     }
 }
 
-TEST_CASE(quant_swiglu_fast_tracks_exact_value) {
+TEST_CASE(quant_online_softmax_matches_two_pass_reference) {
     constexpr uint32_t kN = 64;
-    std::vector<float> gate(kN), up(kN), exact(kN, 0.0f), fast(kN, 0.0f);
+    std::vector<float> x(kN);
+    for (uint32_t i = 0; i < kN; ++i) x[i] = 7.5f * std::sin(0.43f * static_cast<float>(i) + 0.2f);
+    float maxv = x[0];
+    for (uint32_t i = 1; i < kN; ++i) maxv = std::max(maxv, x[i]);
+    double sum = 0.0;
+    std::vector<double> want(kN);
     for (uint32_t i = 0; i < kN; ++i) {
-        gate[i] = 6.0f * std::sin(0.61f * static_cast<float>(i)) - 1.0f;
-        up[i] = 0.7f * std::cos(0.23f * static_cast<float>(i));
+        want[i] = std::exp(static_cast<double>(x[i] - maxv));
+        sum += want[i];
     }
-    quant::swiglu_f32(gate.data(), up.data(), exact.data(), kN);
-    quant::swiglu_f32_fast(gate.data(), up.data(), fast.data(), kN);
+
+    quant::OnlineSoftmaxState state;
+    double got_sum = 0.0;
+    double weighted = 0.0;
     for (uint32_t i = 0; i < kN; ++i) {
-        CHECK(std::fabs(fast[i] - exact[i]) <= 2e-3f * (1.0f + std::fabs(exact[i])));
+        float w = 0.0f;
+        const float corr = quant::online_softmax_push(state, x[i], w);
+        weighted = weighted * corr + static_cast<double>(w) * x[i];
+        got_sum = state.sum;
     }
+    CHECK(got_sum > 0.0);
+    const double ref_weighted = [&] {
+        double acc = 0.0;
+        for (uint32_t i = 0; i < kN; ++i) acc += want[i] * x[i];
+        return acc / sum;
+    }();
+    CHECK(std::fabs(weighted / got_sum - ref_weighted) <= 1e-5 * (1.0 + std::fabs(ref_weighted)));
+
+    // Large logits must not overflow: the running max rescales the accumulator.
+    quant::OnlineSoftmaxState stable;
+    float w0 = 0.0f, w1 = 0.0f, w2 = 0.0f;
+    quant::online_softmax_push(stable, 1000.0f, w0);
+    quant::online_softmax_push(stable, 1001.0f, w1);
+    quant::online_softmax_push(stable, 999.0f, w2);
+    CHECK(std::isfinite(stable.sum));
+    CHECK(stable.sum > 1.0);
+}
+
+TEST_CASE(quant_matmul_batch_matches_individual_matvec) {
+    constexpr uint64_t kRows = 8;
+    constexpr uint64_t kCols = 256;
+    constexpr uint64_t kBatch = 5;
+    std::vector<W2Q4_K> rows(kRows);
+    fill_q4_K(rows.data(), static_cast<int>(kRows), 0.375f, 0.125f);
+    std::vector<float> x(kBatch * kCols);
+    for (size_t i = 0; i < x.size(); ++i) x[i] = std::sin(0.21f * static_cast<float>(i)) * 1.3f;
+    std::vector<float> y(kBatch * kRows, 0.0f);
+    ThreadPool pool(2);
+    CHECK(quant::matmul_parallel(pool, gguf::TensorType::Q4_K, rows.data(), x.data(), y.data(), kRows, kCols,
+                                 kBatch, kCols, kRows));
+    const uint64_t rb = quant::row_bytes(gguf::TensorType::Q4_K, kCols);
+    CHECK_EQ(rb, 144u);
+    const uint8_t* base = reinterpret_cast<const uint8_t*>(rows.data());
+    for (uint64_t t = 0; t < kBatch; ++t) {
+        for (uint64_t row = 0; row < kRows; ++row) {
+            const float want = quant::row_dot_scalar(gguf::TensorType::Q4_K, base + row * rb, x.data() + t * kCols,
+                                                     kCols);
+            CHECK_EQ(y[t * kRows + row], want);
+        }
+    }
+    // A stride shorter than a row must be refused instead of reading out of bounds.
+    CHECK(!quant::matmul_parallel(pool, gguf::TensorType::Q4_K, rows.data(), x.data(), y.data(), kRows, kCols,
+                                  kBatch, kCols - 1, kRows));
 }
 
 TEST_CASE(quant_q6_K_dequant_and_matvec_match_reference) {
@@ -394,6 +447,53 @@ TEST_CASE(thread_pool_horizon_stack_and_core_policy) {
     int total = 0;
     for (int h : hits) total += h;
     CHECK_EQ(total, 64);
+}
+
+TEST_CASE(engine_batched_prefill_matches_token_serial) {
+    W2Sandbox sandbox("prefill");
+    CHECK(tn_test::write_tiny_model(sandbox.model(), "llama", false, 8, 32, 32, 4, true));
+    const std::vector<int32_t> prompt = {11, 7, 3, 19, 2, 5, 13};
+
+    Engine::Options serial;
+    serial.n_threads = 2;
+    serial.prefill_batch = 1;
+    auto a = Engine::load(sandbox.model(), serial, nullptr);
+    CHECK(a.ok());
+    if (!a.ok()) return;
+    auto logits_a = (*a)->logits_for(prompt);
+    CHECK(logits_a.ok());
+    if (!logits_a.ok()) return;
+
+    Engine::Options tiled;
+    tiled.n_threads = 2;
+    tiled.prefill_batch = 4;
+    auto b = Engine::load(sandbox.model(), tiled, nullptr);
+    CHECK(b.ok());
+    if (!b.ok()) return;
+    auto logits_b = (*b)->logits_for(prompt);
+    CHECK(logits_b.ok());
+    if (!logits_b.ok()) return;
+    CHECK_EQ(logits_a->size(), logits_b->size());
+    for (size_t i = 0; i < logits_a->size(); ++i) {
+        CHECK(std::fabs((*logits_a)[i] - (*logits_b)[i]) <= 1e-6f * (1.0f + std::fabs((*logits_a)[i])));
+    }
+}
+
+TEST_CASE(engine_token_loop_allocates_no_scratch) {
+    W2Sandbox sandbox("noalloc");
+    CHECK(tn_test::write_tiny_model(sandbox.model(), "llama", false, 8, 32, 32, 4, true));
+    Engine::Options opts;
+    opts.n_threads = 2;
+    opts.prefill_batch = 1;
+    auto e = Engine::load(sandbox.model(), opts, nullptr);
+    CHECK(e.ok());
+    if (!e.ok()) return;
+    GenerationParams params;
+    params.max_tokens = 2;
+    params.temperature = 0.0f;  // greedy: keeps sampling deterministic and allocation-free
+    auto stats = (*e)->generate_ids({1, 2, 3, 4}, params, nullptr);
+    CHECK(stats.ok());
+    CHECK_EQ((*e)->hot_path_allocations(), 0u);
 }
 
 TEST_CASE(engine_int8_activations_q8_model_matches_float_path) {

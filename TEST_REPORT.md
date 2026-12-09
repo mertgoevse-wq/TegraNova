@@ -3,30 +3,42 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
-## 2026-12-09 CPU wave 2 — int8 activations, fused kernels, NEON Q3_K/Q6_K & thread-pool policy
+## 2026-12-09 CPU wave 3 — batched prefill, online softmax, zero-allocation decode & Q3_K NEON fix
 
-- MSVC Release passed **211 tests, 7955 checks, 0 failures** (`tn_tests.exe`); the previous
-  recorded run was 199 tests, 6766 checks.
-  - `tests/test_quant_wave2.cpp` (12 tests): 32-value block activation quantisation error bound,
-    Q8_0/Q4_0/Q4_K int8 dot parity against independently reconstructed activation vectors,
-    unaligned-row rejection, serial-vs-parallel equality, fused `quant::rmsnorm_f32` (including
-    in-place qk_norm), `quant::swiglu_f32` and `quant::swiglu_f32_fast` against scalar
-    references, Q6_K dequant/dot parity, and a Q8_0 tiny-model engine comparison where
-    `--int8-activations` keeps the fp32 argmax and stays within 2% of the logit scale.
-- Clean WSL2 devkitA64 GCC 16.1.0 cross-compile from a new space-free copy in `/tmp/tn_w2`
+- MSVC Release passed **214 tests, 8204 checks, 0 failures** (`tn_tests.exe`); the previous
+  committed run was **171 tests, 3660 checks**. The Wave 2 section below had recorded
+  199/6766 as its baseline; that was wrong.
+  - `tests/test_quant_wave2.cpp` (15 tests): the 12 Wave 2 tests, minus the removed
+    `swiglu_f32_fast` test, plus four new tests:
+    - `quant_online_softmax_matches_two_pass_reference`: running max/sum accumulation
+      matches the two-pass softmax within 1e-5, and logits of 1000/1001/999 stay finite.
+    - `quant_matmul_batch_matches_individual_matvec`: `quant::matmul_parallel` equals
+      per-column `row_dot_scalar` for 5 tokens x 8 Q4_K rows, and refuses a short stride.
+    - `engine_batched_prefill_matches_token_serial`: a 7-token Q8_0 llama prompt gives the
+      same logits with `prefill_batch = 1` and `prefill_batch = 4` (within 1e-6). The tile
+      path covers dense layers only; MoE and fused-QKV models keep the token-serial loop.
+    - `engine_token_loop_allocates_no_scratch`: greedy generation leaves
+      `Engine::hot_path_allocations()` at 0.
+- Fixed the Q3_K NEON sign-extension bug in `src/backends/cpu/quant.cpp`: the low two bits
+  were subtracted from 4 in `uint8`, so 0 became 252; `vmovl_u8` then widened it to +252.
+  The code now reinterprets as `int8` and uses `vmovl_s8`, so the value is -4. Audited the
+  other NEON dot paths (`dot_q4_0_q8`, `dot_q4_K_q8`, `dot_q6_K`): they subtract in signed
+  16-bit lanes or already reinterpret to `int8`, so they did not have the same defect.
+- Removed the unused `quant::swiglu_f32_fast` and its test; the engine uses
+  `quant::swiglu_f32`. The fused RMSNorm/SwiGLU kernels are scalar; the roadmap now says so.
+- Clean WSL2 devkitA64 GCC 16.1.0 cross-compile from a new space-free copy in `/tmp/tn_w3`
   (`src`, `include`, `third_party`, `switch/app`):
-  - The first build failed with `threadGetHandle was not declared`; current libnx exposes the
-    handle as `worker->thread.handle`. Fixed and rebuilt.
-  - `TegraNova.nro` **3,449,998 bytes**, SHA-256
-    `ae66008c6c284166a701d809aece64d474c2ca845db613e841d1785bec2d8b9e`, **0 errors,
+  - `TegraNova.nro` **3,458,190 bytes**, SHA-256
+    `38300041d8f8d0be6d27cadfbd0f4a04f70bfd20dff764cfb78b2fa7a1e24c35`, **0 errors,
     0 warnings**; copied to `dist/switch/TegraNova.nro`.
-- Evidence: the int8 activation kernels and fused elementwise kernels are `HOST_TESTED`; the
-  ARM64 NEON `dot_q3_K`/`dot_q6_K` paths and the core pinning are `CROSS_COMPILED` only. No
-  console run and no int8-vs-fp32 tok/s measurement.
+- Evidence: batched prefill, online softmax and the allocation audit are `HOST_TESTED`; the
+  ARM64 NEON `dot_q3_K`/`dot_q6_K` paths, core pinning and the NRO are `CROSS_COMPILED` only.
+  No console run, no emulator run in this cycle, and no tok/s measurement for batched prefill
+  or int8 activations.
 
 ## 2026-12-09 3-Tier Hybrid CPU/GPU/RAM Engine, Quantized KV & AOT Model Compiler
 
-- MSVC Release passed **172 tests, 3660 checks, 0 failures** (`tn_tests.exe`):
+- MSVC Release passed **171 tests, 3660 checks, 0 failures** (`tn_tests.exe`):
   - `tests/test_hybrid_compiler.cpp` (7 tests): 3-tier 7B Switch/laptop streaming planner
     (`ComputeMode::HybridStreaming`), AirLLM 1-layer RAM streaming logit parity (`<1e-5`),
     `Fp16`/`Q8_0` KV cache compression & greedy argmax parity, cooperative CPU+GPU row-split

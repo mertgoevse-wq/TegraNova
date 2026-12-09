@@ -26,9 +26,9 @@ public:
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
 
-    // Horizon workers get 256 KiB each: the recursive GGUF/JSON parsers and the
-    // HTTP/TLS paths need more than the libnx default 64 KiB. Core 3 is left to
-    // Horizon's system/applet work, so workers are pinned to cores 0..2.
+    // Pool workers get 256 KiB each (headroom over the 64 KiB libnx default for
+    // inlined matvec kernels). Core 3 is left to Horizon's system/applet work,
+    // so workers are pinned to cores 0..2.
     static constexpr unsigned kWorkerStackBytes = 256u * 1024u;
     static constexpr unsigned kMaxPinnedCore = 2;
 

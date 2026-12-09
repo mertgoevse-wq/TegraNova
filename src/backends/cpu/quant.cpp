@@ -478,9 +478,12 @@ float dot_q3_K(const void* row, const float* x, uint64_t n) {
             const uint8x16_t shifted = vshlq_u8(qv, vdupq_n_s8(static_cast<int8_t>(-shift)));
             const uint8x16_t bits = vandq_u8(shifted, vdupq_n_u8(3));
             const uint8x16_t has = vtstq_u8(vld1q_u8(hb), vdupq_n_u8(mask));
-            const uint8x16_t q8 = vsubq_u8(bits, vandq_u8(vmvnq_u8(has), vdupq_n_u8(4)));
-            const int16x8_t lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(q8)));
-            const int16x8_t hi = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(q8)));
+            // 0 - 4 wraps to 252 in uint8. Reinterpret as int8 before widening so
+            // the value becomes -4 instead of +252; vmovl_s8 sign-extends it.
+            const int8x16_t q8 =
+                vreinterpretq_s8_u8(vsubq_u8(bits, vandq_u8(vmvnq_u8(has), vdupq_n_u8(4))));
+            const int16x8_t lo = vmovl_s8(vget_low_s8(q8));
+            const int16x8_t hi = vmovl_s8(vget_high_s8(q8));
             float32x4_t p = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo))), vld1q_f32(xp));
             p = vfmaq_f32(p, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo))), vld1q_f32(xp + 4));
             p = vfmaq_f32(p, vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi))), vld1q_f32(xp + 8));
@@ -876,6 +879,32 @@ void quantize_activation_q8_0(const float* x, uint64_t n, int8_t* qx, float* dx)
     }
 }
 
+bool matmul_parallel(ThreadPool& pool, gguf::TensorType type, const void* weights, const float* x, float* y,
+                     uint64_t n_out, uint64_t n_in, uint64_t n_batch, uint64_t x_stride, uint64_t y_stride) {
+    DotFn fn = dot_for(type);
+    if (!fn || !weights || !x || !y || n_out == 0 || n_in == 0 || n_batch == 0) return false;
+    if (x_stride < n_in || y_stride < n_out) return false;
+    const uint64_t rb = row_bytes(type, n_in);
+    if (rb == 0) return false;
+    const uint8_t* base = static_cast<const uint8_t*>(weights);
+    if (n_out < 4) {
+        for (uint64_t row = 0; row < n_out; ++row) {
+            const void* wr = base + row * rb;
+            for (uint64_t t = 0; t < n_batch; ++t) y[t * y_stride + row] = fn(wr, x + t * x_stride, n_in);
+        }
+        return true;
+    }
+    pool.parallel_for(static_cast<int64_t>(n_out), [&](int64_t begin, int64_t end) {
+        for (int64_t row = begin; row < end; ++row) {
+            const void* wr = base + static_cast<uint64_t>(row) * rb;
+            for (uint64_t t = 0; t < n_batch; ++t) {
+                y[t * y_stride + static_cast<uint64_t>(row)] = fn(wr, x + t * x_stride, n_in);
+            }
+        }
+    });
+    return true;
+}
+
 bool matvec_int8_activation(ThreadPool& pool, gguf::TensorType type, const void* weights, const float* x,
                             int8_t* qx, float* dx, float* y, uint64_t n_out, uint64_t n_in) {
     using Int8DotFn = float (*)(const void*, const int8_t*, const float*, uint64_t);
@@ -924,8 +953,17 @@ void swiglu_f32(const float* gate, const float* up, float* dst, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) dst[i] = gate[i] / (1.0f + std::exp(-gate[i])) * up[i];
 }
 
-void swiglu_f32_fast(const float* gate, const float* up, float* dst, uint32_t n) {
-    for (uint32_t i = 0; i < n; ++i) dst[i] = fast_siluf(gate[i]) * up[i];
+float online_softmax_push(OnlineSoftmaxState& state, float score, float& weight) {
+    if (score > state.max) {
+        const float correction = std::exp(state.max - score);
+        state.max = score;
+        state.sum = state.sum * static_cast<double>(correction) + 1.0;
+        weight = 1.0f;
+        return correction;
+    }
+    weight = std::exp(score - state.max);
+    state.sum += static_cast<double>(weight);
+    return 1.0f;
 }
 
 bool type_supported(gguf::TensorType type) { return dot_for(type) != nullptr; }

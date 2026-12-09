@@ -6,6 +6,33 @@ from tested behaviour.
 
 ## [Unreleased] — 2026-12-09
 
+### CPU Wave 3: Batched Prefill, Online Softmax & Zero-Allocation Decode
+
+- Added **batched prompt projection** (`quant::matmul_parallel` in
+  `include/tn/quant.hpp`/`src/backends/cpu/quant.cpp`; `Engine::eval_tile` in
+  `src/engines/llm/engine.cpp`): one weight row is read once and applied to a tile of
+  prompt tokens, with batched Q/K/V, attention-output, gate/up and down projections.
+  Dense Llama/Qwen/Mistral/Gemma layers use a default tile of 4; MoE, fused-QKV Phi-3,
+  layer streaming and accelerator runs keep the token-serial loop. Host-tested for exact
+  logits parity; no tok/s measurement.
+- Added **FlashAttention-style online softmax** (`quant::online_softmax_push`): attention
+  keeps one output vector per head and no O(context) score array for F32/FP16/Q8_0/Q4_0
+  KV caches. Host-tested against two-pass softmax and the independent float64 reference.
+- **Zero-allocation decode step**: the MoE top-k mask and sampling score/index scratch are
+  preallocated at load; `Engine::hot_path_allocations()` stays 0 in the token-loop test.
+  Tokenizer decode still allocates the returned text string.
+- Fixed the **Q3_K NEON sign-extension bug**: `0 - 4` was zero-extended to +252 instead
+  of sign-extended to -4 before the 16-bit widen. Removed the unused
+  `swiglu_f32_fast` kernel and its test.
+- Corrected earlier claims: #17 is scalar fused RMSNorm/SwiGLU (not NEON), #13 keeps
+  argmax parity with <=2% logit drift (not exact logit parity), and the previous test
+  count was 171 tests / 3660 checks.
+- Evidence: `HOST_TESTED` **214 tests, 8204 checks, 0 failures**; `CROSS_COMPILED`
+  `TegraNova.nro` **3,458,190 bytes**, SHA-256
+  `38300041d8f8d0be6d27cadfbd0f4a04f70bfd20dff764cfb78b2fa7a1e24c35`, **0 warnings**. NEON
+  execution, emulator launch and int8/batched speed are not measured; the console run remains
+  pending.
+
 ### CPU Wave 2: int8 Activation Matvec, Fused RMSNorm/SwiGLU & Pinned Workers
 
 - Added **online int8 activation quantisation** (`include/tn/quant.hpp`,
@@ -14,13 +41,14 @@ from tested behaviour.
   `dot_q8_0_q8`/`dot_q4_0_q8`/`dot_q4_K_q8` with portable int32 and ARMv8 NEON paths, and engine
   dispatch behind `--int8-activations` (default off). Other tensor types and rows that are not a
   multiple of 32 keep the fp32 activation path.
-- Added fused **RMSNorm and SwiGLU** kernels (`quant::rmsnorm_f32`, `quant::swiglu_f32`,
-  `quant::swiglu_f32_fast`); the engine now uses the first two. Added NEON `dot_q3_K`/`dot_q6_K`.
+- Added fused scalar **RMSNorm and SwiGLU** kernels (`quant::rmsnorm_f32`,
+  `quant::swiglu_f32`); the engine uses both. Added NEON `dot_q3_K`/`dot_q6_K`.
 - Horizon `ThreadPool` workers now use 256 KiB stacks and are pinned to cores 0-2 through
   `svcSetThreadCoreMask(worker->thread.handle, core, 1ull << core)`.
 - Evidence: `HOST_TESTED` **211 tests, 7955 checks, 0 failures**; `CROSS_COMPILED`
   `TegraNova.nro` **3,449,998 bytes**, **0 warnings**. NEON execution and int8 speed are not
-  measured; the console run remains pending.
+  measured; the console run remains pending. The first NEON `dot_q3_K` version had a
+  sign-extension bug that Wave 3 fixed.
 
 ### 3-Tier Hybrid CPU/GPU/RAM Execution, Quantized KV Cache & AOT Model Compiler
 
@@ -50,7 +78,7 @@ from tested behaviour.
     or portable **WebGPU WGSL** (`_webgpu.wgsl` + `_webgpu.html`) + `_compiled_plan.json`.
   - Wired into `compile_model` (`ToolRegistry` tool #22), `/compile` slash command, and
     `tegranova compile` / `hybrid-plan` CLI subcommands.
-- Evidence: `HOST_TESTED` (**172 tests, 3660 checks, 0 failures** across MSVC Release
+- Evidence: `HOST_TESTED` (**171 tests, 3660 checks, 0 failures** across MSVC Release
   `tn_tests.exe`), `CROSS_COMPILED` (`TegraNova.nro` **3,110,030 bytes**, devkitA64 GCC 16.1.0
   + `uam` 4-mode shader compile, **0 warnings**).
 

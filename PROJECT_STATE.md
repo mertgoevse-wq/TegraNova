@@ -20,29 +20,35 @@ The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages one NRO including Di
 [SHA256SUMS](dist/SHA256SUMS) records the current checksums. The Windows build produces the CLI
 and test runner under `build/host/Release`.
 
-## Current cycle — 2026-12-09 CPU wave 2
+## Current cycle — 2026-12-09 CPU wave 3
 
-- Added **online int8 activation matvec, fused RMSNorm/SwiGLU, NEON Q3_K/Q6_K and pinned
-  256 KiB workers** (`include/tn/quant.hpp`, `src/backends/cpu/quant.cpp`,
-  `src/engines/llm/engine.cpp`, `include/tn/thread_pool.hpp`, `src/runtime/thread_pool.cpp`,
-  `tests/test_quant_wave2.cpp`):
-  - `quant::quantize_activation_q8_0` (32-value blocks, one fp32 scale) and fused
-    `dot_q8_0_q8`/`dot_q4_0_q8`/`dot_q4_K_q8`, with a portable int32 path and ARMv8 NEON paths.
-    The engine uses them only with `--int8-activations` (default off) and keeps fp32 activations
-    for other tensor types or rows that are not a multiple of 32.
-  - Fused `quant::rmsnorm_f32` (one pass, in-place safe) and `quant::swiglu_f32` replace the
-    per-element transformer loops; `quant::swiglu_f32_fast` is tested but not wired.
-  - NEON `dot_q3_K` and `dot_q6_K` paths added; only the scalar Q6_K path runs on the host.
-  - Horizon `ThreadPool` workers get 256 KiB stacks and an explicit single-core mask on cores
-    0-2 (`svcSetThreadCoreMask(worker->thread.handle, core, 1ull << core)`); core 3 stays free
-    for Horizon system/applet work.
-- Host build: MSVC 2022, zero errors. **211 tests, 7955 checks, 0 failures** (`tn_tests.exe`),
-  including a Q8_0 tiny-model check that int8 activations keep the fp32 argmax and stay within
-  2% of the logit scale.
-- Cross-compile: `dist/switch/TegraNova.nro` **3,449,998 bytes**, SHA-256
-  `ae66008c6c284166a701d809aece64d474c2ca845db613e841d1785bec2d8b9e`, devkitA64 GCC 16.1.0,
-  **0 errors and 0 warnings**. Not run on hardware: NEON execution and core pinning are
-  `CROSS_COMPILED` only.
+- Added **batched prompt projection, streaming online softmax and a zero-allocation token
+  loop** (`include/tn/quant.hpp`, `src/backends/cpu/quant.cpp`, `include/tn/engine.hpp`,
+  `src/engines/llm/engine.cpp`, `tests/test_quant_wave2.cpp`):
+  - `quant::matmul_parallel` reads one weight row once and applies it to a tile of prompt
+    activations. `Engine::eval_tile` batches Q/K/V, attention-output, gate/up and down
+    projections for dense Llama/Qwen/Mistral/Gemma layers (default 4 tokens). MoE,
+    fused-QKV Phi-3, layer streaming and accelerator runs keep the token-serial loop.
+    Host-tested for exact logits parity against the serial path. No speed measurement.
+  - `quant::online_softmax_push` implements a FlashAttention-style running softmax.
+    Attention keeps one output vector per head and no `n_head * ctx` score array for F32,
+    FP16, Q8_0 and Q4_0 KV caches. Host-tested against two-pass softmax and the independent
+    float64 reference.
+  - The MoE top-k mask and the sampling score/index scratch are allocated at load.
+    `Engine::hot_path_allocations()` reports 0 in the token-loop test.
+  - Fixed the Q3_K NEON sign extension (`0 - 4` was widened as +252 instead of -4) and
+    removed the unused `swiglu_f32_fast`. The fused RMSNorm/SwiGLU kernels are scalar.
+  - The token-serial path still carries the Wave 2 int8 activation option
+    (`--int8-activations`, default off), 256 KiB pinned workers on cores 0-2, and NEON
+    `dot_q3_K`/`dot_q6_K`; all NEON code is `CROSS_COMPILED` only.
+- Host build: MSVC 2022, zero errors. **214 tests, 8204 checks, 0 failures** (`tn_tests.exe`).
+- Cross-compile: `dist/switch/TegraNova.nro` **3,458,190 bytes**, SHA-256
+  `38300041d8f8d0be6d27cadfbd0f4a04f70bfd20dff764cfb78b2fa7a1e24c35`, devkitA64 GCC 16.1.0,
+  **0 errors and 0 warnings**. Not run on hardware or in an emulator in this cycle: NEON
+  execution and core pinning are `CROSS_COMPILED` only.
+- Corrected earlier overclaims: #17 is scalar fused RMSNorm/SwiGLU (not NEON), #13 keeps
+  argmax parity with <=2% logit drift (not exact logit parity), and the prior test count
+  was 171 tests / 3660 checks, not 172.
 
 ## Earlier cycle — 3-Tier Hybrid CPU/GPU/RAM Execution, Quantized KV Cache & AOT Model Compiler
 
@@ -106,7 +112,7 @@ and test runner under `build/host/Release`.
     chat bubble accent styling, Connectors & Cinema views, plus controller (D-Pad/Stick + A/X/Y/L/R/ZL/ZR/+/B)
     AND direct-touch Pop-Up `VirtualKeyboard` (DE QWERTZ + umlauts, EN QWERTY, Symbols, suggestion chips)
     with optional `swkbd` toggle in Settings.
-- Host build: MSVC 2022, zero errors. **172 tests, 3660 checks, 0 failures** (`tn_tests.exe`).
+- Host build: MSVC 2022, zero errors. **171 tests, 3660 checks, 0 failures** (`tn_tests.exe`).
 - Cross-compile: single `TegraNova.nro` (**3,110,030 bytes**) built cleanly with devkitA64 GCC 16.1.0,
   libnx, deko3d, and UAM (`gpu_probe.dksh` + `gpu_q8_matvec.dksh`) with **zero errors and zero warnings**;
   packaged in `dist/TegraNova-Switch-v0.1.0.zip` (**1,685,949 bytes**, `SHA256SUMS` OK).
