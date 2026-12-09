@@ -5,12 +5,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "tn/fs.hpp"
+#include "tn/quant.hpp"
 
 namespace tn_test {
 
@@ -75,14 +78,16 @@ inline std::vector<std::string> tm_byte_level_tokens() {
 }
 
 // qk_norm adds per-head Q/K RMSNorm tensors (the Qwen3 layout).
-inline bool write_tiny_llama_model(const std::string& path, const std::string& arch = "llama",
-                                   bool qk_norm = false, uint32_t head_dim = 4) {
+// q8 stores every 2-D tensor as Q8_0; 1-D norms stay F32 because the engine
+// reads them as plain floats. Row widths must be a multiple of 32.
+inline bool write_tiny_model(const std::string& path, const std::string& arch, bool qk_norm, uint32_t head_dim,
+                             uint32_t n_embd, uint32_t n_ff, uint32_t n_head, bool q8) {
     constexpr uint32_t kVocab = 256;
-    constexpr uint32_t kEmbd = 8;
-    constexpr uint32_t kHead = 2;
-    const uint32_t attention_width = kHead * head_dim;
-    constexpr uint32_t kFF = 16;
     constexpr uint32_t kCtx = 32;
+    const uint32_t kEmbd = n_embd;
+    const uint32_t kHead = n_head;
+    const uint32_t attention_width = kHead * head_dim;
+    const uint32_t kFF = n_ff;
 
     std::vector<TmTensor> tensors;
     auto add = [&](const char* name, std::vector<uint64_t> dims, float scale) {
@@ -144,26 +149,73 @@ inline bool write_tiny_llama_model(const std::string& path, const std::string& a
     key("tokenizer.ggml.eos_token_id"); tm_u32(meta, 4); tm_u32(meta, 2);
     key("tokenizer.ggml.add_bos_token"); tm_u32(meta, 7); meta.push_back('\0');
 
+    struct PackedTensor {
+        std::string name;
+        std::vector<uint64_t> dims;
+        uint32_t type = 0;
+        uint64_t offset = 0;
+        std::string bytes;
+    };
+    std::vector<PackedTensor> packed;
+    uint64_t offset = 0;
+    for (const auto& t : tensors) {
+        PackedTensor p;
+        p.name = t.name;
+        p.dims = t.dims;
+        const bool quantise = q8 && t.dims.size() == 2 && (t.dims[0] % 32) == 0;
+        if (quantise) {
+            p.type = 8;  // Q8_0
+            const uint64_t cols = t.dims[0];
+            const uint64_t rows = t.dims[1];
+            for (uint64_t r = 0; r < rows; ++r) {
+                const float* src = t.data.data() + r * cols;
+                for (uint64_t b = 0; b < cols / 32; ++b) {
+                    float amax = 0.0f;
+                    for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(src[b * 32 + j]));
+                    const float d = amax > 0.0f ? amax / 127.0f : 1.0f;
+                    const uint16_t h = tn::fp32_to_fp16(d);
+                    p.bytes.append(reinterpret_cast<const char*>(&h), 2);
+                    for (int j = 0; j < 32; ++j) {
+                        const long q = std::lround(src[b * 32 + j] / d);
+                        const int clamped = static_cast<int>(q > 127 ? 127 : (q < -127 ? -127 : q));
+                        p.bytes.push_back(static_cast<char>(static_cast<int8_t>(clamped)));
+                    }
+                }
+            }
+        } else {
+            p.bytes.assign(reinterpret_cast<const char*>(t.data.data()), t.data.size() * 4);
+        }
+        p.offset = offset;
+        offset += p.bytes.size();
+        offset = (offset + 31) / 32 * 32;
+        packed.push_back(std::move(p));
+    }
+
     std::string out;
     tm_u32(out, 0x46554747u);
     tm_u32(out, 3);
-    tm_u64(out, tensors.size());
+    tm_u64(out, packed.size());
     tm_u64(out, kv_count);
     out += meta;
-    uint64_t offset = 0;
-    for (const auto& t : tensors) {
-        tm_str(out, t.name);
-        tm_u32(out, static_cast<uint32_t>(t.dims.size()));
-        for (uint64_t d : t.dims) tm_u64(out, d);
-        tm_u32(out, 0);  // F32
-        tm_u64(out, offset);
-        offset += t.data.size() * 4;
+    for (const auto& p : packed) {
+        tm_str(out, p.name);
+        tm_u32(out, static_cast<uint32_t>(p.dims.size()));
+        for (uint64_t d : p.dims) tm_u64(out, d);
+        tm_u32(out, p.type);
+        tm_u64(out, p.offset);
     }
     while (out.size() % 32 != 0) out.push_back('\0');
-    for (const auto& t : tensors) {
-        out.append(reinterpret_cast<const char*>(t.data.data()), t.data.size() * 4);
+    const size_t data_start = out.size();
+    out.resize(data_start + static_cast<size_t>(offset), '\0');
+    for (const auto& p : packed) {
+        if (!p.bytes.empty()) std::memcpy(&out[data_start + static_cast<size_t>(p.offset)], p.bytes.data(), p.bytes.size());
     }
     return tn::fs::write_file(path, out).ok();
+}
+
+inline bool write_tiny_llama_model(const std::string& path, const std::string& arch = "llama",
+                                   bool qk_norm = false, uint32_t head_dim = 4) {
+    return write_tiny_model(path, arch, qk_norm, head_dim, 8, 16, 2, false);
 }
 
 }  // namespace tn_test

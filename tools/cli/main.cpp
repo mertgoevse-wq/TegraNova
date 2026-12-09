@@ -112,6 +112,7 @@ struct Args {
     uint32_t max_resident_layers = 0;
     double hybrid_split = 1.0;
     bool speculative = false;
+    bool int8_activations = false;
     int frames = 24;
     int fps = 12;
     bool register_ref = false;
@@ -176,6 +177,7 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--scene") a.scene = a.next(i, argc, argv, ok);
         else if (s == "--end-image") a.end_image = a.next(i, argc, argv, ok);
         else if (s == "--kv-quant") a.kv_quant = a.next(i, argc, argv, ok);
+        else if (s == "--int8-activations") a.int8_activations = true;
         else if (s == "--compute-mode") a.compute_mode = a.next(i, argc, argv, ok);
         else if (s == "--target") a.target = a.next(i, argc, argv, ok);
         else if (s == "--stream-layers") a.stream_layers = true;
@@ -245,7 +247,8 @@ void usage() {
         "  -n/--max-tokens N, -c/--ctx N, -t/--threads N, --temp T, --top-p P,\n"
         "  --top-k K, --repeat-penalty R, --seed S, --no-chat, --stats,\n"
         "  --kv-quant [fp32|fp16|q8_0], --stream-layers, --max-resident-layers N,\n"
-        "  --hybrid-split R, --speculative, --lora FILE [--lora-strength F]\n\n"
+        "  --hybrid-split R, --speculative, --int8-activations,\n"
+        "  --lora FILE [--lora-strength F]\n\n"
         "Environment: TN_DATA_DIR, TN_CONFIG_DIR, TN_LOG_LEVEL\n",
         kVersionString);
 }
@@ -349,6 +352,7 @@ int cmd_run(const Args& a) {
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
     opts.kv_quant = parse_kv_quant(a.kv_quant);
+    opts.int8_activations = a.int8_activations;
     opts.allow_layer_streaming = a.stream_layers || (!a.compute_mode.empty() && parse_compute_mode(a.compute_mode) == ComputeMode::HybridStreaming);
     opts.max_resident_layers = a.max_resident_layers;
     opts.hybrid_gpu_split = static_cast<float>(a.hybrid_split);
@@ -455,6 +459,7 @@ int cmd_bench(const Args& a) {
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
     opts.kv_quant = parse_kv_quant(a.kv_quant);
+    opts.int8_activations = a.int8_activations;
     opts.allow_layer_streaming = a.stream_layers || (!a.compute_mode.empty() && parse_compute_mode(a.compute_mode) == ComputeMode::HybridStreaming);
     opts.max_resident_layers = a.max_resident_layers;
     opts.hybrid_gpu_split = static_cast<float>(a.hybrid_split);
@@ -522,6 +527,7 @@ int cmd_chat(const Args& a) {
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
     opts.kv_quant = parse_kv_quant(a.kv_quant);
+    opts.int8_activations = a.int8_activations;
     opts.allow_layer_streaming = a.stream_layers || (!a.compute_mode.empty() && parse_compute_mode(a.compute_mode) == ComputeMode::HybridStreaming);
     opts.max_resident_layers = a.max_resident_layers;
     opts.hybrid_gpu_split = static_cast<float>(a.hybrid_split);

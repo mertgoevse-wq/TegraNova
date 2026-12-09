@@ -470,25 +470,40 @@ float dot_q3_K(const void* row, const float* x, uint64_t n) {
         int is = 0;
         uint8_t m = 1;
         int offset = 0;
+        // One 16-value group: 2-bit field minus the high-bit mask (0 -> -4).
+        auto dot16 = [&](const uint8_t* qb, const uint8_t* hb, int shift, uint8_t mask,
+                         const float* xp) -> float {
+#if TN_HAVE_NEON && defined(__aarch64__)
+            const uint8x16_t qv = vld1q_u8(qb);
+            const uint8x16_t shifted = vshlq_u8(qv, vdupq_n_s8(static_cast<int8_t>(-shift)));
+            const uint8x16_t bits = vandq_u8(shifted, vdupq_n_u8(3));
+            const uint8x16_t has = vtstq_u8(vld1q_u8(hb), vdupq_n_u8(mask));
+            const uint8x16_t q8 = vsubq_u8(bits, vandq_u8(vmvnq_u8(has), vdupq_n_u8(4)));
+            const int16x8_t lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(q8)));
+            const int16x8_t hi = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(q8)));
+            float32x4_t p = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo))), vld1q_f32(xp));
+            p = vfmaq_f32(p, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo))), vld1q_f32(xp + 4));
+            p = vfmaq_f32(p, vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi))), vld1q_f32(xp + 8));
+            p = vfmaq_f32(p, vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi))), vld1q_f32(xp + 12));
+            return vaddvq_f32(p);
+#else
+            float s = 0.0f;
+            for (int l = 0; l < 16; ++l) {
+                const int qv = static_cast<int>((qb[l] >> shift) & 3u) - ((hb[l] & mask) ? 0 : 4);
+                s += static_cast<float>(qv) * xp[l];
+            }
+            return s;
+#endif
+        };
         for (int nchunk = 0; nchunk < 256; nchunk += 128) {
             int shift = 0;
             for (int j = 0; j < 4; ++j) {
-                float dl = dall * static_cast<float>(static_cast<int>(scales[is++]) - 32);
-                float sq = 0.0f;
-                for (int l = 0; l < 16; ++l) {
-                    const int qv = static_cast<int>((q[l] >> shift) & 3u) - ((hm[l] & m) ? 0 : 4);
-                    sq += static_cast<float>(qv) * xb[offset + l];
-                }
-                acc += dl * sq;
+                const float dl = dall * static_cast<float>(static_cast<int>(scales[is++]) - 32);
+                acc += dl * dot16(q, hm, shift, m, xb + offset);
                 offset += 16;
 
-                dl = dall * static_cast<float>(static_cast<int>(scales[is++]) - 32);
-                sq = 0.0f;
-                for (int l = 0; l < 16; ++l) {
-                    const int qv = static_cast<int>((q[l + 16] >> shift) & 3u) - ((hm[l + 16] & m) ? 0 : 4);
-                    sq += static_cast<float>(qv) * xb[offset + l];
-                }
-                acc += dl * sq;
+                const float dl2 = dall * static_cast<float>(static_cast<int>(scales[is++]) - 32);
+                acc += dl2 * dot16(q + 16, hm + 16, shift, m, xb + offset);
                 offset += 16;
                 shift += 2;
                 m = static_cast<uint8_t>(m << 1);
@@ -597,6 +612,44 @@ float dot_q6_K(const void* row, const float* x, uint64_t n) {
         const uint8_t* qh = blk.qh;
         const int8_t* sc = blk.scales;
         const float* xb = x + b * 256;
+#if TN_HAVE_NEON && defined(__aarch64__)
+        const uint8x16_t mask15 = vdupq_n_u8(0x0F);
+        const uint8x16_t mask3 = vdupq_n_u8(3);
+        // 16 six-bit values -> (value - 32) as int8, then a 16-wide float dot.
+        auto dot16 = [](uint8x16_t packed6, const float* xp) -> float {
+            const int8x16_t vals = vreinterpretq_s8_u8(packed6);
+            const int16x8_t lo = vmovl_s8(vget_low_s8(vals));
+            const int16x8_t hi = vmovl_s8(vget_high_s8(vals));
+            float32x4_t p = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo))), vld1q_f32(xp));
+            p = vfmaq_f32(p, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo))), vld1q_f32(xp + 4));
+            p = vfmaq_f32(p, vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi))), vld1q_f32(xp + 8));
+            p = vfmaq_f32(p, vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi))), vld1q_f32(xp + 12));
+            return vaddvq_f32(p);
+        };
+        auto pack6 = [&](uint8x16_t low, uint8x16_t high_bits) -> uint8x16_t {
+            return vsubq_u8(vorrq_u8(vandq_u8(low, mask15), vshlq_n_u8(high_bits, 4)), vdupq_n_u8(32));
+        };
+        for (int chunk = 0; chunk < 2; ++chunk) {
+            const int base = chunk * 128;
+            for (int lg = 0; lg < 2; ++lg) {
+                const int l0 = lg * 16;
+                const uint8x16_t ql_lo = vld1q_u8(ql + l0);
+                const uint8x16_t ql_hi = vld1q_u8(ql + l0 + 32);
+                const uint8x16_t qh_v = vld1q_u8(qh + l0);
+                const float s1 = dot16(pack6(ql_lo, vandq_u8(qh_v, mask3)), xb + base + l0);
+                const float s2 = dot16(pack6(ql_hi, vandq_u8(vshrq_n_u8(qh_v, 2), mask3)), xb + base + l0 + 32);
+                const float s3 =
+                    dot16(pack6(vshrq_n_u8(ql_lo, 4), vandq_u8(vshrq_n_u8(qh_v, 4), mask3)), xb + base + l0 + 64);
+                const float s4 =
+                    dot16(pack6(vshrq_n_u8(ql_hi, 4), vandq_u8(vshrq_n_u8(qh_v, 6), mask3)), xb + base + l0 + 96);
+                acc += d * (static_cast<float>(sc[l0 / 16 + 0]) * s1 + static_cast<float>(sc[l0 / 16 + 2]) * s2 +
+                            static_cast<float>(sc[l0 / 16 + 4]) * s3 + static_cast<float>(sc[l0 / 16 + 6]) * s4);
+            }
+            ql += 64;
+            qh += 32;
+            sc += 8;
+        }
+#else
         for (int chunk = 0; chunk < 2; ++chunk) {
             for (int l = 0; l < 32; ++l) {
                 const int is = l / 16;
@@ -614,6 +667,7 @@ float dot_q6_K(const void* row, const float* x, uint64_t n) {
             qh += 32;
             sc += 8;
         }
+#endif
     }
     return acc;
 }
@@ -640,6 +694,239 @@ DotFn dot_for(gguf::TensorType type) {
 }
 
 }  // namespace
+
+// -------------------------------------------------- int8 activation kernels
+// Activations arrive as one fp32 scale per 32 values plus int8 mantissas. The
+// products stay exact in int16 (127 * 127 < 32767) and accumulate in int32, so
+// the only rounding left is the per-block scale multiply.
+
+float dot_q8_0_q8(const void* row, const int8_t* qx, const float* dx, uint64_t n) {
+    const BlockQ8_0* blocks = static_cast<const BlockQ8_0*>(row);
+    const uint64_t nb = n / 32;
+    float acc = 0.0f;
+    for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 2 < nb) {
+            TN_PREFETCH(&blocks[b + 2]);
+            TN_PREFETCH(qx + (b + 2) * 32);
+        }
+        const int8_t* qb = qx + b * 32;
+        int32_t isum = 0;
+#if TN_HAVE_NEON && defined(__aarch64__)
+        int32x4_t a0 = vdupq_n_s32(0), a1 = vdupq_n_s32(0);
+        for (int j = 0; j < 32; j += 16) {
+            const int8x16_t w = vld1q_s8(blocks[b].qs + j);
+            const int8x16_t xa = vld1q_s8(qb + j);
+            a0 = vpadalq_s16(a0, vmulq_s16(vmovl_s8(vget_low_s8(w)), vmovl_s8(vget_low_s8(xa))));
+            a1 = vpadalq_s16(a1, vmulq_s16(vmovl_s8(vget_high_s8(w)), vmovl_s8(vget_high_s8(xa))));
+        }
+        isum = vaddvq_s32(vaddq_s32(a0, a1));
+#else
+        for (int j = 0; j < 32; ++j) isum += static_cast<int32_t>(blocks[b].qs[j]) * static_cast<int32_t>(qb[j]);
+#endif
+        acc += fp16_to_fp32(blocks[b].d) * dx[b] * static_cast<float>(isum);
+    }
+    return acc;
+}
+
+float dot_q4_0_q8(const void* row, const int8_t* qx, const float* dx, uint64_t n) {
+    const BlockQ4_0* blocks = static_cast<const BlockQ4_0*>(row);
+    const uint64_t nb = n / 32;
+    float acc = 0.0f;
+    for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 2 < nb) {
+            TN_PREFETCH(&blocks[b + 2]);
+            TN_PREFETCH(qx + (b + 2) * 32);
+        }
+        const int8_t* qb = qx + b * 32;
+        int32_t isum = 0;
+#if TN_HAVE_NEON && defined(__aarch64__)
+        const uint8x16_t qv = vld1q_u8(blocks[b].qs);
+        const uint8x16_t lo = vandq_u8(qv, vdupq_n_u8(0x0F));
+        const uint8x16_t hi = vshrq_n_u8(qv, 4);
+        const int16x8_t bias = vdupq_n_s16(8);
+        const int16x8_t lo0 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(lo))), bias);
+        const int16x8_t lo1 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(lo))), bias);
+        const int16x8_t hi0 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(hi))), bias);
+        const int16x8_t hi1 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(hi))), bias);
+        const int8x16_t xlo = vld1q_s8(qb);
+        const int8x16_t xhi = vld1q_s8(qb + 16);
+        int32x4_t a0 = vdupq_n_s32(0), a1 = vdupq_n_s32(0);
+        a0 = vpadalq_s16(a0, vmulq_s16(lo0, vmovl_s8(vget_low_s8(xlo))));
+        a0 = vpadalq_s16(a0, vmulq_s16(lo1, vmovl_s8(vget_high_s8(xlo))));
+        a1 = vpadalq_s16(a1, vmulq_s16(hi0, vmovl_s8(vget_low_s8(xhi))));
+        a1 = vpadalq_s16(a1, vmulq_s16(hi1, vmovl_s8(vget_high_s8(xhi))));
+        isum = vaddvq_s32(vaddq_s32(a0, a1));
+#else
+        for (int j = 0; j < 16; ++j) {
+            const int lo = static_cast<int>(blocks[b].qs[j] & 0x0Fu) - 8;
+            const int hi = static_cast<int>(blocks[b].qs[j] >> 4) - 8;
+            isum += lo * static_cast<int32_t>(qb[j]) + hi * static_cast<int32_t>(qb[j + 16]);
+        }
+#endif
+        acc += fp16_to_fp32(blocks[b].d) * dx[b] * static_cast<float>(isum);
+    }
+    return acc;
+}
+
+float dot_q4_K_q8(const void* row, const int8_t* qx, const float* dx, uint64_t n) {
+    const BlockQ4_K* blocks = static_cast<const BlockQ4_K*>(row);
+    const uint64_t nb = n / 256;
+    float acc = 0.0f;
+    for (uint64_t b = 0; b < nb; ++b) {
+        if (b + 1 < nb) {
+            TN_PREFETCH(&blocks[b + 1]);
+            TN_PREFETCH(qx + (b + 1) * 256);
+        }
+        const BlockQ4_K& blk = blocks[b];
+        const float d = fp16_to_fp32(blk.d);
+        const float dmin = fp16_to_fp32(blk.dmin);
+        const uint8_t* q = blk.qs;
+        const int8_t* xb = qx + b * 256;
+        const float* db = dx + b * 8;  // one activation scale per 32 values
+        int is = 0;
+        for (int off = 0; off < 256; off += 64) {
+            uint8_t sc0, m0, sc1, m1;
+            get_scale_min_k4(is + 0, blk.scales, sc0, m0);
+            get_scale_min_k4(is + 1, blk.scales, sc1, m1);
+            const int8_t* x0 = xb + off;
+            const int8_t* x1 = x0 + 32;
+            int32_t s0 = 0, s1 = 0, sx0 = 0, sx1 = 0;
+#if TN_HAVE_NEON && defined(__aarch64__)
+            const uint8x16_t qa = vld1q_u8(q);
+            const uint8x16_t qb2 = vld1q_u8(q + 16);
+            const uint8x16_t mask15 = vdupq_n_u8(0x0F);
+            const int16x8_t a0 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vandq_u8(qa, mask15))));
+            const int16x8_t a1 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(vandq_u8(qa, mask15))));
+            const int16x8_t a2 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vandq_u8(qb2, mask15))));
+            const int16x8_t a3 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(vandq_u8(qb2, mask15))));
+            const int16x8_t c0 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vshrq_n_u8(qa, 4))));
+            const int16x8_t c1 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(vshrq_n_u8(qa, 4))));
+            const int16x8_t c2 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vshrq_n_u8(qb2, 4))));
+            const int16x8_t c3 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(vshrq_n_u8(qb2, 4))));
+            const int8x16_t x00 = vld1q_s8(x0);
+            const int8x16_t x01 = vld1q_s8(x0 + 16);
+            const int8x16_t x10 = vld1q_s8(x1);
+            const int8x16_t x11 = vld1q_s8(x1 + 16);
+            int32x4_t is0 = vdupq_n_s32(0), is1 = vdupq_n_s32(0);
+            is0 = vpadalq_s16(is0, vmulq_s16(a0, vmovl_s8(vget_low_s8(x00))));
+            is0 = vpadalq_s16(is0, vmulq_s16(a1, vmovl_s8(vget_high_s8(x00))));
+            is0 = vpadalq_s16(is0, vmulq_s16(a2, vmovl_s8(vget_low_s8(x01))));
+            is0 = vpadalq_s16(is0, vmulq_s16(a3, vmovl_s8(vget_high_s8(x01))));
+            is1 = vpadalq_s16(is1, vmulq_s16(c0, vmovl_s8(vget_low_s8(x10))));
+            is1 = vpadalq_s16(is1, vmulq_s16(c1, vmovl_s8(vget_high_s8(x10))));
+            is1 = vpadalq_s16(is1, vmulq_s16(c2, vmovl_s8(vget_low_s8(x11))));
+            is1 = vpadalq_s16(is1, vmulq_s16(c3, vmovl_s8(vget_high_s8(x11))));
+            s0 = vaddvq_s32(is0);
+            s1 = vaddvq_s32(is1);
+            sx0 = static_cast<int32_t>(vaddlvq_s8(x00)) + static_cast<int32_t>(vaddlvq_s8(x01));
+            sx1 = static_cast<int32_t>(vaddlvq_s8(x10)) + static_cast<int32_t>(vaddlvq_s8(x11));
+#else
+            for (int l = 0; l < 32; ++l) {
+                s0 += static_cast<int32_t>(q[l] & 0x0F) * static_cast<int32_t>(x0[l]);
+                s1 += static_cast<int32_t>(q[l] >> 4) * static_cast<int32_t>(x1[l]);
+                sx0 += static_cast<int32_t>(x0[l]);
+                sx1 += static_cast<int32_t>(x1[l]);
+            }
+#endif
+            const float da0 = db[off / 32];
+            const float da1 = db[off / 32 + 1];
+            acc += (d * static_cast<float>(sc0) * static_cast<float>(s0) -
+                    dmin * static_cast<float>(m0) * static_cast<float>(sx0)) * da0;
+            acc += (d * static_cast<float>(sc1) * static_cast<float>(s1) -
+                    dmin * static_cast<float>(m1) * static_cast<float>(sx1)) * da1;
+            q += 32;
+            is += 2;
+        }
+    }
+    return acc;
+}
+
+bool supports_int8_activation(gguf::TensorType type) {
+    return type == gguf::TensorType::Q8_0 || type == gguf::TensorType::Q4_0 ||
+           type == gguf::TensorType::Q4_K;
+}
+
+uint64_t activation_scale_count(uint64_t n_in) {
+    return (n_in > 0 && n_in % kActivationBlock == 0) ? n_in / kActivationBlock : 0;
+}
+
+void quantize_activation_q8_0(const float* x, uint64_t n, int8_t* qx, float* dx) {
+    const uint64_t nb = n / kActivationBlock;
+    for (uint64_t b = 0; b < nb; ++b) {
+        const float* xb = x + b * kActivationBlock;
+        int8_t* qb = qx + b * kActivationBlock;
+        float amax = 0.0f;
+        for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(xb[j]));
+        const float d = amax > 0.0f ? amax / 127.0f : 1.0f;
+        const float inv = 1.0f / d;
+        dx[b] = d;
+#if TN_HAVE_NEON && defined(__aarch64__)
+        const float32x4_t vinv = vdupq_n_f32(inv);
+        for (int j = 0; j < 32; j += 8) {
+            const int32x4_t i0 = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xb + j), vinv));
+            const int32x4_t i1 = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xb + j + 4), vinv));
+            vst1_s8(qb + j, vqmovn_s16(vcombine_s16(vqmovn_s32(i0), vqmovn_s32(i1))));
+        }
+#else
+        for (int j = 0; j < 32; ++j) {
+            const long q = std::lround(xb[j] * inv);
+            qb[j] = static_cast<int8_t>(std::clamp<long>(q, -127, 127));
+        }
+#endif
+    }
+}
+
+bool matvec_int8_activation(ThreadPool& pool, gguf::TensorType type, const void* weights, const float* x,
+                            int8_t* qx, float* dx, float* y, uint64_t n_out, uint64_t n_in) {
+    using Int8DotFn = float (*)(const void*, const int8_t*, const float*, uint64_t);
+    Int8DotFn fn = nullptr;
+    switch (type) {
+        case gguf::TensorType::Q8_0: fn = dot_q8_0_q8; break;
+        case gguf::TensorType::Q4_0: fn = dot_q4_0_q8; break;
+        case gguf::TensorType::Q4_K: fn = dot_q4_K_q8; break;
+        default: return false;
+    }
+    if (!weights || !x || !qx || !dx || !y) return false;
+    if (n_in == 0 || n_in % kActivationBlock != 0) return false;
+    const uint64_t rb = row_bytes(type, n_in);
+    if (rb == 0) return false;
+    quantize_activation_q8_0(x, n_in, qx, dx);
+    const uint8_t* base = static_cast<const uint8_t*>(weights);
+    if (n_out < 4) {
+        for (uint64_t row = 0; row < n_out; ++row) y[row] = fn(base + row * rb, qx, dx, n_in);
+        return true;
+    }
+    pool.parallel_for(static_cast<int64_t>(n_out), [&](int64_t begin, int64_t end) {
+        for (int64_t row = begin; row < end; ++row) {
+            y[row] = fn(base + static_cast<uint64_t>(row) * rb, qx, dx, n_in);
+        }
+    });
+    return true;
+}
+
+// -------------------------------------------------- fused elementwise kernels
+
+void rmsnorm_f32(const float* x, const float* w, float* out, uint32_t n, float eps, bool add_one) {
+    if (n == 0) return;
+    double sum = 0.0;
+    for (uint32_t i = 0; i < n; ++i) sum += static_cast<double>(x[i]) * x[i];
+    const float scale = static_cast<float>(1.0 / std::sqrt(sum / static_cast<double>(n) + eps));
+    if (add_one) {
+        for (uint32_t i = 0; i < n; ++i) out[i] = x[i] * scale * (1.0f + w[i]);
+    } else {
+        for (uint32_t i = 0; i < n; ++i) out[i] = x[i] * scale * w[i];
+    }
+}
+
+void swiglu_f32(const float* gate, const float* up, float* dst, uint32_t n) {
+    // Exact libm exp: newlib has no vector expf, so this keeps the reference
+    // numerics identical to the previous separate silu + multiply loop.
+    for (uint32_t i = 0; i < n; ++i) dst[i] = gate[i] / (1.0f + std::exp(-gate[i])) * up[i];
+}
+
+void swiglu_f32_fast(const float* gate, const float* up, float* dst, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) dst[i] = fast_siluf(gate[i]) * up[i];
+}
 
 bool type_supported(gguf::TensorType type) { return dot_for(type) != nullptr; }
 

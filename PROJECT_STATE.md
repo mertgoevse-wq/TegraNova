@@ -20,7 +20,31 @@ The [Switch ZIP](dist/TegraNova-Switch-v0.1.0.zip) packages one NRO including Di
 [SHA256SUMS](dist/SHA256SUMS) records the current checksums. The Windows build produces the CLI
 and test runner under `build/host/Release`.
 
-## Current cycle
+## Current cycle — 2026-12-09 CPU wave 2
+
+- Added **online int8 activation matvec, fused RMSNorm/SwiGLU, NEON Q3_K/Q6_K and pinned
+  256 KiB workers** (`include/tn/quant.hpp`, `src/backends/cpu/quant.cpp`,
+  `src/engines/llm/engine.cpp`, `include/tn/thread_pool.hpp`, `src/runtime/thread_pool.cpp`,
+  `tests/test_quant_wave2.cpp`):
+  - `quant::quantize_activation_q8_0` (32-value blocks, one fp32 scale) and fused
+    `dot_q8_0_q8`/`dot_q4_0_q8`/`dot_q4_K_q8`, with a portable int32 path and ARMv8 NEON paths.
+    The engine uses them only with `--int8-activations` (default off) and keeps fp32 activations
+    for other tensor types or rows that are not a multiple of 32.
+  - Fused `quant::rmsnorm_f32` (one pass, in-place safe) and `quant::swiglu_f32` replace the
+    per-element transformer loops; `quant::swiglu_f32_fast` is tested but not wired.
+  - NEON `dot_q3_K` and `dot_q6_K` paths added; only the scalar Q6_K path runs on the host.
+  - Horizon `ThreadPool` workers get 256 KiB stacks and an explicit single-core mask on cores
+    0-2 (`svcSetThreadCoreMask(worker->thread.handle, core, 1ull << core)`); core 3 stays free
+    for Horizon system/applet work.
+- Host build: MSVC 2022, zero errors. **211 tests, 7955 checks, 0 failures** (`tn_tests.exe`),
+  including a Q8_0 tiny-model check that int8 activations keep the fp32 argmax and stay within
+  2% of the logit scale.
+- Cross-compile: `dist/switch/TegraNova.nro` **3,449,998 bytes**, SHA-256
+  `ae66008c6c284166a701d809aece64d474c2ca845db613e841d1785bec2d8b9e`, devkitA64 GCC 16.1.0,
+  **0 errors and 0 warnings**. Not run on hardware: NEON execution and core pinning are
+  `CROSS_COMPILED` only.
+
+## Earlier cycle — 3-Tier Hybrid CPU/GPU/RAM Execution, Quantized KV Cache & AOT Model Compiler
 
 - Added **3-Tier Hybrid CPU/GPU/RAM Execution, Quantized KV Cache & AOT Model Compiler** (`include/tn/engine.hpp`,
   `include/tn/hybrid.hpp`, `include/tn/model_compiler.hpp`, `src/engines/llm/engine.cpp`,

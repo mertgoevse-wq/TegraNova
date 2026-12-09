@@ -39,6 +39,37 @@ bool matvec_parallel(ThreadPool& pool, gguf::TensorType type, const void* weight
 // Scalar reference implementation used to validate the NEON path in tests.
 float row_dot_scalar(gguf::TensorType type, const void* row, const float* x, uint64_t n_in);
 
+// --- Online int8 activation quantisation ----------------------------------
+// Activations are quantised once per matvec call into 32-value blocks with one
+// fp32 scale each (the llama.cpp Q8_0 x Q8_0 scheme). The weight rows then run
+// as integer MACs: `vpadalq_s16`/`vmlal_s16` on ARMv8.0 NEON, plain int32 on
+// portable builds. This is the standard quantised-activation path, not a lossy
+// shortcut invented here: the error is bounded by one half step per block.
+constexpr uint64_t kActivationBlock = 32;
+bool supports_int8_activation(gguf::TensorType type);
+// Returns n_in / 32, or 0 when n_in is not a multiple of the block size.
+uint64_t activation_scale_count(uint64_t n_in);
+void quantize_activation_q8_0(const float* x, uint64_t n, int8_t* qx, float* dx);
+
+// Fused int8 x int8 dot against one quantised weight row. `dx` holds n/32 scales.
+float dot_q8_0_q8(const void* row, const int8_t* qx, const float* dx, uint64_t n);
+float dot_q4_0_q8(const void* row, const int8_t* qx, const float* dx, uint64_t n);
+float dot_q4_K_q8(const void* row, const int8_t* qx, const float* dx, uint64_t n);
+
+// Quantises x into (qx, dx) and runs the fused integer matvec across the pool.
+// `qx` needs n_in values, `dx` needs activation_scale_count(n_in). Returns false
+// for unsupported types or row widths that are not a multiple of 32.
+bool matvec_int8_activation(ThreadPool& pool, gguf::TensorType type, const void* weights, const float* x,
+                            int8_t* qx, float* dx, float* y, uint64_t n_out, uint64_t n_in);
+
+// --- Fused elementwise kernels --------------------------------------------
+// RMSNorm in one pass; safe when out == x (qk_norm normalises in place).
+void rmsnorm_f32(const float* x, const float* w, float* out, uint32_t n, float eps, bool add_one);
+// SwiGLU activation fused with the gate multiply: dst = silu(gate) * up.
+void swiglu_f32(const float* gate, const float* up, float* dst, uint32_t n);
+// Same with the range-reduced polynomial exp (ARMv8 hot loop, ~1e-3 accurate).
+void swiglu_f32_fast(const float* gate, const float* up, float* dst, uint32_t n);
+
 // Kernel self-identification for diagnostics/benchmarks.
 const char* active_kernel_isa();
 

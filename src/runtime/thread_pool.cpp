@@ -70,15 +70,22 @@ void ThreadPool::set_concurrency(unsigned threads) {
     }
 #ifdef __SWITCH__
     // The calling thread participates. Start one worker per other allowed core.
+    // Core 3 is Horizon's system/applet core: workers stay on 0..2 so an
+    // applet-mode launch cannot starve the OS. The 256 KiB stack covers the
+    // recursive GGUF/JSON parsers and the TLS handshake path.
     const auto mask = horizon_allowed_core_mask();
     const auto caller_core = svcGetCurrentProcessorNumber();
-    for (unsigned core = 0; core < 4 && concurrency() < threads; ++core) {
+    for (unsigned core = 0; core <= kMaxPinnedCore && concurrency() < threads; ++core) {
         if (core == caller_core || (mask & (1ull << core)) == 0) continue;
         auto worker = std::make_unique<Worker>();
         worker->pool = this;
         worker->index = static_cast<unsigned>(workers_.size());
-        if (R_FAILED(threadCreate(&worker->thread, Worker::entry, worker.get(), nullptr, 64 * 1024, 0x2C, core)))
+        if (R_FAILED(threadCreate(&worker->thread, Worker::entry, worker.get(), nullptr, kWorkerStackBytes, 0x2C,
+                                  static_cast<int>(core))))
             continue;
+        // threadCreate already records the preferred core; the explicit mask
+        // keeps the worker on that single core if the scheduler migrates it.
+        svcSetThreadCoreMask(worker->thread.handle, core, 1ull << core);
         if (R_FAILED(threadStart(&worker->thread))) {
             threadClose(&worker->thread);
             continue;

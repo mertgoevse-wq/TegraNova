@@ -6,6 +6,22 @@ from tested behaviour.
 
 ## [Unreleased] — 2026-12-09
 
+### CPU Wave 2: int8 Activation Matvec, Fused RMSNorm/SwiGLU & Pinned Workers
+
+- Added **online int8 activation quantisation** (`include/tn/quant.hpp`,
+  `src/backends/cpu/quant.cpp`, `src/engines/llm/engine.cpp`, `tools/cli/main.cpp`):
+  `quantize_activation_q8_0` with 32-value blocks and one fp32 scale, fused
+  `dot_q8_0_q8`/`dot_q4_0_q8`/`dot_q4_K_q8` with portable int32 and ARMv8 NEON paths, and engine
+  dispatch behind `--int8-activations` (default off). Other tensor types and rows that are not a
+  multiple of 32 keep the fp32 activation path.
+- Added fused **RMSNorm and SwiGLU** kernels (`quant::rmsnorm_f32`, `quant::swiglu_f32`,
+  `quant::swiglu_f32_fast`); the engine now uses the first two. Added NEON `dot_q3_K`/`dot_q6_K`.
+- Horizon `ThreadPool` workers now use 256 KiB stacks and are pinned to cores 0-2 through
+  `svcSetThreadCoreMask(worker->thread.handle, core, 1ull << core)`.
+- Evidence: `HOST_TESTED` **211 tests, 7955 checks, 0 failures**; `CROSS_COMPILED`
+  `TegraNova.nro` **3,449,998 bytes**, **0 warnings**. NEON execution and int8 speed are not
+  measured; the console run remains pending.
+
 ### 3-Tier Hybrid CPU/GPU/RAM Execution, Quantized KV Cache & AOT Model Compiler
 
 - Added **Low-Hardware 3-Tier Hybrid CPU/GPU/RAM Engine** (`include/tn/engine.hpp`,

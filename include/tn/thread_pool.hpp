@@ -26,6 +26,12 @@ public:
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
 
+    // Horizon workers get 256 KiB each: the recursive GGUF/JSON parsers and the
+    // HTTP/TLS paths need more than the libnx default 64 KiB. Core 3 is left to
+    // Horizon's system/applet work, so workers are pinned to cores 0..2.
+    static constexpr unsigned kWorkerStackBytes = 256u * 1024u;
+    static constexpr unsigned kMaxPinnedCore = 2;
+
     unsigned concurrency() const { return static_cast<unsigned>(workers_.size()) + 1; }
     void set_concurrency(unsigned threads);  // 0 = detect, clamped to [1,16]
     static unsigned detect_cores();

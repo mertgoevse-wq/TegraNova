@@ -37,8 +37,6 @@ void softmax_inplace(float* x, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) x[i] *= inv;
 }
 
-float silu(float x) { return x / (1.0f + std::exp(-x)); }
-
 float gelu_tanh(float x) {
     constexpr float kSqrt2OverPi = 0.7978845608f;
     return 0.5f * x * (1.0f + std::tanh(kSqrt2OverPi * (x + 0.044715f * x * x * x)));
@@ -445,8 +443,12 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     engine->gpu_layers_ = options.gpu_layers;
     engine->hybrid_gpu_split_ = options.hybrid_gpu_split;
     engine->ffn_sparsity_threshold_ = options.ffn_sparsity_threshold;
+    engine->int8_activations_ = options.int8_activations;
     engine->matvec_accelerator_ = options.matvec_accelerator;
     info.warnings.push_back("cpu threads: " + std::to_string(engine->pool_.concurrency()));
+    if (options.int8_activations) {
+        info.warnings.push_back("activations: int8 q8 blocks (Q8_0/Q4_0/Q4_K weight rows)");
+    }
     if (options.kv_quant != KvQuant::Fp32) {
         info.warnings.push_back(std::string("kv cache: ") + kv_quant_name(options.kv_quant));
     }
@@ -557,6 +559,13 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
         engine->moe_sub_.assign(info.n_embd, 0.0f);
     }
     engine->attn_scores_.assign(static_cast<size_t>(info.n_head) * ctx, 0.0f);
+    // int8 activation scratch covers every matvec input width in the model.
+    const uint64_t int8_cols = std::max<uint64_t>({static_cast<uint64_t>(info.n_embd),
+                                                   static_cast<uint64_t>(ff_scratch),
+                                                   static_cast<uint64_t>(info.n_head) * hd,
+                                                   static_cast<uint64_t>(info.n_head_kv) * hd});
+    engine->act_q8_.assign(static_cast<size_t>(int8_cols), 0);
+    engine->act_q8_scale_.assign(static_cast<size_t>(int8_cols / quant::kActivationBlock + 1), 0.0f);
     engine->logits_.assign(info.n_vocab, 0.0f);
     const size_t kv_elems = static_cast<size_t>(info.n_layer) * ctx * info.n_head_kv * hd;
     const size_t kv_heads_total = static_cast<size_t>(info.n_layer) * ctx * info.n_head_kv;
@@ -968,6 +977,12 @@ void Engine::matvec(const TensorRef& w, const float* x, float* y, const char* wh
         }
     }
     cpu_matvec_calls_.fetch_add(1, std::memory_order_relaxed);
+    if (int8_activations_ && !act_q8_.empty() && w.cols <= act_q8_.size() &&
+        quant::matvec_int8_activation(pool_, w.type, w.data, x, act_q8_.data(), act_q8_scale_.data(), y, w.rows,
+                                      w.cols)) {
+        ++int8_matvec_calls_;
+        return;
+    }
     if (!quant::matvec_parallel(pool_, w.type, w.data, x, y, w.rows, w.cols)) {
         TN_ERROR("engine", "matvec failed for %s (type %s)", what, gguf::tensor_type_name(w.type));
         std::fill(y, y + w.rows, 0.0f);
@@ -986,14 +1001,8 @@ VoidResult Engine::embed_row(int32_t token, float* out) const {
 }
 
 void Engine::rmsnorm(const float* x, const float* w, float* out, uint32_t n) const {
-    double sum = 0.0;
-    for (uint32_t i = 0; i < n; ++i) sum += static_cast<double>(x[i]) * x[i];
-    const float scale = static_cast<float>(1.0 / std::sqrt(sum / n + info_.rms_eps));
-    if (info_.norm_add_one) {
-        for (uint32_t i = 0; i < n; ++i) out[i] = x[i] * scale * (1.0f + w[i]);
-    } else {
-        for (uint32_t i = 0; i < n; ++i) out[i] = x[i] * scale * w[i];
-    }
+    // Shared kernel: one pass, safe in place (qk_norm rewrites q/k per head).
+    quant::rmsnorm_f32(x, w, out, n, static_cast<float>(info_.rms_eps), info_.norm_add_one);
 }
 
 void Engine::rope(float* q, float* k, uint32_t pos) const {
@@ -1216,10 +1225,20 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
             // --- feed forward (Dense SwiGLU/GeGLU, Phi-3 fused, or Sparse top-k MoE)
             rmsnorm(x_.data(), reinterpret_cast<const float*>(layer.ffn_norm.data), hb_.data(), n_embd);
             auto activate_ffn = [&](uint32_t width) {
-                for (uint32_t i = 0; i < width; ++i) {
-                    const float g = info_.use_gelu ? gelu_tanh(gate_[i]) : silu(gate_[i]);
-                    const float act = g * up_[i];
-                    ff_[i] = (ffn_sparsity_threshold_ > 0.0f && std::fabs(act) < ffn_sparsity_threshold_) ? 0.0f : act;
+                if (info_.use_gelu) {
+                    for (uint32_t i = 0; i < width; ++i) {
+                        const float act = gelu_tanh(gate_[i]) * up_[i];
+                        ff_[i] = (ffn_sparsity_threshold_ > 0.0f && std::fabs(act) < ffn_sparsity_threshold_) ? 0.0f
+                                                                                                          : act;
+                    }
+                    return;
+                }
+                // Fused SwiGLU: one pass over gate/up instead of two loops.
+                quant::swiglu_f32(gate_.data(), up_.data(), ff_.data(), width);
+                if (ffn_sparsity_threshold_ > 0.0f) {
+                    for (uint32_t i = 0; i < width; ++i) {
+                        if (std::fabs(ff_[i]) < ffn_sparsity_threshold_) ff_[i] = 0.0f;
+                    }
                 }
             };
             if (info_.expert_count > 0 && layer.ffn_gate_inp.present()) {

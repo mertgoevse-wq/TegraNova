@@ -2,7 +2,7 @@
   "schema": "tegranova.task-ledger/1",
   "project": "TegraNova AI Studio",
   "version": "0.1.0",
-  "updated": "2026-12-08",
+  "updated": "2026-12-09",
   "evidence_levels": [
     "RESEARCHED",
     "IMPLEMENTED",
@@ -435,10 +435,11 @@
         "tests/test_hub.cpp",
         "tests/test_download.cpp",
         "tests/test_api.cpp",
-        "tests/test_ui.cpp"
+        "tests/test_ui.cpp",
+        "tests/test_quant_wave2.cpp"
       ],
       "verified_by": [
-        "69 tests, 708 checks, 0 failures (socket API, quant kernels, chat trim)"
+        "211 tests, 7955 checks, 0 failures (2026-12-09; socket API, quant kernels, int8/fused kernels, chat trim)"
       ],
       "blocked_by": [
         "no hardware tests",
@@ -853,6 +854,67 @@
       ],
       "blocked_by": ["Switch hardware unavailable"],
       "acceptance": "Compile a GGUF model via CLI or /compile into target GLSL/C++/WGSL shaders and run them on Switch uam/deko3d or a browser WebGPU host."
+    },
+    {
+      "id": "CPU-INT8-FUSED-KERNELS",
+      "title": "Online int8 activation matvec (Q8_0/Q4_0/Q4_K), fused RMSNorm/SwiGLU and opt-in engine dispatch",
+      "milestone": "M2",
+      "status": "HOST_TESTED",
+      "evidence": [
+        "include/tn/quant.hpp",
+        "include/tn/engine.hpp",
+        "src/backends/cpu/quant.cpp",
+        "src/engines/llm/engine.cpp",
+        "tools/cli/main.cpp",
+        "tests/test_quant_wave2.cpp",
+        "tests/tiny_model.hpp"
+      ],
+      "verified_by": [
+        "test_quant_wave2 (12 tests): 32-value activation block error bound, Q8_0/Q4_0/Q4_K int8 dot parity against reconstructed activations, unaligned-row rejection, serial-vs-parallel equality, fused RMSNorm (incl. in-place) and SwiGLU against scalar references, Q6_K scalar dequant/dot parity",
+        "Q8_0 tiny-model engine run: --int8-activations logits keep the fp32 argmax and stay within 2% of the logit scale",
+        "211 host tests, 7955 checks, 0 failures (MSVC Release)"
+      ],
+      "blocked_by": [
+        "no ARM64 execution or console run",
+        "no Switch UI toggle for --int8-activations",
+        "no int8-vs-fp32 tok/s measurement"
+      ],
+      "acceptance": "Measure int8 against fp32 tok/s on a console, verify logit drift, then expose the toggle in Settings."
+    },
+    {
+      "id": "NEON-KQUANT-Q3-Q6",
+      "title": "ARMv8 NEON dot kernels for Q3_K and Q6_K",
+      "milestone": "M2",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "src/backends/cpu/quant.cpp",
+        "tests/test_quant_wave2.cpp",
+        "dist/switch/TegraNova.nro"
+      ],
+      "verified_by": [
+        "Q6_K scalar dequant and dot parity against an independent block decoder on host",
+        "devkitA64 GCC 16.1.0 NRO link (3,449,998 bytes, 0 warnings); NEON code paths are not executed by the host tests"
+      ],
+      "blocked_by": ["no ARM64 runner/qemu and no console hardware"],
+      "acceptance": "Run the NEON Q3_K/Q6_K paths under qemu-aarch64 or on a console and compare against the scalar rows."
+    },
+    {
+      "id": "THREAD-POOL-AFFINITY-STACKS",
+      "title": "Horizon worker stacks of 256 KiB and explicit core pinning to cores 0-2",
+      "milestone": "M1",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/thread_pool.hpp",
+        "src/runtime/thread_pool.cpp",
+        "tests/test_quant_wave2.cpp",
+        "dist/switch/TegraNova.nro"
+      ],
+      "verified_by": [
+        "host test of the policy constants (kWorkerStackBytes = 256 KiB, kMaxPinnedCore = 2) and parallel_for coverage",
+        "devkitA64 NRO link with svcSetThreadCoreMask(worker->thread.handle); the first build found the removed threadGetHandle symbol"
+      ],
+      "blocked_by": ["no console hardware to read back the mask or stack usage"],
+      "acceptance": "On a console, confirm each worker's mask is one core in 0..2 and its stack is 256 KiB."
     }
   ]
 }

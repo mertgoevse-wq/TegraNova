@@ -3,6 +3,27 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
+## 2026-12-09 CPU wave 2 — int8 activations, fused kernels, NEON Q3_K/Q6_K & thread-pool policy
+
+- MSVC Release passed **211 tests, 7955 checks, 0 failures** (`tn_tests.exe`); the previous
+  recorded run was 199 tests, 6766 checks.
+  - `tests/test_quant_wave2.cpp` (12 tests): 32-value block activation quantisation error bound,
+    Q8_0/Q4_0/Q4_K int8 dot parity against independently reconstructed activation vectors,
+    unaligned-row rejection, serial-vs-parallel equality, fused `quant::rmsnorm_f32` (including
+    in-place qk_norm), `quant::swiglu_f32` and `quant::swiglu_f32_fast` against scalar
+    references, Q6_K dequant/dot parity, and a Q8_0 tiny-model engine comparison where
+    `--int8-activations` keeps the fp32 argmax and stays within 2% of the logit scale.
+- Clean WSL2 devkitA64 GCC 16.1.0 cross-compile from a new space-free copy in `/tmp/tn_w2`
+  (`src`, `include`, `third_party`, `switch/app`):
+  - The first build failed with `threadGetHandle was not declared`; current libnx exposes the
+    handle as `worker->thread.handle`. Fixed and rebuilt.
+  - `TegraNova.nro` **3,449,998 bytes**, SHA-256
+    `ae66008c6c284166a701d809aece64d474c2ca845db613e841d1785bec2d8b9e`, **0 errors,
+    0 warnings**; copied to `dist/switch/TegraNova.nro`.
+- Evidence: the int8 activation kernels and fused elementwise kernels are `HOST_TESTED`; the
+  ARM64 NEON `dot_q3_K`/`dot_q6_K` paths and the core pinning are `CROSS_COMPILED` only. No
+  console run and no int8-vs-fp32 tok/s measurement.
+
 ## 2026-12-09 3-Tier Hybrid CPU/GPU/RAM Engine, Quantized KV & AOT Model Compiler
 
 - MSVC Release passed **172 tests, 3660 checks, 0 failures** (`tn_tests.exe`):

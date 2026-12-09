@@ -21,19 +21,19 @@ Status legend (strictly verified, never overstated):
 - [x] #4 FAT32 4-GiB check + Split-GGUF discovery (`is_fat32_oversize`, `discover_gguf_splits` in `src/core/safety.cpp`, `src/providers/download.cpp`)
 - [~] #5 Sleep-/Wake- & Dock-/Undock-Hooks (`on_applet_hook` registered via `appletHook` in `switch/app/source/main.cpp`)
 - [~] #6 Battery & thermal guard (`psmInitialize`/`psmGetBatteryChargePercentage` periodic thread cap <=2 at <=10%; note retail Horizon denies `tc` thermal service honestly)
-- [ ] #7 Explicit Horizon core affinity pinning (`svcSetThreadCoreMask` for worker pool on cores 0-2)
-- [ ] #8 Explicit libnx thread stack-size audit & bump (256 KiB+ for recursive parsers/HTTP threads)
+- [x] #7 Explicit Horizon core affinity pinning (`svcSetThreadCoreMask(worker->thread.handle, core, 1ull << core)` for workers pinned to cores 0-2 in `src/runtime/thread_pool.cpp`; policy constants host-tested, scheduler effect `CROSS_COMPILED` only)
+- [~] #8 Explicit libnx thread stack-size audit & bump (worker threads use a 256 KiB stack via `ThreadPool::kWorkerStackBytes` and `threadCreate`; host-tested policy constants; audit of the remaining app/HTTP threads not done)
 - [x] #9 Safe-Mode launch (`HidNpadButton_L` held at boot skips auto-load & plugin instructions in `switch/app/source/main.cpp`)
 - [x] #10 Graceful-OOM reserve headroom probe (`check_oom_headroom` in `src/core/safety.cpp`, guarded in `load_model`)
 
 ## 2. CPU-Inferenz, ARMv8 NEON & Quantisierungs-Speedups (11-20)
-- [~] #11 ARMv8 NEON K-quant kernels (`dot_q4_K` & new NEON FMA `dot_q5_K` added; `Q3_K`/`Q6_K` scalar + prefetch pending NEON intrinsic rewrite in `src/backends/cpu/quant.cpp`)
+- [~] #11 ARMv8 NEON K-quant kernels (`dot_q4_K`, `dot_q5_K`, `dot_q3_K` and `dot_q6_K` NEON paths in `src/backends/cpu/quant.cpp`; Q6_K scalar parity host-tested, NEON paths `CROSS_COMPILED` only because no ARM64 runner is available for execution tests)
 - [ ] #12 Batched prompt processing (multi-token GEMM prefill)
-- [ ] #13 Int8/`vmlal_s16` online activation quantization against `Q4_0`/`Q4_K`
+- [~] #13 Int8/`vmlal_s16` online activation quantization against `Q4_0`/`Q4_K` (opt-in `--int8-activations`; `quant::quantize_activation_q8_0` plus `dot_q8_0_q8`/`dot_q4_0_q8`/`dot_q4_K_q8`, engine dispatch host-tested for logit parity; no Switch UI toggle and no hardware speed measurement yet)
 - [ ] #14 64-byte aligned arena buffers for Cortex-A57 cache lines
 - [x] #15 Software prefetching (`TN_PREFETCH` / `__builtin_prefetch` in `Q8_0`, `Q4_0`, `Q3_K`, `Q5_K`, `Q6_K` loops in `src/backends/cpu/quant.cpp`)
 - [ ] #16 FlashAttention-style online softmax (avoid O(ctx) score buffer allocations)
-- [ ] #17 Fused NEON RMSNorm + Scale and SwiGLU kernels
+- [x] #17 Fused NEON RMSNorm + Scale and SwiGLU kernels (`quant::rmsnorm_f32`, `quant::swiglu_f32`, `quant::swiglu_f32_fast` in `src/backends/cpu/quant.cpp`; the engine uses the first two, the fast SwiGLU variant is tested but not wired; host-tested against scalar references)
 - [x] #18 `Q4_0` KV cache (`KvQuant::Q4_0` implemented end-to-end in `include/tn/engine.hpp`, `src/engines/llm/engine.cpp`, `src/memory/memory.cpp`, Settings cycle)
 - [x] #19 Fast `expf`/`siluf` approximation (`quant::fast_expf` & `quant::fast_siluf` in `include/tn/quant.hpp`, `src/backends/cpu/quant.cpp`)
 - [ ] #20 Zero-allocation token loop audit across decode step

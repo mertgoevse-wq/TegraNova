@@ -152,6 +152,10 @@ public:
         uint32_t max_resident_layers = 0;  // 0 = auto from hardware profile budget
         float hybrid_gpu_split = 1.0f;     // (0,1) splits each GPU layer rows between GPU and CPU pool
         float ffn_sparsity_threshold = 0.0f;
+        // Online int8 activation quantisation for Q8_0/Q4_0/Q4_K rows. Opt-in:
+        // llama.cpp ships this as the standard fast path, but it changes logits
+        // slightly, so a caller must ask for it explicitly.
+        bool int8_activations = false;
     };
 
     ~Engine();
@@ -168,6 +172,8 @@ public:
     uint32_t thread_count() const { return pool_.concurrency(); }
     uint32_t position() const { return pos_; }
     uint64_t memory_bytes() const;
+    // Number of matvec calls served by the int8 activation kernels since load.
+    uint64_t int8_matvec_calls() const { return int8_matvec_calls_; }
 
     void reset();
     void cancel();
@@ -267,6 +273,10 @@ private:
     uint32_t gpu_layers_ = 0;
     float hybrid_gpu_split_ = 1.0f;
     float ffn_sparsity_threshold_ = 0.0f;
+    bool int8_activations_ = false;
+    mutable std::vector<int8_t> act_q8_;
+    mutable std::vector<float> act_q8_scale_;
+    mutable uint64_t int8_matvec_calls_ = 0;
     MatvecAccelerator matvec_accelerator_;
     mutable std::atomic<uint64_t> gpu_matvec_calls_{0};
     mutable std::atomic<uint64_t> cpu_matvec_calls_{0};

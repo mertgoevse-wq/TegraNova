@@ -3,6 +3,16 @@
 Ordered, executable. Each item has an acceptance check. Do the first unblocked item; update this
 file and PROJECT_STATE.md when it is done.
 
+## CPU wave 2 follow-ups (2026-12-09)
+
+1. Measure the int8 activation path on a console: run the same prompt with and without
+   `--int8-activations`, record tok/s and logit drift, then decide whether to expose a Settings
+   toggle. Acceptance: paired numbers in TEST_REPORT.md.
+2. Audit the remaining libnx threads (app main, HTTP/download); record thread name, stack size and
+   owner. Acceptance: table in TEST_REPORT.md. This closes #8.
+3. Continue the roadmap at #12 (batched prefill), #16 (online softmax) and #20
+   (zero-allocation token loop). Acceptance: tests first, host suite green, NRO links.
+
 ## Single-NRO library acceptance
 
 - On a connected Switch, test the new multimodal studios and tools in `TegraNova.nro`:
