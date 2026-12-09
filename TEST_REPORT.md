@@ -3,6 +3,28 @@
 Everything below was actually executed on the development machine unless marked otherwise.
 Nothing was executed on Nintendo Switch hardware.
 
+## 2026-12-09 3-Tier Hybrid CPU/GPU/RAM Engine, Quantized KV & AOT Model Compiler
+
+- MSVC Release passed **172 tests, 3660 checks, 0 failures** (`tn_tests.exe`):
+  - `tests/test_hybrid_compiler.cpp` (7 tests): 3-tier 7B Switch/laptop streaming planner
+    (`ComputeMode::HybridStreaming`), AirLLM 1-layer RAM streaming logit parity (`<1e-5`),
+    `Fp16`/`Q8_0` KV cache compression & greedy argmax parity, cooperative CPU+GPU row-split
+    matvec + PowerInfer FFN threshold, lossless greedy Prompt-Lookup speculative decoding,
+    AOT compiler GLSL 430 / C++17 / WebGPU WGSL + HTML emission (`compile_model` tool #22 +
+    `/compile`), and `Q4_0`/`Q4_K` uint32 shader decoding parity against `quant::matvec_parallel`.
+- Host CLI smoke checks (`tegranova.exe`):
+  - `hybrid-plan -m build/cli_compile_smoke/tiny.gguf --mode hybrid_stream --switch --json`
+    and `compile -m build/cli_compile_smoke/tiny.gguf --target wgsl --switch` (emitted
+    `.wgsl`, `.html`, `_compiled_plan.json`, then removed temporary test GGUF artifacts).
+  - Regenerated EN + DE screenshots via `tegranova.exe ui --root testdata/sd --all` and
+    visually inspected `docs/screens/settings.png` & `docs/screens/de/settings.png`.
+- Clean WSL2 devkitA64 GCC 16.1.0 cross-compile (`make clean` + `make -j4` in `/tmp/tnbuild/switch/app`):
+  - `uam -s comp` compiled expanded 4-mode `switch/app/source/gpu_q8_matvec.comp` (`Q8_0`/`F32`/`Q4_0`/`Q4_K`)
+    into `gpu_q8_matvec.dksh`; ARM64 NEON `dot_q4_0`/`dot_q4_K` and all sources built cleanly with **0 errors and 0 warnings**.
+  - Built `TegraNova.nro` (**3,110,030 bytes**).
+- Packaged `dist/TegraNova-Switch-v0.1.0.zip` (**1,685,949 bytes**) via `scripts/package_switch.sh`,
+  and verified `dist/SHA256SUMS` (`OK` on both ZIP and NRO).
+
 ## 2026-12-08 Offline BM25 RAG, Multi-Step Workflows, Graphite Web Companion & Chat Compactor
 
 - MSVC Release passed **165 tests, 2293 checks, 0 failures** (`tn_tests.exe`):

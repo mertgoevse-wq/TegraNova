@@ -93,8 +93,15 @@ Dependency direction is strictly downward. The UI never links engine internals; 
   FP32 accumulation.
 - Sampling: greedy, temperature, top-k, top-p, repetition penalty, seed (`std::mt19937_64`).
 - Streaming callback per token; cancellation flag checked each layer and each generated token.
-- KV cache is a preallocated `[n_layer][ctx][n_kv_head][head_dim]` FP32 buffer; `context_full`
+- KV cache supports `Fp32`, `Fp16` (half memory), and per-head `Q8_0` (int8 + fp32 scale),
+  configured via `Engine::Options::kv_quant` (`Settings` `U/D` or `--kv-quant`); `context_full`
   ends generation with `done_reason: length`.
+- **3-tier layer streaming (`allow_layer_streaming` / `ComputeMode::HybridStreaming`)**: splits
+  layers across GPU, resident RAM, and one bounded SD/disk streaming buffer (`stream_layer_buf_`)
+  so models exceeding physical RAM remain executable.
+- **Cooperative split-matvec (`hybrid_gpu_split`) & lossless Prompt-Lookup**: splits matrix rows
+  between GPU compute and the CPU thread pool; optional SwiGLU activation gating and greedy
+  n-gram lookahead.
 - Unload frees the arena and resets stats; the model file is only read, never written.
 - LoRA: CPU adapter support exists in `tn::lora` (`lora.hpp`, `lora.cpp`): GGUF `lora_a`/
   `lora_b` parsing, architecture/alpha checks, both tensor orientations, and F32 overrides of the
@@ -104,10 +111,16 @@ Dependency direction is strictly downward. The UI never links engine internals; 
 ### 4.5 Quantisation (`src/backends/cpu/quant.cpp`)
 
 Implemented dequantisation + dot products: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K,
-Q6_K. Block layouts follow ggml's `block_q*` structures; `get_scale_min_k4` unpacks Q4_K scales
-exactly as ggml does. NEON (`vdotq_s32` is **not** used; only baseline `vmull/vmlaq` and
-`vcvt` halves) paths are compiled when `__ARM_NEON` is defined, which is true for the devkitA64
-A57 build; a portable loop is always available and unit-tested on x86.
+Q6_K (`src/backends/cpu/quant.cpp`). Block layouts follow ggml's `block_q*` structures; `get_scale_min_k4` unpacks Q4_K scales
+exactly as ggml does. Baseline ARMv8.0-A NEON (`vmull/vmlaq/vcvtq/vaddvq`) fast paths accelerate
+`F32`, `F16`, `Q8_0`, `Q4_0`, and `Q4_K` on AArch64; portable loops remain unit-tested on x86.
+
+### 4.6 Ahead-of-Time Model Compiler (`src/engines/llm/model_compiler.cpp`)
+
+Reads GGUF headers and tensor descriptors without loading weight tensors into RAM, runs
+`plan_hybrid_execution()`, and emits specialized **GLSL 430** (`uam`/Vulkan), **C++17**, or
+portable **WebGPU WGSL** + HTML runner artifacts alongside `_compiled_plan.json` for both Switch
+and laptops without a discrete CUDA GPU.
 
 `tests/test_quant.cpp` checks the fp16 conversion against an independent `ldexp` decoder for all
 65 536 bit patterns, and Q4_0/Q4_1/Q5_1/Q8_0 dequantisation and fused dots against values decoded directly

@@ -806,6 +806,53 @@
       ],
       "blocked_by": ["Switch hardware unavailable"],
       "acceptance": "Open http://<switch-ip>:11434/ui on a LAN browser, authenticate with the Switch Bearer token, and query RAG or trigger workflows."
+    },
+    {
+      "id": "HYBRID-3TIER-STREAMING-KVQ",
+      "title": "3-tier AirLLM/FlexGen GPU+RAM+Disk layer streaming, FP16/Q8_0 KV cache, KTransformers split-matvec & PowerInfer sparsity",
+      "milestone": "M4",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/engine.hpp",
+        "include/tn/hybrid.hpp",
+        "include/tn/memory.hpp",
+        "include/tn/config.hpp",
+        "src/engines/llm/engine.cpp",
+        "src/backends/cpu/backend_registry.cpp",
+        "src/backends/cpu/quant.cpp",
+        "src/memory/memory.cpp",
+        "switch/app/source/gpu_q8_matvec.comp",
+        "switch/app/source/gpu_probe.cpp",
+        "tests/test_hybrid_compiler.cpp"
+      ],
+      "verified_by": [
+        "test_hybrid_compiler: 3-tier 7B Switch/laptop streaming planner, AirLLM 1-layer RAM streaming parity (<1e-5), FP16/Q8_0 KV cache compression & argmax parity, cooperative CPU+GPU row-split matvec, lossless Prompt-Lookup speculative decoding, Q4_0/Q4_K shader math parity",
+        "devkitA64 GCC 16.1.0 NRO link (3,110,030 bytes, 0 warnings) + uam 4-mode Q8_0/Q4_0/Q4_K/F32 shader compile + ARM64 NEON Q4_0/Q4_K kernels"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Run oversized 3B/7B GGUF on Switch via Hybrid+Stream mode with Q8_0 KV cache and multi-quant Maxwell deko3d parity."
+    },
+    {
+      "id": "AOT-MODEL-COMPILER",
+      "title": "MLC-style ahead-of-time GGUF compiler to GLSL 430 (deko3d/Vulkan), C++17 native & WebGPU WGSL + HTML",
+      "milestone": "M3",
+      "status": "CROSS_COMPILED",
+      "evidence": [
+        "include/tn/model_compiler.hpp",
+        "src/engines/llm/model_compiler.cpp",
+        "src/tools/tool_registry.cpp",
+        "src/tools/agent_chat.cpp",
+        "tools/cli/main.cpp",
+        "docs/upstream-research.md",
+        "tests/test_hybrid_compiler.cpp"
+      ],
+      "verified_by": [
+        "test_hybrid_compiler (aot_model_compiler_emits_glsl_cpp_and_wgsl_targets): GLSL/C++/WGSL emission, compile_model tool (#22), /compile slash command",
+        "CLI smoke: tegranova hybrid-plan & tegranova compile --target wgsl --switch",
+        "Host suite 172 tests (3660 checks, 0 failures) + devkitA64 NRO link (3,110,030 bytes, 0 warnings)"
+      ],
+      "blocked_by": ["Switch hardware unavailable"],
+      "acceptance": "Compile a GGUF model via CLI or /compile into target GLSL/C++/WGSL shaders and run them on Switch uam/deko3d or a browser WebGPU host."
     }
   ]
 }

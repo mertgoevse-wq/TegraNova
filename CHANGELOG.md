@@ -4,6 +4,40 @@ All notable changes to TegraNova AI Studio. Format loosely follows Keep a Change
 semantic. Evidence levels are stated per entry because this project distinguishes compiled code
 from tested behaviour.
 
+## [Unreleased] — 2026-12-09
+
+### 3-Tier Hybrid CPU/GPU/RAM Execution, Quantized KV Cache & AOT Model Compiler
+
+- Added **Low-Hardware 3-Tier Hybrid CPU/GPU/RAM Engine** (`include/tn/engine.hpp`,
+  `include/tn/hybrid.hpp`, `src/engines/llm/engine.cpp`, `src/backends/cpu/backend_registry.cpp`,
+  `src/memory/memory.cpp`), adopting strategies from `lyogavin/airllm`, `FMInference/FlexGen`,
+  `kvcache-ai/ktransformers`, `Tiiny-AI/PowerInfer`, `ggml-org/llama.cpp`, `microsoft/BitNet`,
+  and `mlc-ai/mlc-llm` (`docs/upstream-research.md`):
+  - **AirLLM/FlexGen Layer Streaming**: `Engine::Options::allow_layer_streaming` + `ComputeMode::HybridStreaming`
+    (`Hybrid+Stream`) pins embeddings + resident layers fitting RAM/GPU budgets and streams
+    remaining `blk.<l>.*` layers on demand through a single bounded `stream_layer_buf_`.
+  - **Quantized KV Cache (`KvQuant`)**: selectable `Fp32`, `Fp16` (2x smaller), and `Q8_0`
+    (per-head int8 + fp32 scale, ~3.8x smaller) KV cache (`U/D` toggle in `Settings`, `--kv-quant` CLI).
+  - **Cooperative CPU+GPU Split-Matvec**: `Engine::Options::hybrid_gpu_split` divides matrix rows
+    between GPU compute (`matvec_accelerator_`) and CPU thread pool concurrently inside each layer.
+  - **Parallel Multi-Head Attention, ARM64 NEON Q4_0/Q4_K & PowerInfer Sparsity**: added ARMv8.0
+    NEON intrinsics for `dot_q4_0` / `dot_q4_K` (`src/backends/cpu/quant.cpp`), optional SwiGLU
+    sparsity thresholding (`ffn_sparsity_threshold`), and lossless greedy Prompt-Lookup speculative
+    prediction (`GenerationParams::speculative_lookup`).
+  - **Multi-Quant Maxwell deko3d Compute Shader (`switch/app/source/gpu_q8_matvec.comp`,
+    `switch/app/source/gpu_probe.cpp`)**: extended shader & `SwitchGpuAccelerator` with `Q4_0`,
+    `Q4_K`, `Q8_0`, and `F32` modes, runtime parity checks across all 3 quantized formats, and
+    automatic row-chunk tiling across 16 MiB (fallback 8 MiB) staging buffers.
+- Added **Ahead-of-Time Model Compiler (`include/tn/model_compiler.hpp`, `src/engines/llm/model_compiler.cpp`)**:
+  - Parses GGUF metadata & tensor descriptors without allocating weight tensors, lowering model
+    architecture + `HybridPlan` into specialized **GLSL 430** (`_matvec.comp`), **C++17** (`_runtime.cpp`),
+    or portable **WebGPU WGSL** (`_webgpu.wgsl` + `_webgpu.html`) + `_compiled_plan.json`.
+  - Wired into `compile_model` (`ToolRegistry` tool #22), `/compile` slash command, and
+    `tegranova compile` / `hybrid-plan` CLI subcommands.
+- Evidence: `HOST_TESTED` (**172 tests, 3660 checks, 0 failures** across MSVC Release
+  `tn_tests.exe`), `CROSS_COMPILED` (`TegraNova.nro` **3,110,030 bytes**, devkitA64 GCC 16.1.0
+  + `uam` 4-mode shader compile, **0 warnings**).
+
 ## [Unreleased] — 2026-12-08
 
 ### Offline BM25 RAG, Multi-Step Workflows, Graphite Web Companion UI & Context Compactor

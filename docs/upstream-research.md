@@ -205,3 +205,19 @@ and applied its `monochrome` + single brand accent discipline (`tells.md`, `trea
   hardware keycap pills (`A`, `B`, `X`, `Y`, `L`, `R`, `ZL`, `ZR`, `-`).
 - Enforced WCAG AA >= 4.5:1 relative-luminance contrast across all 4 themes (`midnight`,
   `aurora`, `paper`, `contrast`) with unit test verification in `tests/test_ui.cpp`.
+
+## 6. Low-Hardware Hybrid Execution & AOT Model Compilation Research (2026-12-09)
+
+Reviewed open-source low-RAM / edge / laptop-without-dGPU inference architectures on GitHub and
+ported compatible, exception-free C++17 strategies directly into TegraNova:
+
+| Repository | Adopted Strategy in TegraNova | Implementation |
+|---|---|---|
+| `lyogavin/airllm` | 3-tier layer streaming (`GPU + RAM + disk`) for models larger than physical RAM using one bounded layer buffer (`stream_layer_buf_`) | `Engine::resolve_layer` in `src/engines/llm/engine.cpp`, `plan_hybrid_execution` in `src/backends/cpu/backend_registry.cpp` |
+| `FMInference/FlexGen` | Explicit RAM/GPU/KV/streaming memory budgeting (`usable_model_memory`, reusable scratch & single stream buffer) | `include/tn/hybrid.hpp`, `src/memory/memory.cpp` |
+| `kvcache-ai/ktransformers` | Cooperative intra-layer CPU + GPU row split (`hybrid_gpu_split`) sharing matrix rows between GPU compute and CPU thread pool | `Engine::matvec` in `src/engines/llm/engine.cpp` |
+| `Tiiny-AI/PowerInfer` | Dynamic SwiGLU FFN activation sparsity thresholding (`ffn_sparsity_threshold`) + hot/cold compute routing | `Engine::eval` in `src/engines/llm/engine.cpp` |
+| `mlc-ai/mlc-llm` | Ahead-of-time GGUF compiler lowering model dimensions + hybrid schedule to GLSL 430 (`uam`/`Vulkan`), standalone C++17, or WebGPU WGSL + HTML runner | `include/tn/model_compiler.hpp`, `src/engines/llm/model_compiler.cpp` |
+| `ggml-org/llama.cpp` | ARMv8.0 NEON `Q4_0` / `Q4_K` dot kernels, parallel attention heads, FP16 / Q8_0 KV cache quantization, and lossless greedy Prompt-Lookup speculative prediction | `src/backends/cpu/quant.cpp`, `src/engines/llm/engine.cpp` |
+| `microsoft/BitNet` | Low-bit quantized integer arithmetic design principles (applied to native GGUF `Q4_0` / `Q4_K` shaders in Maxwell deko3d + NEON) | `switch/app/source/gpu_q8_matvec.comp`, `switch/app/source/gpu_probe.cpp` |
+

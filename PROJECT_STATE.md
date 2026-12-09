@@ -1,16 +1,17 @@
-# PROJECT_STATE.md — snapshot 2026-12-08, v0.1.0
+# PROJECT_STATE.md — snapshot 2026-12-09, v0.1.0
 
 This file is the single-page truth of where the project stands. Update it every work cycle.
 
 ## One-line status
 
-Native Switch homebrew (Atmosphère/libnx) with a CPU GGUF engine, experimental parity-gated
-deko3d Q8_0/F32 hybrid offload, MCP Connector hub (ChatGPT/YouTube/GitHub/Notion/Slack/Brave/LAN),
-Higgsfield-style offline 2.5D Cinema `.avi`/`.gif` engine, 10-format native File Viewer, PDF 1.4,
-procedural Image & WAV Audio + `audout`, unified 16-tool agent runtime, and a controller/touch
-Pop-Up Virtual Keyboard (`VirtualKeyboard`), offline BM25 local RAG indexer, declarative 5-preset
-workflow runner (`Extensions` UI), zero-config Graphite Web Companion (`GET /ui` + REST endpoints),
-offline `/compact` chat compactor, and unified 21-tool agent runtime.
+Native Switch homebrew (Atmosphère/libnx) with a 3-tier hybrid CPU/GPU/RAM GGUF engine
+(AirLLM/FlexGen layer streaming, FP16/Q8_0 KV cache, cooperative CPU+GPU split matvec,
+ARM64 NEON Q4_0/Q4_K kernels, multi-quant deko3d shader Q8_0/Q4_0/Q4_K/F32, and AOT GGUF->GLSL/C++/WGSL
+compiler), MCP Connector hub (ChatGPT/YouTube/GitHub/Notion/Slack/Brave/LAN), Higgsfield-style offline
+2.5D Cinema `.avi`/`.gif` engine, 10-format native File Viewer, PDF 1.4, procedural Image & WAV Audio +
+`audout`, Pop-Up Virtual Keyboard (`VirtualKeyboard`), offline BM25 local RAG indexer, declarative
+5-preset workflow runner (`Extensions` UI), zero-config Graphite Web Companion (`GET /ui` + REST
+endpoints), offline `/compact` chat compactor, and unified 22-tool agent runtime.
 **Host-tested and cross-compiled. Nintendo Switch hardware acceptance is pending.**
 
 ## Artifacts
@@ -21,6 +22,23 @@ and test runner under `build/host/Release`.
 
 ## Current cycle
 
+- Added **3-Tier Hybrid CPU/GPU/RAM Execution, Quantized KV Cache & AOT Model Compiler** (`include/tn/engine.hpp`,
+  `include/tn/hybrid.hpp`, `include/tn/model_compiler.hpp`, `src/engines/llm/engine.cpp`,
+  `src/engines/llm/model_compiler.cpp`, `src/backends/cpu/backend_registry.cpp`,
+  `src/backends/cpu/quant.cpp`, `src/memory/memory.cpp`, `switch/app/source/gpu_q8_matvec.comp`,
+  `switch/app/source/gpu_probe.cpp`, `docs/upstream-research.md`):
+  - **AirLLM/FlexGen 3-tier layer streaming** (`Hybrid+Stream` / `allow_layer_streaming`): keeps
+    embeddings + fitting layers resident in GPU/RAM and streams remaining `blk.<l>.*` layers on demand
+    through one reusable `stream_layer_buf_` buffer.
+  - **FP16 & Q8_0 KV cache quantization**, parallel multi-head attention, **cooperative CPU+GPU
+    intra-layer row split (`hybrid_gpu_split`)**, **PowerInfer SwiGLU sparsity gating**, lossless
+    **Prompt-Lookup speculative prediction**, and **ARM64 NEON Q4_0/Q4_K** dot kernels.
+  - **Multi-quant Maxwell deko3d shader**: extended `switch/app/source/gpu_q8_matvec.comp` &
+    `SwitchGpuAccelerator` with `Q8_0`, `F32`, `Q4_0`, and `Q4_K` modes, 3-format runtime parity
+    checks, and automatic row-chunk tiling across 16 MiB staging memory.
+  - **Ahead-of-Time Model Compiler (`compile`, `/compile`, `compile_model`)**: compiles GGUF headers
+    + hybrid schedule to GLSL 430 (`uam`/Vulkan), C++17 native runtime, or portable WebGPU WGSL +
+    HTML runner without loading model weights into RAM.
 - Added **Offline BM25 RAG Knowledge Base** (`include/tn/rag.hpp`, `src/tools/rag_index.cpp`):
   - Bounded local indexer (`kMaxFiles = 64`, `kMaxFileBytes = 128 KiB`, `kMaxChunks = 600`) scanning
     `workspace/`, `outputs/documents/` (incl. PDF 1.4), `outputs/artifacts/`, and `chats/`, saved
@@ -64,10 +82,10 @@ and test runner under `build/host/Release`.
     chat bubble accent styling, Connectors & Cinema views, plus controller (D-Pad/Stick + A/X/Y/L/R/ZL/ZR/+/B)
     AND direct-touch Pop-Up `VirtualKeyboard` (DE QWERTZ + umlauts, EN QWERTY, Symbols, suggestion chips)
     with optional `swkbd` toggle in Settings.
-- Host build: MSVC 2022, zero errors. **165 tests, 2293 checks, 0 failures** (`tn_tests.exe`).
-- Cross-compile: single `TegraNova.nro` (**3,007,630 bytes**) built cleanly with devkitA64 GCC 16.1.0,
+- Host build: MSVC 2022, zero errors. **172 tests, 3660 checks, 0 failures** (`tn_tests.exe`).
+- Cross-compile: single `TegraNova.nro` (**3,110,030 bytes**) built cleanly with devkitA64 GCC 16.1.0,
   libnx, deko3d, and UAM (`gpu_probe.dksh` + `gpu_q8_matvec.dksh`) with **zero errors and zero warnings**;
-  packaged in `dist/TegraNova-Switch-v0.1.0.zip` (**1,653,731 bytes**, `SHA256SUMS` OK).
+  packaged in `dist/TegraNova-Switch-v0.1.0.zip` (**1,685,949 bytes**, `SHA256SUMS` OK).
 
 ## Earlier multimodal & agentic cycle
 
