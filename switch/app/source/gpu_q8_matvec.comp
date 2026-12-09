@@ -7,7 +7,7 @@ layout(std430, binding = 2) writeonly buffer OutputVector { float output_vector[
 layout(std430, binding = 3) readonly buffer Params {
     uint rows;
     uint cols;
-    uint mode; // 0 = Q8_0 (34 bytes per 32 elements), 1 = F32
+    uint mode;  // 0 = Q8_0 (34B/32), 1 = F32, 2 = Q4_0 (18B/32), 3 = Q4_K (144B/256)
     uint pad;
 };
 
@@ -24,6 +24,19 @@ float read_i8(uint byte_off) {
     uint b = read_u8(byte_off);
     int s = (b >= 128u) ? (int(b) - 256) : int(b);
     return float(s);
+}
+
+void get_scale_min_k4(uint j, uint sc_off, out float d_out, out float m_out) {
+    if (j < 4u) {
+        d_out = float(read_u8(sc_off + j) & 63u);
+        m_out = float(read_u8(sc_off + j + 4u) & 63u);
+    } else {
+        uint b_lo = read_u8(sc_off + j + 4u);
+        uint b_dhi = read_u8(sc_off + j - 4u);
+        uint b_mhi = read_u8(sc_off + j);
+        d_out = float((b_lo & 0xFu) | ((b_dhi >> 6u) << 4u));
+        m_out = float((b_lo >> 4u) | ((b_mhi >> 6u) << 4u));
+    }
 }
 
 void main() {
@@ -43,6 +56,59 @@ void main() {
                 s += read_i8(b_off + 2u + j) * input_vector[x_base + j];
             }
             sum += d * s;
+        }
+    } else if (mode == 2u) {
+        uint blocks = cols >> 5u;
+        uint row_base = row * blocks * 18u;
+        for (uint b = 0u; b < blocks; ++b) {
+            uint b_off = row_base + b * 18u;
+            float d = unpackHalf2x16(read_u16(b_off)).x;
+            uint x_base = b * 32u;
+            float s = 0.0;
+            for (uint j = 0u; j < 16u; ++j) {
+                uint q = read_u8(b_off + 2u + j);
+                float lo = float(q & 0xFu) - 8.0;
+                float hi = float(q >> 4u) - 8.0;
+                s += lo * input_vector[x_base + j] + hi * input_vector[x_base + 16u + j];
+            }
+            sum += d * s;
+        }
+    } else if (mode == 3u) {
+        uint blocks = cols >> 8u;
+        uint row_base = row * blocks * 144u;
+        for (uint b = 0u; b < blocks; ++b) {
+            uint b_off = row_base + b * 144u;
+            float d = unpackHalf2x16(read_u16(b_off)).x;
+            float dmin = unpackHalf2x16(read_u16(b_off + 2u)).x;
+            uint sc_off = b_off + 4u;
+            uint q_off = b_off + 16u;
+            uint x_base = b * 256u;
+            uint is = 0u;
+            for (uint off = 0u; off < 256u; off += 64u) {
+                float sc0, m0, sc1, m1;
+                get_scale_min_k4(is + 0u, sc_off, sc0, m0);
+                get_scale_min_k4(is + 1u, sc_off, sc1, m1);
+                float d1 = d * sc0;
+                float mn1 = dmin * m0;
+                float d2 = d * sc1;
+                float mn2 = dmin * m1;
+                float s0 = 0.0;
+                float s1 = 0.0;
+                float sx0 = 0.0;
+                float sx1 = 0.0;
+                for (uint l = 0u; l < 32u; ++l) {
+                    uint q = read_u8(q_off + l);
+                    float x0 = input_vector[x_base + off + l];
+                    float x1 = input_vector[x_base + off + 32u + l];
+                    s0 += float(q & 0xFu) * x0;
+                    s1 += float(q >> 4u) * x1;
+                    sx0 += x0;
+                    sx1 += x1;
+                }
+                sum += d1 * s0 - mn1 * sx0 + d2 * s1 - mn2 * sx1;
+                q_off += 32u;
+                is += 2u;
+            }
         }
     } else {
         uint row_base = row * cols;

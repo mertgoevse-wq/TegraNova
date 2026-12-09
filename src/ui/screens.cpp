@@ -1172,8 +1172,8 @@ void UiRenderer::draw_settings(Canvas& c) {
     draw_row(left_col, mid_y + S(36.0f), 0, "R", T("Compute mode", "Rechenmodus"), state_.compute_mode, 0);
     draw_row(left_col, mid_y + S(36.0f), 1, "ZL", T("Persona", "Persona"), state_.persona, 0);
     draw_row(left_col, mid_y + S(36.0f), 2, "ZR", T("Agent tools", "Agenten-Tools"), state_.tools_enabled ? "on" : "off", 1);
-    draw_row(left_col, mid_y + S(36.0f), 3, "", T("Ctx / Threads", "Ctx / Threads"),
-             std::to_string(state_.context) + " / " + (state_.threads > 0 ? std::to_string(state_.threads) : "auto"), 2);
+    draw_row(left_col, mid_y + S(36.0f), 3, "U/D", T("KV cache / Ctx", "KV-Cache / Ctx"),
+             state_.kv_quant + " / " + std::to_string(state_.context), 0);
 
     // Right column: Local API + Storage separated by hairline
     section_label(c, Rect{right_col.x + S(18.0f), right_col.y + S(14.0f), col_w - S(36.0f), S(14.0f)},

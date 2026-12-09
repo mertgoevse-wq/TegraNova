@@ -156,6 +156,7 @@ const char* compute_mode_name(ComputeMode mode) {
     switch (mode) {
         case ComputeMode::CpuOnly: return "cpu";
         case ComputeMode::HybridExperimental: return "hybrid_exp";
+        case ComputeMode::HybridStreaming: return "hybrid_stream";
         case ComputeMode::GpuExperimental: return "gpu_exp";
     }
     return "cpu";
@@ -165,6 +166,7 @@ const char* compute_mode_label(ComputeMode mode) {
     switch (mode) {
         case ComputeMode::CpuOnly: return "CPU";
         case ComputeMode::HybridExperimental: return "Hybrid (Exp.)";
+        case ComputeMode::HybridStreaming: return "Hybrid+Stream";
         case ComputeMode::GpuExperimental: return "GPU (Exp.)";
     }
     return "CPU";
@@ -174,6 +176,8 @@ ComputeMode parse_compute_mode(const std::string& s) {
     std::string l = s;
     for (char& ch : l) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     if (l == "hybrid" || l == "hybrid_exp" || l == "hybrid (exp.)") return ComputeMode::HybridExperimental;
+    if (l == "hybrid_stream" || l == "hybrid+stream" || l == "stream" || l == "airllm")
+        return ComputeMode::HybridStreaming;
     if (l == "gpu" || l == "gpu_exp" || l == "gpu (exp.)" || l == "deko3d") return ComputeMode::GpuExperimental;
     return ComputeMode::CpuOnly;
 }
@@ -181,7 +185,8 @@ ComputeMode parse_compute_mode(const std::string& s) {
 ComputeMode next_compute_mode(ComputeMode mode) {
     switch (mode) {
         case ComputeMode::CpuOnly: return ComputeMode::HybridExperimental;
-        case ComputeMode::HybridExperimental: return ComputeMode::GpuExperimental;
+        case ComputeMode::HybridExperimental: return ComputeMode::HybridStreaming;
+        case ComputeMode::HybridStreaming: return ComputeMode::GpuExperimental;
         case ComputeMode::GpuExperimental: return ComputeMode::CpuOnly;
     }
     return ComputeMode::CpuOnly;
@@ -192,7 +197,9 @@ HybridPlan plan_hybrid_execution(const ModelInfo& info, const HardwareProfile& h
     HybridPlan plan;
     plan.requested = mode;
     plan.cpu_layers = info.n_layer;
+    plan.ram_layers = info.n_layer;
     plan.cpu_weight_bytes = info.weight_bytes;
+    plan.resident_weight_bytes = info.weight_bytes;
 
     if (mode == ComputeMode::CpuOnly) {
         plan.primary_backend = BackendKind::CPU;
@@ -201,20 +208,104 @@ HybridPlan plan_hybrid_execution(const ModelInfo& info, const HardwareProfile& h
         return plan;
     }
 
+    const uint64_t layer_bytes =
+        info.n_layer > 0 ? std::max<uint64_t>(1, (info.weight_bytes * 85 / 100) / info.n_layer) : 0;
+    const uint64_t base_bytes = info.weight_bytes > layer_bytes * info.n_layer
+                                    ? (info.weight_bytes - layer_bytes * info.n_layer)
+                                    : (info.weight_bytes * 15 / 100);
+    const uint64_t usable = usable_model_memory(hw);
+
+    if (mode == ComputeMode::HybridStreaming) {
+        plan.experimental = (hw.platform == PlatformKind::Horizon);
+        plan.recommended_kv_quant = KvQuant::Q8_0;
+        const uint64_t kv_est = (info.n_head_kv > 0 && info.head_dim > 0)
+                                    ? kv_cache_bytes(info.n_layer, info.n_head_kv, info.head_dim, 1024, KvQuant::Q8_0)
+                                    : (info.kv_bytes > 0 ? info.kv_bytes : 16ull * 1024 * 1024);
+        const uint64_t scratch_est = info.scratch_bytes > 0 ? info.scratch_bytes : 16ull * 1024 * 1024;
+        const bool fits_full =
+            (usable > 0) && (info.weight_bytes + kv_est + scratch_est + 32ull * 1024 * 1024 <= usable);
+
+        if (fits_full || info.n_layer <= 1 || layer_bytes == 0) {
+            plan.layer_streaming_enabled = false;
+            plan.stream_layers = 0;
+            plan.stream_buffer_bytes = 0;
+            if (hw.platform == PlatformKind::Horizon) {
+                const uint32_t gpu_target = requested_gpu_layers > 0
+                                                ? std::min(requested_gpu_layers, info.n_layer)
+                                                : std::max<uint32_t>(1, info.n_layer / 2);
+                plan.primary_backend = BackendKind::Deko3D;
+                plan.gpu_layers = gpu_target;
+                plan.ram_layers = info.n_layer - gpu_target;
+                plan.cpu_layers = plan.ram_layers;
+                plan.gpu_split_ratio = 0.5f;
+                plan.gpu_weight_bytes = static_cast<uint64_t>(plan.gpu_layers) * layer_bytes;
+                plan.cpu_weight_bytes =
+                    info.weight_bytes > plan.gpu_weight_bytes ? info.weight_bytes - plan.gpu_weight_bytes : 0;
+            } else {
+                plan.primary_backend = BackendKind::CPU;
+                plan.gpu_layers = 0;
+                plan.ram_layers = info.n_layer;
+                plan.cpu_layers = info.n_layer;
+                plan.gpu_split_ratio = 0.0f;
+            }
+            plan.resident_weight_bytes = info.weight_bytes;
+            plan.rationale = "3-tier hybrid planner fit full model in RAM with Q8_0 KV cache (streaming not needed).";
+            return plan;
+        }
+
+        // Oversized model: pin base + as many layers as fit in RAM/GPU, stream remaining layers 1-by-1.
+        plan.layer_streaming_enabled = true;
+        plan.stream_buffer_bytes = layer_bytes;
+        const uint64_t safety = std::min(kv_est, usable / 4) + scratch_est / 2 + 16ull * 1024 * 1024;
+        const uint64_t fixed = base_bytes + plan.stream_buffer_bytes;
+        const uint64_t layer_budget =
+            usable > fixed + safety ? (usable - fixed - safety) : (usable > fixed ? usable - fixed : 0);
+        uint32_t max_resident = static_cast<uint32_t>(std::min<uint64_t>(info.n_layer - 1, layer_budget / layer_bytes));
+        if (hw.platform == PlatformKind::Horizon && hw.applet_mode && max_resident > 2) {
+            max_resident = std::min<uint32_t>(max_resident, 2u);
+        }
+
+        if (hw.platform == PlatformKind::Horizon && max_resident > 0) {
+            const uint32_t half_gpu = hw.applet_mode ? 1u : std::max<uint32_t>(1u, max_resident / 2);
+            const uint32_t gpu_target =
+                requested_gpu_layers > 0 ? std::min(requested_gpu_layers, max_resident) : half_gpu;
+            plan.primary_backend = BackendKind::Deko3D;
+            plan.gpu_layers = std::min(gpu_target, max_resident);
+            plan.ram_layers = max_resident - plan.gpu_layers;
+            plan.gpu_split_ratio = 0.5f;
+        } else {
+            plan.primary_backend = BackendKind::CPU;
+            plan.gpu_layers = 0;
+            plan.ram_layers = max_resident;
+            plan.gpu_split_ratio = 0.0f;
+        }
+        plan.stream_layers = info.n_layer - plan.gpu_layers - plan.ram_layers;
+        plan.cpu_layers = plan.ram_layers + plan.stream_layers;
+        plan.gpu_weight_bytes = static_cast<uint64_t>(plan.gpu_layers) * layer_bytes;
+        plan.cpu_weight_bytes =
+            info.weight_bytes > plan.gpu_weight_bytes ? info.weight_bytes - plan.gpu_weight_bytes : 0;
+        plan.resident_weight_bytes =
+            base_bytes + static_cast<uint64_t>(plan.gpu_layers + plan.ram_layers) * layer_bytes +
+            plan.stream_buffer_bytes;
+        plan.rationale = "3-tier hybrid (AirLLM+FlexGen): " + std::to_string(plan.gpu_layers) + " GPU + " +
+                         std::to_string(plan.ram_layers) + " RAM + " + std::to_string(plan.stream_layers) +
+                         " disk-streamed layers, Q8_0 KV.";
+        return plan;
+    }
+
     if (hw.platform != PlatformKind::Horizon) {
         plan.primary_backend = BackendKind::CPU;
         plan.gpu_layers = 0;
         plan.cpu_layers = info.n_layer;
+        plan.ram_layers = info.n_layer;
+        plan.stream_layers = 0;
         plan.experimental = true;
         plan.rationale = "Host platform has no Maxwell deko3d device; running on CPU.";
         return plan;
     }
 
-    const uint64_t usable = usable_model_memory(hw);
     const uint64_t overhead = info.kv_bytes + info.scratch_bytes + 64ull * 1024 * 1024;
     const uint64_t gpu_budget = usable > overhead ? (usable - overhead) : 0;
-    const uint64_t layer_bytes =
-        info.n_layer > 0 ? std::max<uint64_t>(1, (info.weight_bytes * 85 / 100) / info.n_layer) : 0;
     uint32_t max_safe_layers =
         (layer_bytes > 0) ? static_cast<uint32_t>(std::min<uint64_t>(info.n_layer, gpu_budget / layer_bytes)) : 0;
     if (hw.applet_mode && max_safe_layers > info.n_layer / 2 && info.n_layer >= 2) {
@@ -225,6 +316,7 @@ HybridPlan plan_hybrid_execution(const ModelInfo& info, const HardwareProfile& h
         plan.primary_backend = BackendKind::CPU;
         plan.gpu_layers = 0;
         plan.cpu_layers = info.n_layer;
+        plan.ram_layers = info.n_layer;
         plan.experimental = true;
         plan.rationale = "Insufficient unified memory margin for experimental deko3d offload; falling back to CPU.";
         return plan;
@@ -233,19 +325,24 @@ HybridPlan plan_hybrid_execution(const ModelInfo& info, const HardwareProfile& h
     uint32_t target_gpu = 0;
     if (mode == ComputeMode::GpuExperimental) {
         target_gpu = requested_gpu_layers > 0 ? std::min(requested_gpu_layers, max_safe_layers) : max_safe_layers;
+        plan.gpu_split_ratio = 1.0f;
     } else {
         const uint32_t half = std::max<uint32_t>(1, max_safe_layers / 2);
         target_gpu = requested_gpu_layers > 0 ? std::min(requested_gpu_layers, max_safe_layers) : half;
+        plan.gpu_split_ratio = 0.5f;
     }
 
     plan.primary_backend = BackendKind::Deko3D;
     plan.experimental = true;
     plan.gpu_layers = target_gpu;
     plan.cpu_layers = info.n_layer > target_gpu ? info.n_layer - target_gpu : 0;
+    plan.ram_layers = plan.cpu_layers;
+    plan.stream_layers = 0;
     plan.gpu_weight_bytes = static_cast<uint64_t>(target_gpu) * layer_bytes;
     plan.cpu_weight_bytes = info.weight_bytes > plan.gpu_weight_bytes ? info.weight_bytes - plan.gpu_weight_bytes : 0;
+    plan.resident_weight_bytes = info.weight_bytes;
     plan.rationale =
-        "Experimental deko3d Q8_0/F32 matvec offload (" + std::to_string(plan.gpu_layers) + " GPU / " +
+        "Experimental deko3d matvec offload (" + std::to_string(plan.gpu_layers) + " GPU / " +
         std::to_string(plan.cpu_layers) + " CPU layers) gated by runtime self-parity check.";
     return plan;
 }

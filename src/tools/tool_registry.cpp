@@ -16,6 +16,7 @@
 #include "tn/mcp.hpp"
 #include "tn/media.hpp"
 #include "tn/memory_store.hpp"
+#include "tn/model_compiler.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
 #include "tn/rag.hpp"
@@ -415,6 +416,10 @@ void ToolRegistry::register_defaults() {
         {"run_workflow",
          "Run a multi-step offline workflow (cinema_trailer, research_report, code_lab, audio_pack, daily_snapshot).",
          make_schema({{"id", "string"}, {"input", "string"}}, {"id"})},
+        {"compile_model",
+         "Compile a GGUF model + hybrid CPU/GPU/RAM schedule to specialized GLSL, C++, or WebGPU WGSL.",
+         make_schema({{"model_path", "string"}, {"target", "string"}, {"mode", "string"}, {"kv_quant", "string"}},
+                     {"model_path"})},
     };
 }
 
@@ -802,6 +807,37 @@ ToolExecution ToolRegistry::execute(const std::string& name, const Json& args, s
         return exec;
     }
 
+    if (name == "compile_model") {
+        const std::string raw_path = trim_copy(args["model_path"].as_string(""));
+        if (raw_path.empty()) return fail_exec("compile_model requires 'model_path'.");
+
+        Result<std::string> resolved = resolve_sandbox_path(fs::join(paths_.models, "llm"), raw_path);
+        if (!resolved.ok() || !fs::exists(*resolved)) {
+            resolved = resolve_sandbox_path(paths_.models, raw_path);
+        }
+        if (!resolved.ok() || !fs::exists(*resolved)) {
+            resolved = resolve_sandbox_path(paths_.root, raw_path);
+        }
+        if (!resolved.ok()) return fail_exec(resolved.status.message);
+        if (!fs::exists(*resolved)) return fail_exec("Model file not found inside sandbox: " + raw_path);
+
+        CompileOptions co;
+        co.target = parse_compile_target(args["target"].as_string("glsl"));
+        co.mode = parse_compute_mode(args["mode"].as_string("hybrid_stream"));
+        co.kv_quant = parse_kv_quant(args["kv_quant"].as_string("q8_0"));
+        co.output_dir = fs::join(fs::join(paths_.outputs, "compiled"), fs::stem(*resolved));
+
+        auto res = compile_model_target(*resolved, co);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.created_file = res->plan_json_path;
+        exec.output = res->summary + "\nBuild: " + res->build_command;
+        Json files = Json::array();
+        for (const auto& f : res->emitted_files) files.push_back(f);
+        exec.data["emitted_files"] = std::move(files);
+        exec.data["target"] = compile_target_name(co.target);
+        return exec;
+    }
+
     for (const auto& b : mcp_bindings_) {
         if (b.full_name == name) {
             if (!mcp_ || !mcp_http_) return fail_exec("MCP HTTP transport unavailable (offline).");
@@ -856,7 +892,8 @@ std::string ToolRegistry::compact_prompt_catalog() const {
         "rag_index_rebuild()\n"
         "rag_query(query,top_k)\n"
         "list_workflows()\n"
-        "run_workflow(id,input)";
+        "run_workflow(id,input)\n"
+        "compile_model(model_path,target,mode,kv_quant)";
     for (size_t i = 0; i < mcp_bindings_.size() && i < 12; ++i) {
         out += "\n" + mcp_bindings_[i].full_name + "(...)";
     }

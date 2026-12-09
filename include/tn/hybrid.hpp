@@ -15,6 +15,7 @@ namespace tn {
 enum class ComputeMode {
     CpuOnly,
     HybridExperimental,
+    HybridStreaming,
     GpuExperimental,
 };
 
@@ -28,8 +29,15 @@ struct HybridPlan {
     BackendKind primary_backend = BackendKind::CPU;
     uint32_t gpu_layers = 0;
     uint32_t cpu_layers = 0;
+    uint32_t ram_layers = 0;
+    uint32_t stream_layers = 0;
     uint64_t gpu_weight_bytes = 0;
     uint64_t cpu_weight_bytes = 0;
+    uint64_t resident_weight_bytes = 0;
+    uint64_t stream_buffer_bytes = 0;
+    float gpu_split_ratio = 1.0f;
+    bool layer_streaming_enabled = false;
+    KvQuant recommended_kv_quant = KvQuant::Fp32;
     bool experimental = false;
     std::string rationale;
 };

@@ -213,6 +213,7 @@ struct UiState {
     std::vector<std::string> memory_items;
     std::string persona = "agent";
     std::string compute_mode = "CPU";
+    std::string kv_quant = "fp32";
     bool tools_enabled = true;
     bool memory_enabled = true;
     bool show_thinking = false;

@@ -184,17 +184,40 @@ float dot_q4_0(const void* row, const float* x, uint64_t n) {
     const BlockQ4_0* blocks = static_cast<const BlockQ4_0*>(row);
     const uint64_t nb = n / 32;
     float acc = 0.0f;
+#if TN_HAVE_NEON && defined(__aarch64__)
+    const uint8x16_t mask_lo = vdupq_n_u8(0x0Fu);
+    const int16x8_t bias8 = vdupq_n_s16(8);
+#endif
     for (uint64_t b = 0; b < nb; ++b) {
         const float d = fp16_to_fp32(blocks[b].d);
         const uint8_t* q = blocks[b].qs;
         const float* xb = x + b * 32;
         float s = 0.0f;
+#if TN_HAVE_NEON && defined(__aarch64__)
+        const uint8x16_t qv = vld1q_u8(q);
+        const uint8x16_t vlo = vandq_u8(qv, mask_lo);
+        const uint8x16_t vhi = vshrq_n_u8(qv, 4);
+        const int16x8_t lo0 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vlo))), bias8);
+        const int16x8_t lo1 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(vlo))), bias8);
+        const int16x8_t hi0 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vhi))), bias8);
+        const int16x8_t hi1 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(vhi))), bias8);
+        float32x4_t p0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo0))), vld1q_f32(xb + 0));
+        p0 = vmlaq_f32(p0, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo0))), vld1q_f32(xb + 4));
+        p0 = vmlaq_f32(p0, vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo1))), vld1q_f32(xb + 8));
+        p0 = vmlaq_f32(p0, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo1))), vld1q_f32(xb + 12));
+        float32x4_t p1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi0))), vld1q_f32(xb + 16));
+        p1 = vmlaq_f32(p1, vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi0))), vld1q_f32(xb + 20));
+        p1 = vmlaq_f32(p1, vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi1))), vld1q_f32(xb + 24));
+        p1 = vmlaq_f32(p1, vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi1))), vld1q_f32(xb + 28));
+        s = vaddvq_f32(vaddq_f32(p0, p1));
+#else
         // ggml layout: elements 0..15 are the low nibbles, 16..31 the high ones.
         for (int j = 0; j < 16; ++j) {
             const int lo = static_cast<int>(q[j] & 0x0Fu) - 8;
             const int hi = static_cast<int>(q[j] >> 4) - 8;
             s += static_cast<float>(lo) * xb[j] + static_cast<float>(hi) * xb[j + 16];
         }
+#endif
         acc += d * s;
     }
     return acc;
@@ -270,6 +293,9 @@ float dot_q4_K(const void* row, const float* x, uint64_t n) {
     const BlockQ4_K* blocks = static_cast<const BlockQ4_K*>(row);
     const uint64_t nb = n / 256;
     float acc = 0.0f;
+#if TN_HAVE_NEON && defined(__aarch64__)
+    const uint8x16_t mask_lo = vdupq_n_u8(0x0Fu);
+#endif
     for (uint64_t b = 0; b < nb; ++b) {
         const BlockQ4_K& blk = blocks[b];
         const float d = fp16_to_fp32(blk.d);
@@ -284,6 +310,37 @@ float dot_q4_K(const void* row, const float* x, uint64_t n) {
             const float d1 = d * sc0, mn1 = dmin * m0;
             const float d2 = d * sc1, mn2 = dmin * m1;
             float s0 = 0.0f, s1 = 0.0f, sx0 = 0.0f, sx1 = 0.0f;
+#if TN_HAVE_NEON && defined(__aarch64__)
+            for (int l = 0; l < 32; l += 16) {
+                const uint8x16_t qv = vld1q_u8(q + l);
+                const uint8x16_t q0 = vandq_u8(qv, mask_lo);
+                const uint8x16_t q1 = vshrq_n_u8(qv, 4);
+                const uint16x8_t q0_lo = vmovl_u8(vget_low_u8(q0));
+                const uint16x8_t q0_hi = vmovl_u8(vget_high_u8(q0));
+                const uint16x8_t q1_lo = vmovl_u8(vget_low_u8(q1));
+                const uint16x8_t q1_hi = vmovl_u8(vget_high_u8(q1));
+                const float32x4_t x00 = vld1q_f32(xb + off + l + 0);
+                const float32x4_t x01 = vld1q_f32(xb + off + l + 4);
+                const float32x4_t x02 = vld1q_f32(xb + off + l + 8);
+                const float32x4_t x03 = vld1q_f32(xb + off + l + 12);
+                const float32x4_t x10 = vld1q_f32(xb + off + 32 + l + 0);
+                const float32x4_t x11 = vld1q_f32(xb + off + 32 + l + 4);
+                const float32x4_t x12 = vld1q_f32(xb + off + 32 + l + 8);
+                const float32x4_t x13 = vld1q_f32(xb + off + 32 + l + 12);
+                float32x4_t p0 = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(q0_lo))), x00);
+                p0 = vmlaq_f32(p0, vcvtq_f32_u32(vmovl_u16(vget_high_u16(q0_lo))), x01);
+                p0 = vmlaq_f32(p0, vcvtq_f32_u32(vmovl_u16(vget_low_u16(q0_hi))), x02);
+                p0 = vmlaq_f32(p0, vcvtq_f32_u32(vmovl_u16(vget_high_u16(q0_hi))), x03);
+                float32x4_t p1 = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(q1_lo))), x10);
+                p1 = vmlaq_f32(p1, vcvtq_f32_u32(vmovl_u16(vget_high_u16(q1_lo))), x11);
+                p1 = vmlaq_f32(p1, vcvtq_f32_u32(vmovl_u16(vget_low_u16(q1_hi))), x12);
+                p1 = vmlaq_f32(p1, vcvtq_f32_u32(vmovl_u16(vget_high_u16(q1_hi))), x13);
+                s0 += vaddvq_f32(p0);
+                s1 += vaddvq_f32(p1);
+                sx0 += vaddvq_f32(vaddq_f32(vaddq_f32(x00, x01), vaddq_f32(x02, x03)));
+                sx1 += vaddvq_f32(vaddq_f32(vaddq_f32(x10, x11), vaddq_f32(x12, x13)));
+            }
+#else
             for (int l = 0; l < 32; ++l) {
                 const float x0 = xb[off + l];
                 const float x1 = xb[off + 32 + l];
@@ -292,6 +349,7 @@ float dot_q4_K(const void* row, const float* x, uint64_t n) {
                 sx0 += x0;
                 sx1 += x1;
             }
+#endif
             acc += d1 * s0 - mn1 * sx0 + d2 * s1 - mn2 * sx1;
             q += 32;
             is += 2;

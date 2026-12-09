@@ -69,9 +69,15 @@ ResourcePlan plan_for_profile(PerformanceProfile profile, const HardwareProfile&
     return plan;
 }
 
-uint64_t kv_cache_bytes(uint32_t n_layer, uint32_t n_head_kv, uint32_t head_dim, uint32_t ctx) {
-    // K and V, fp32, per layer, per position.
-    return static_cast<uint64_t>(n_layer) * 2ull * n_head_kv * head_dim * 4ull * ctx;
+uint64_t kv_cache_bytes(uint32_t n_layer, uint32_t n_head_kv, uint32_t head_dim, uint32_t ctx, KvQuant kvq) {
+    // K and V per layer, per position, per kv_head.
+    const uint64_t slots = static_cast<uint64_t>(n_layer) * 2ull * n_head_kv * ctx;
+    switch (kvq) {
+        case KvQuant::Fp16: return slots * head_dim * 2ull;
+        case KvQuant::Q8_0: return slots * (static_cast<uint64_t>(head_dim) + sizeof(float));
+        case KvQuant::Fp32:
+        default: return slots * head_dim * 4ull;
+    }
 }
 
 double estimate_tokens_per_second(uint64_t bytes_per_token, double bandwidth_gb_s) {

@@ -35,6 +35,8 @@ Json Settings::to_json() const {
     j["last_model"] = last_model;
     j["download_dir"] = download_dir;
     j["compute_mode"] = compute_mode;
+    j["kv_quant"] = kv_quant;
+    j["speculative_lookup"] = speculative_lookup;
     j["tools_enabled"] = tools_enabled;
     j["memory_enabled"] = memory_enabled;
     j["persona"] = persona;
@@ -74,6 +76,8 @@ Settings Settings::from_json(const Json& j) {
     s.last_model = j["last_model"].as_string("");
     s.download_dir = j["download_dir"].as_string("");
     s.compute_mode = j["compute_mode"].as_string("cpu");
+    s.kv_quant = j["kv_quant"].as_string("fp32");
+    s.speculative_lookup = j["speculative_lookup"].as_bool(false);
     s.tools_enabled = j["tools_enabled"].as_bool(true);
     s.memory_enabled = j["memory_enabled"].as_bool(true);
     s.persona = j["persona"].as_string("agent");
@@ -117,7 +121,11 @@ Status Settings::validate() {
     // LAN exposure without a token would be an unauthenticated server; the
     // settings screen enforces this and so does validate().
     if (api_lan) api_token_required = true;
-    if (compute_mode != "cpu" && compute_mode != "hybrid_exp" && compute_mode != "gpu_exp") compute_mode = "cpu";
+    if (compute_mode != "cpu" && compute_mode != "hybrid_exp" && compute_mode != "hybrid_stream" &&
+        compute_mode != "gpu_exp") {
+        compute_mode = "cpu";
+    }
+    if (kv_quant != "fp32" && kv_quant != "fp16" && kv_quant != "q8_0") kv_quant = "fp32";
     if (persona != "agent" && persona != "default" && persona != "coder" && persona != "planner" &&
         persona != "creative" && persona != "fast") {
         persona = "agent";

@@ -66,8 +66,9 @@ struct PreflightEstimate {
 PreflightEstimate preflight(const ModelInfo& info, const HardwareProfile& hw, uint32_t ctx);
 PreflightEstimate preflight_file(const std::string& path, const HardwareProfile& hw, uint32_t ctx);
 
-// Rough KV bytes for a model configuration at a given context length.
-uint64_t kv_cache_bytes(uint32_t n_layer, uint32_t n_head_kv, uint32_t head_dim, uint32_t ctx);
+// Rough KV bytes for a model configuration at a given context length and quantization.
+uint64_t kv_cache_bytes(uint32_t n_layer, uint32_t n_head_kv, uint32_t head_dim, uint32_t ctx,
+                        KvQuant kvq = KvQuant::Fp32);
 
 // Estimated generation ceiling under a memory-bandwidth model. Marked as an
 // estimate everywhere it is displayed; never reported as a measurement.

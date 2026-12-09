@@ -363,6 +363,7 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     }
     g_state.persona = settings.persona;
     g_state.compute_mode = compute_mode_label(parse_compute_mode(settings.compute_mode));
+    g_state.kv_quant = settings.kv_quant;
     g_state.tools_enabled = settings.tools_enabled;
     g_state.memory_enabled = settings.memory_enabled;
     g_state.show_thinking = settings.show_thinking;
@@ -650,6 +651,8 @@ tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, con
     Engine::Options opts;
     opts.n_ctx = settings.context;
     opts.n_threads = settings.threads;  // 0 uses every core allowed by Horizon
+    opts.kv_quant = parse_kv_quant(settings.kv_quant);
+    opts.hybrid_gpu_split = 1.0f;
 
     const ComputeMode mode = parse_compute_mode(settings.compute_mode);
     if (mode != ComputeMode::CpuOnly) {
@@ -657,10 +660,21 @@ tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, con
         ModelInfo info;
         if (facts.ok()) {
             info.n_layer = facts->n_layer;
+            info.n_head_kv = facts->n_head_kv;
+            info.head_dim = facts->head_dim;
             info.weight_bytes = fs::file_size(path);
-            info.kv_bytes = kv_cache_bytes(facts->n_layer, facts->n_head_kv, facts->head_dim, settings.context);
+            info.kv_bytes = kv_cache_bytes(facts->n_layer, facts->n_head_kv, facts->head_dim, settings.context,
+                                           opts.kv_quant);
         }
         const HybridPlan plan = plan_hybrid_execution(info, hw, mode);
+        if (mode == ComputeMode::HybridStreaming) {
+            opts.allow_layer_streaming = true;
+            if (plan.layer_streaming_enabled) {
+                opts.max_resident_layers = std::max<uint32_t>(1, plan.gpu_layers + plan.ram_layers);
+                if (opts.kv_quant == KvQuant::Fp32) opts.kv_quant = plan.recommended_kv_quant;
+            }
+        }
+        opts.hybrid_gpu_split = plan.gpu_split_ratio;
         if (plan.gpu_layers > 0) {
             std::string gpu_reason;
             if (g_gpu_accel.is_ready() || g_gpu_accel.initialize(&gpu_reason)) {
@@ -669,9 +683,9 @@ tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, con
                                              uint64_t rows, uint64_t cols, const float* x, float* y) {
                     return g_gpu_accel.matvec(type, w, rows, cols, x, y);
                 };
-                TN_INFO("gpu", "Experimental deko3d offload enabled (%u/%u layers): %s",
+                TN_INFO("gpu", "Hybrid/GPU deko3d offload enabled (%u/%u GPU, split=%.2f, kv=%s): %s",
                         static_cast<unsigned>(plan.gpu_layers), static_cast<unsigned>(info.n_layer),
-                        gpu_reason.c_str());
+                        static_cast<double>(opts.hybrid_gpu_split), kv_quant_name(opts.kv_quant), gpu_reason.c_str());
             } else {
                 TN_WARN("gpu", "deko3d init skipped, falling back to CPU: %s", gpu_reason.c_str());
                 g_state.notice = "GPU parity skipped (" + gpu_reason + "), using CPU";
@@ -827,6 +841,7 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
         params.top_p = static_cast<float>(cfg.top_p);
         params.top_k = cfg.top_k;
         params.repeat_penalty = static_cast<float>(cfg.repeat_penalty);
+        params.speculative_lookup = cfg.speculative_lookup;
 
         std::vector<ChatMessage> messages;
         messages.push_back({"system", sys_prompt});
@@ -1041,7 +1056,13 @@ void load_model(Canvas& canvas, const HardwareProfile& hw, const Paths& paths, S
     const auto facts = ModelFacts::inspect(want);
     if (!facts.ok()) return show_error(facts.status);
     const auto verdict = evaluate(*facts, hw, settings.context);
-    if (!verdict.can_activate)
+    const bool supported_family =
+        facts->family == "llama" || facts->family == "qwen2" || facts->family == "qwen3";
+    const bool stream_override =
+        (parse_compute_mode(settings.compute_mode) == ComputeMode::HybridStreaming) &&
+        supported_family && facts->unsupported_tensors.empty() &&
+        verdict.state == CompatibilityState::InsufficientMemory;
+    if (!verdict.can_activate && !stream_override)
         return show_error(Status(Code::Unsupported, settings.language == "de" ? verdict.reason_de : verdict.reason_en));
     g_state.notice = "Loading " + fs::basename(want) + " …";
     g_state.notice_tone = "info";
@@ -2001,6 +2022,15 @@ int main(int argc, char** argv) {
             settings.tools_enabled = !settings.tools_enabled;
             save_settings(settings, paths);
             g_state.notice = settings.tools_enabled ? "Agent tools enabled" : "Agent tools disabled";
+            g_state.notice_tone = "info";
+            dirty = true;
+        }
+        if (g_screen == Screen::Settings && (in.up || in.down)) {
+            if (settings.kv_quant == "fp32") settings.kv_quant = "fp16";
+            else if (settings.kv_quant == "fp16") settings.kv_quant = "q8_0";
+            else settings.kv_quant = "fp32";
+            save_settings(settings, paths);
+            g_state.notice = "KV cache: " + settings.kv_quant + " (reload model to apply)";
             g_state.notice_tone = "info";
             dirty = true;
         }

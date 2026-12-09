@@ -43,7 +43,9 @@ struct Settings {
     std::string last_model;
     std::string download_dir;  // empty = <data>/downloads
 
-    std::string compute_mode = "cpu";  // cpu | hybrid_exp | gpu_exp
+    std::string compute_mode = "cpu";  // cpu | hybrid_exp | hybrid_stream | gpu_exp
+    std::string kv_quant = "fp32";     // fp32 | fp16 | q8_0
+    bool speculative_lookup = false;
     bool tools_enabled = true;
     bool memory_enabled = true;
     std::string persona = "agent";

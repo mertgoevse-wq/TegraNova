@@ -27,8 +27,10 @@ uint64_t align_up_u64(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
 
 struct SwitchGpuAccelerator::Impl {
     static constexpr uint32_t kCmdSize = 0x10000;
-    static constexpr uint32_t kStagingBytes = 8u * 1024u * 1024u;
+    static constexpr uint32_t kStagingPreferredBytes = 16u * 1024u * 1024u;
+    static constexpr uint32_t kStagingFallbackBytes = 8u * 1024u * 1024u;
 
+    uint32_t staging_bytes = 0;
     dk::UniqueDevice device;
     dk::UniqueMemBlock code;
     dk::UniqueMemBlock data;
@@ -62,7 +64,12 @@ bool SwitchGpuAccelerator::initialize(std::string* reason_out) {
     impl_->code = dk::MemBlockMaker{impl_->device, Impl::kCmdSize}
                       .setFlags(DkMemBlockFlags_Code | DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
                       .create();
-    impl_->data = dk::MemBlockMaker{impl_->device, Impl::kStagingBytes}.setFlags(uncached).create();
+    impl_->staging_bytes = Impl::kStagingPreferredBytes;
+    impl_->data = dk::MemBlockMaker{impl_->device, impl_->staging_bytes}.setFlags(uncached).create();
+    if (!impl_->data) {
+        impl_->staging_bytes = Impl::kStagingFallbackBytes;
+        impl_->data = dk::MemBlockMaker{impl_->device, impl_->staging_bytes}.setFlags(uncached).create();
+    }
     impl_->cmd_memory = dk::MemBlockMaker{impl_->device, Impl::kCmdSize}
                             .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
                             .create();
@@ -74,45 +81,72 @@ bool SwitchGpuAccelerator::initialize(std::string* reason_out) {
 
     const auto shader_size = reinterpret_cast<uintptr_t>(tn_q8_matvec_shader_end) -
                              reinterpret_cast<uintptr_t>(tn_q8_matvec_shader);
-    if (shader_size == 0 || shader_size > Impl::kCmdSize) return fail_init("invalid Q8_0 compute shader size");
+    if (shader_size == 0 || shader_size > Impl::kCmdSize) return fail_init("invalid multi-quant compute shader size");
     std::memcpy(impl_->code.getCpuAddr(), tn_q8_matvec_shader, shader_size);
     dk::ShaderMaker{impl_->code, 0}.initialize(impl_->shader);
-    if (!impl_->shader.isValid()) return fail_init("invalid Q8_0 compute shader");
+    if (!impl_->shader.isValid()) return fail_init("invalid multi-quant compute shader");
 
     ready_ = true;
 
-    // Mandatory self-parity check on Q8_0 against CPU reference before allowing offload.
-    constexpr uint32_t kRows = 64;
-    constexpr uint32_t kCols = 128;
-    const uint64_t rb = tn::quant::row_bytes(tn::gguf::TensorType::Q8_0, kCols);
-    std::vector<uint8_t> weights(static_cast<size_t>(kRows * rb), 0);
-    for (uint32_t r = 0; r < kRows; ++r) {
-        for (uint32_t b = 0; b < kCols / 32; ++b) {
-            uint8_t* blk = weights.data() + r * rb + b * 34;
-            const uint16_t d = tn::fp32_to_fp16(0.25f + 0.05f * static_cast<float>((r + b) % 5));
-            std::memcpy(blk, &d, 2);
-            for (uint32_t j = 0; j < 32; ++j) {
-                blk[2 + j] = static_cast<uint8_t>(static_cast<int8_t>(((r * 3 + b * 7 + j) % 21) - 10));
+    tn::ThreadPool pool(1);
+    auto verify_type = [&](tn::gguf::TensorType type, uint32_t rows, uint32_t cols, const char* label) -> bool {
+        const uint64_t rb = tn::quant::row_bytes(type, cols);
+        std::vector<uint8_t> weights(static_cast<size_t>(rows * rb), 0);
+        if (type == tn::gguf::TensorType::Q8_0) {
+            for (uint32_t r = 0; r < rows; ++r) {
+                for (uint32_t b = 0; b < cols / 32; ++b) {
+                    uint8_t* blk = weights.data() + r * rb + b * 34;
+                    const uint16_t d = tn::fp32_to_fp16(0.25f + 0.05f * static_cast<float>((r + b) % 5));
+                    std::memcpy(blk, &d, 2);
+                    for (uint32_t j = 0; j < 32; ++j)
+                        blk[2 + j] = static_cast<uint8_t>(static_cast<int8_t>(((r * 3 + b * 7 + j) % 21) - 10));
+                }
+            }
+        } else if (type == tn::gguf::TensorType::Q4_0) {
+            for (uint32_t r = 0; r < rows; ++r) {
+                for (uint32_t b = 0; b < cols / 32; ++b) {
+                    uint8_t* blk = weights.data() + r * rb + b * 18;
+                    const uint16_t d = tn::fp32_to_fp16(0.2f + 0.04f * static_cast<float>((r + b) % 5));
+                    std::memcpy(blk, &d, 2);
+                    for (uint32_t j = 0; j < 16; ++j)
+                        blk[2 + j] = static_cast<uint8_t>(((j + r) & 0x0Fu) | (((15u - j + b) & 0x0Fu) << 4));
+                }
+            }
+        } else if (type == tn::gguf::TensorType::Q4_K) {
+            for (uint32_t r = 0; r < rows; ++r) {
+                uint8_t* blk = weights.data() + r * rb;
+                const uint16_t d = tn::fp32_to_fp16(0.15f + 0.05f * (r % 4));
+                const uint16_t dmin = tn::fp32_to_fp16(0.04f + 0.01f * (r % 3));
+                std::memcpy(blk, &d, 2);
+                std::memcpy(blk + 2, &dmin, 2);
+                for (uint32_t i = 0; i < 12; ++i) blk[4 + i] = static_cast<uint8_t>((i * 19 + r * 7) & 0xFFu);
+                for (uint32_t i = 0; i < 128; ++i) blk[16 + i] = static_cast<uint8_t>((i * 29 + r * 11) & 0xFFu);
             }
         }
-    }
-    std::vector<float> x(kCols, 0.0f);
-    for (uint32_t c = 0; c < kCols; ++c) x[c] = (static_cast<int>(c % 11) - 5) * 0.125f;
-
-    std::vector<float> cpu_y(kRows, 0.0f);
-    std::vector<float> gpu_y(kRows, -9999.0f);
-    tn::ThreadPool pool(1);
-    tn::quant::matvec_parallel(pool, tn::gguf::TensorType::Q8_0, weights.data(), x.data(), cpu_y.data(), kRows, kCols);
-
-    if (!matvec(tn::gguf::TensorType::Q8_0, weights.data(), kRows, kCols, x.data(), gpu_y.data())) {
-        return fail_init("Q8_0 compute shader dispatch failed self-test");
-    }
-    for (uint32_t r = 0; r < kRows; ++r) {
-        if (!std::isfinite(gpu_y[r]) || std::fabs(gpu_y[r] - cpu_y[r]) > 1e-3f * std::max(1.0f, std::fabs(cpu_y[r]))) {
-            return fail_init("Q8_0 compute shader failed numerical parity check");
+        std::vector<float> x(cols, 0.0f);
+        for (uint32_t c = 0; c < cols; ++c) x[c] = (static_cast<int>(c % 11) - 5) * 0.125f;
+        std::vector<float> cpu_y(rows, 0.0f);
+        std::vector<float> gpu_y(rows, -9999.0f);
+        tn::quant::matvec_parallel(pool, type, weights.data(), x.data(), cpu_y.data(), rows, cols);
+        if (!matvec(type, weights.data(), rows, cols, x.data(), gpu_y.data())) {
+            if (reason_out) *reason_out = std::string(label) + " compute shader dispatch failed";
+            return false;
         }
-    }
-    if (reason_out) *reason_out = "deko3d Q8_0/F32 compute parity verified";
+        for (uint32_t r = 0; r < rows; ++r) {
+            if (!std::isfinite(gpu_y[r]) ||
+                std::fabs(gpu_y[r] - cpu_y[r]) > 1e-3f * std::max(1.0f, std::fabs(cpu_y[r]))) {
+                if (reason_out) *reason_out = std::string(label) + " compute shader failed numerical parity check";
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (!verify_type(tn::gguf::TensorType::Q8_0, 64, 128, "Q8_0")) return fail_init(reason_out ? reason_out->c_str() : "Q8_0 parity failed");
+    if (!verify_type(tn::gguf::TensorType::Q4_0, 32, 128, "Q4_0")) return fail_init(reason_out ? reason_out->c_str() : "Q4_0 parity failed");
+    if (!verify_type(tn::gguf::TensorType::Q4_K, 16, 256, "Q4_K")) return fail_init(reason_out ? reason_out->c_str() : "Q4_K parity failed");
+
+    if (reason_out) *reason_out = "deko3d Q8_0/Q4_0/Q4_K/F32 compute parity verified";
     return true;
 }
 
@@ -120,51 +154,71 @@ bool SwitchGpuAccelerator::matvec(tn::gguf::TensorType type, const uint8_t* weig
                                   const float* x, float* y) {
     if (!ready_ || !impl_ || !weights || !x || !y || rows == 0 || cols == 0) return false;
     uint32_t mode = 0;
-    uint64_t w_bytes = 0;
+    uint64_t rb = 0;
     if (type == tn::gguf::TensorType::Q8_0) {
         if ((cols & 31u) != 0) return false;
         mode = 0;
-        w_bytes = rows * (cols / 32u) * 34u;
+        rb = (cols / 32u) * 34u;
     } else if (type == tn::gguf::TensorType::F32) {
         mode = 1;
-        w_bytes = rows * cols * sizeof(float);
+        rb = cols * sizeof(float);
+    } else if (type == tn::gguf::TensorType::Q4_0) {
+        if ((cols & 31u) != 0) return false;
+        mode = 2;
+        rb = (cols / 32u) * 18u;
+    } else if (type == tn::gguf::TensorType::Q4_K) {
+        if ((cols & 255u) != 0) return false;
+        mode = 3;
+        rb = (cols / 256u) * 144u;
     } else {
         return false;
     }
 
-    const uint64_t w_aligned = align_up_u64(w_bytes, 256);
     const uint64_t x_bytes = align_up_u64(cols * sizeof(float), 256);
-    const uint64_t y_bytes = align_up_u64(rows * sizeof(float), 256);
     const uint64_t p_bytes = 256;
-    if (w_aligned + x_bytes + y_bytes + p_bytes > Impl::kStagingBytes) return false;
+    const uint64_t fixed_overhead = x_bytes + p_bytes + 4096;
+    if (impl_->staging_bytes <= fixed_overhead) return false;
+
+    const uint64_t per_row_budget = rb + sizeof(float);
+    uint64_t max_rows = (impl_->staging_bytes - fixed_overhead) / std::max<uint64_t>(1, per_row_budget);
+    if (max_rows >= 32) max_rows = (max_rows / 32u) * 32u;
+    if (max_rows == 0) return false;
 
     auto* base_cpu = static_cast<uint8_t*>(impl_->data.getCpuAddr());
     const DkGpuAddr base_gpu = impl_->data.getGpuAddr();
 
-    std::memcpy(base_cpu, weights, static_cast<size_t>(w_bytes));
-    if (w_aligned > w_bytes) std::memset(base_cpu + w_bytes, 0, static_cast<size_t>(w_aligned - w_bytes));
-    std::memcpy(base_cpu + w_aligned, x, static_cast<size_t>(cols * sizeof(float)));
-    const uint32_t params[4] = {static_cast<uint32_t>(rows), static_cast<uint32_t>(cols), mode, 0u};
-    std::memcpy(base_cpu + w_aligned + x_bytes + y_bytes, params, sizeof(params));
+    for (uint64_t chunk_start = 0; chunk_start < rows; chunk_start += max_rows) {
+        const uint64_t chunk_rows = std::min(max_rows, rows - chunk_start);
+        const uint64_t w_bytes = chunk_rows * rb;
+        const uint64_t w_aligned = align_up_u64(w_bytes, 256);
+        const uint64_t y_bytes = align_up_u64(chunk_rows * sizeof(float), 256);
+        if (w_aligned + x_bytes + y_bytes + p_bytes > impl_->staging_bytes) return false;
 
-    impl_->commands.clear();
-    impl_->commands.addMemory(impl_->cmd_memory, 0, Impl::kCmdSize);
-    impl_->commands.bindShaders(DkStageFlag_Compute, {&impl_->shader});
-    impl_->commands.bindStorageBuffer(DkStage_Compute, 0, base_gpu, static_cast<uint32_t>(w_aligned));
-    impl_->commands.bindStorageBuffer(DkStage_Compute, 1, base_gpu + w_aligned, static_cast<uint32_t>(x_bytes));
-    impl_->commands.bindStorageBuffer(DkStage_Compute, 2, base_gpu + w_aligned + x_bytes,
-                                      static_cast<uint32_t>(y_bytes));
-    impl_->commands.bindStorageBuffer(DkStage_Compute, 3, base_gpu + w_aligned + x_bytes + y_bytes,
-                                      static_cast<uint32_t>(p_bytes));
-    impl_->commands.dispatchCompute(static_cast<uint32_t>((rows + 31u) / 32u), 1, 1);
-    const auto list = impl_->commands.finishList();
-    impl_->queue.submitCommands(list);
-    impl_->queue.waitIdle();
-    if (impl_->queue.isInErrorState()) {
-        ready_ = false;
-        return false;
+        std::memcpy(base_cpu, weights + chunk_start * rb, static_cast<size_t>(w_bytes));
+        if (w_aligned > w_bytes) std::memset(base_cpu + w_bytes, 0, static_cast<size_t>(w_aligned - w_bytes));
+        std::memcpy(base_cpu + w_aligned, x, static_cast<size_t>(cols * sizeof(float)));
+        const uint32_t params[4] = {static_cast<uint32_t>(chunk_rows), static_cast<uint32_t>(cols), mode, 0u};
+        std::memcpy(base_cpu + w_aligned + x_bytes + y_bytes, params, sizeof(params));
+
+        impl_->commands.clear();
+        impl_->commands.addMemory(impl_->cmd_memory, 0, Impl::kCmdSize);
+        impl_->commands.bindShaders(DkStageFlag_Compute, {&impl_->shader});
+        impl_->commands.bindStorageBuffer(DkStage_Compute, 0, base_gpu, static_cast<uint32_t>(w_aligned));
+        impl_->commands.bindStorageBuffer(DkStage_Compute, 1, base_gpu + w_aligned, static_cast<uint32_t>(x_bytes));
+        impl_->commands.bindStorageBuffer(DkStage_Compute, 2, base_gpu + w_aligned + x_bytes,
+                                          static_cast<uint32_t>(y_bytes));
+        impl_->commands.bindStorageBuffer(DkStage_Compute, 3, base_gpu + w_aligned + x_bytes + y_bytes,
+                                          static_cast<uint32_t>(p_bytes));
+        impl_->commands.dispatchCompute(static_cast<uint32_t>((chunk_rows + 31u) / 32u), 1, 1);
+        const auto list = impl_->commands.finishList();
+        impl_->queue.submitCommands(list);
+        impl_->queue.waitIdle();
+        if (impl_->queue.isInErrorState()) {
+            ready_ = false;
+            return false;
+        }
+        std::memcpy(y + chunk_start, base_cpu + w_aligned + x_bytes, static_cast<size_t>(chunk_rows * sizeof(float)));
     }
-    std::memcpy(y, base_cpu + w_aligned + x_bytes, static_cast<size_t>(rows * sizeof(float)));
     return true;
 }
 

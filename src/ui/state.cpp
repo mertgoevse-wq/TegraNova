@@ -196,6 +196,7 @@ UiState build_ui_state(const UiStateInput& in) {
         s.api_token_required = in.settings->api_token_required || in.settings->api_lan;
         s.persona = in.settings->persona;
         s.compute_mode = compute_mode_label(parse_compute_mode(in.settings->compute_mode));
+        s.kv_quant = in.settings->kv_quant;
         s.tools_enabled = in.settings->tools_enabled;
         s.memory_enabled = in.settings->memory_enabled;
         s.show_thinking = in.settings->show_thinking;

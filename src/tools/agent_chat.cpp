@@ -186,7 +186,8 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
             "/rag <query>     - Search local knowledge base excerpts\n"
             "/ask <question>  - Grounded LLM prompt with top RAG context\n"
             "/workflow [...]  - List or run offline multi-step workflows\n"
-            "/compact         - Compact older chat turns to save context tokens";
+            "/compact         - Compact older chat turns to save context tokens\n"
+            "/compile <tgt> <model> - Compile GGUF + hybrid schedule to glsl/cpp/wgsl";
         res.notice = "Displayed slash command reference.";
         return res;
     }
@@ -604,6 +605,34 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
         res.response_text = "Compacted chat history from " + std::to_string(chat_history.size()) + " to " +
                             std::to_string(res.compacted_history.size()) + " messages.";
         res.notice = res.response_text;
+        return res;
+    }
+
+    if (cmd == "/compile") {
+        std::string target = "glsl";
+        std::string model_path;
+        std::string sub, tail;
+        split_first_word(arg, &sub, &tail);
+        const std::string sub_low = to_lower(sub);
+        if (sub_low == "glsl" || sub_low == "cpp" || sub_low == "wgsl" || sub_low == "webgpu") {
+            target = sub_low;
+            model_path = trim_copy(tail);
+        } else {
+            model_path = trim_copy(arg);
+        }
+        if (model_path.empty()) {
+            res.response_text = "Usage: /compile [glsl|cpp|wgsl] <model_filename_or_path>";
+            return res;
+        }
+        Json args = Json::object();
+        args["target"] = target;
+        args["model_path"] = model_path;
+        args["mode"] = "hybrid_stream";
+        args["kv_quant"] = "q8_0";
+        const auto ex = registry.execute("compile_model", args, chat_history.size());
+        res.created_file = ex.created_file;
+        res.response_text = ex.output;
+        res.notice = ex.ok ? ("Compiled model target: " + target) : ex.output;
         return res;
     }
 

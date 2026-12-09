@@ -26,6 +26,15 @@
 
 namespace tn {
 
+enum class KvQuant {
+    Fp32,
+    Fp16,
+    Q8_0,
+};
+
+const char* kv_quant_name(KvQuant q);
+KvQuant parse_kv_quant(const std::string& s);
+
 struct ModelInfo {
     std::string arch;
     std::string name;
@@ -61,6 +70,10 @@ struct ModelInfo {
     uint32_t lora_tensors = 0;
     uint64_t lora_bytes = 0;
     uint32_t n_ctx_configured = 0;
+    KvQuant kv_quant = KvQuant::Fp32;
+    uint32_t resident_layers = 0;
+    uint32_t streamed_layers = 0;
+    uint64_t stream_buffer_bytes = 0;
     std::vector<std::string> warnings;
 
     Json to_json() const;
@@ -75,6 +88,7 @@ struct GenerationParams {
     float repeat_penalty = 1.0f;  // llama.cpp completion default; chat sets ~1.1
     int32_t repeat_last_n = 64;
     uint64_t seed = 0;  // 0 = derive from time
+    bool speculative_lookup = false;
     std::vector<std::string> stop_strings;
 };
 
@@ -85,6 +99,11 @@ struct GenerationStats {
     double pp_time_s = 0.0;
     double tg_time_s = 0.0;
     uint64_t peak_memory_bytes = 0;
+    uint64_t layers_streamed = 0;
+    uint64_t streamed_bytes = 0;
+    uint64_t gpu_matvec_calls = 0;
+    uint64_t cpu_matvec_calls = 0;
+    uint32_t speculative_accepted = 0;
     bool context_full = false;
     bool cancelled = false;
 
@@ -114,6 +133,13 @@ public:
         // Optional hybrid/GPU matvec offload (0 = pure CPU).
         uint32_t gpu_layers = 0;
         MatvecAccelerator matvec_accelerator;
+        // Low-hardware optimizations: quantized KV cache, AirLLM/FlexGen layer streaming,
+        // cooperative CPU/GPU intra-layer row splitting, and PowerInfer FFN sparsity gating.
+        KvQuant kv_quant = KvQuant::Fp32;
+        bool allow_layer_streaming = false;
+        uint32_t max_resident_layers = 0;  // 0 = auto from hardware profile budget
+        float hybrid_gpu_split = 1.0f;     // (0,1) splits each GPU layer rows between GPU and CPU pool
+        float ffn_sparsity_threshold = 0.0f;
     };
 
     ~Engine();
@@ -171,6 +197,8 @@ private:
 
     Status bind_tensors();
     TensorRef bind(const std::string& name, uint64_t rows, uint64_t cols, bool required);
+    const Layer* resolve_layer(uint32_t layer) const;
+    void store_kv(uint32_t layer, uint32_t pos, const float* k, const float* v);
     VoidResult embed_row(int32_t token, float* out) const;
     void rmsnorm(const float* x, const float* w, float* out, uint32_t n) const;
     void rope(float* q, float* k, uint32_t pos) const;
@@ -186,6 +214,13 @@ private:
 
     std::vector<uint8_t> blob_;
     std::vector<uint64_t> tensor_offsets_;
+    std::vector<uint8_t> tensor_resident_;
+    std::vector<std::vector<size_t>> layer_tensor_indices_;
+    bool layer_streaming_ = false;
+    uint32_t resident_layers_ = 0;
+    mutable int32_t streamed_layer_loaded_ = -1;
+    mutable std::vector<uint8_t> stream_layer_buf_;
+    mutable Layer streamed_layer_refs_;
     // F32 replacements for tensors modified by a LoRA adapter.
     std::map<std::string, std::vector<float>> lora_overrides_;
     std::vector<Layer> layers_;
@@ -197,14 +232,24 @@ private:
     mutable ThreadPool pool_{1};
     std::vector<float> x_, hb_, hb2_, q_, k_, v_, attn_out_, gate_, up_, ff_, logits_;
     mutable std::vector<float> attn_scores_;
+    KvQuant kv_quant_ = KvQuant::Fp32;
     std::vector<float> k_cache_, v_cache_;
+    std::vector<uint16_t> k_cache_f16_, v_cache_f16_;
+    std::vector<int8_t> k_cache_q8_, v_cache_q8_;
+    std::vector<float> k_scale_q8_, v_scale_q8_;
     uint32_t pos_ = 0;
     std::atomic<bool> cancel_{false};
     mutable std::mt19937_64 rng_{std::random_device{}()};
     bool bind_error_ = false;
     std::string bind_error_message_;
     uint32_t gpu_layers_ = 0;
+    float hybrid_gpu_split_ = 1.0f;
+    float ffn_sparsity_threshold_ = 0.0f;
     MatvecAccelerator matvec_accelerator_;
+    mutable std::atomic<uint64_t> gpu_matvec_calls_{0};
+    mutable std::atomic<uint64_t> cpu_matvec_calls_{0};
+    mutable uint64_t eval_layers_streamed_ = 0;
+    mutable uint64_t eval_streamed_bytes_ = 0;
 };
 
 }  // namespace tn

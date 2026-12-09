@@ -3,6 +3,7 @@
 #include "tn/rope.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include "tn/json.hpp"
 #include "tn/log.hpp"
 #include "tn/lora.hpp"
+#include "tn/memory.hpp"
 #include "tn/quant.hpp"
 
 namespace tn {
@@ -37,6 +39,26 @@ void softmax_inplace(float* x, uint32_t n) {
 
 float silu(float x) { return x / (1.0f + std::exp(-x)); }
 
+int parse_blk_layer_index(const std::string& name) {
+    if (name.rfind("blk.", 0) != 0) return -1;
+    size_t dot = name.find('.', 4);
+    if (dot == std::string::npos || dot == 4) return -1;
+    int val = 0;
+    for (size_t i = 4; i < dot; ++i) {
+        unsigned char c = static_cast<unsigned char>(name[i]);
+        if (!std::isdigit(c)) return -1;
+        val = val * 10 + (c - '0');
+    }
+    return val;
+}
+
+std::string layer_suffix(const std::string& name) {
+    if (name.rfind("blk.", 0) != 0) return {};
+    size_t dot = name.find('.', 4);
+    if (dot == std::string::npos) return {};
+    return name.substr(dot + 1);
+}
+
 std::string quant_summary(const gguf::File& f) {
     std::map<std::string, int> counts;
     for (const auto& t : f.tensors()) counts[gguf::tensor_type_name(t.type)]++;
@@ -51,6 +73,23 @@ std::string quant_summary(const gguf::File& f) {
 }
 
 }  // namespace
+
+const char* kv_quant_name(KvQuant q) {
+    switch (q) {
+        case KvQuant::Fp32: return "fp32";
+        case KvQuant::Fp16: return "fp16";
+        case KvQuant::Q8_0: return "q8_0";
+    }
+    return "fp32";
+}
+
+KvQuant parse_kv_quant(const std::string& s) {
+    std::string l = s;
+    for (char& ch : l) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (l == "fp16" || l == "f16" || l == "16") return KvQuant::Fp16;
+    if (l == "q8_0" || l == "q8" || l == "int8" || l == "8") return KvQuant::Q8_0;
+    return KvQuant::Fp32;
+}
 
 Json ModelInfo::to_json() const {
     Json j = Json::object();
@@ -80,6 +119,10 @@ Json ModelInfo::to_json() const {
     j["scratch_bytes"] = scratch_bytes;
     j["bits_per_weight"] = bits_per_weight;
     j["chat_format"] = chat_format;
+    j["kv_quant"] = kv_quant_name(kv_quant);
+    j["resident_layers"] = resident_layers;
+    j["streamed_layers"] = streamed_layers;
+    j["stream_buffer_bytes"] = stream_buffer_bytes;
     Json warns = Json::array();
     for (const auto& w : warnings) warns.push_back(Json(w));
     j["warnings"] = warns;
@@ -95,6 +138,11 @@ Json GenerationStats::to_json() const {
     j["pp_tokens_per_s"] = prompt_tokens_per_s();
     j["tg_tokens_per_s"] = gen_tokens_per_s();
     j["peak_memory_bytes"] = peak_memory_bytes;
+    j["layers_streamed"] = layers_streamed;
+    j["streamed_bytes"] = streamed_bytes;
+    j["gpu_matvec_calls"] = gpu_matvec_calls;
+    j["cpu_matvec_calls"] = cpu_matvec_calls;
+    j["speculative_accepted"] = speculative_accepted;
     j["context_full"] = context_full;
     j["cancelled"] = cancelled;
     return j;
@@ -268,7 +316,83 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
 
     const uint64_t total_weights = total + lora_bytes;
     info.weight_bytes = total_weights;
-    if (hw) {
+
+    uint32_t ctx = options.n_ctx;
+    if (ctx == 0) ctx = std::min<uint32_t>(info.n_ctx_train, 2048);
+    ctx = std::max<uint32_t>(ctx, 64);
+    if (ctx > info.n_ctx_train) {
+        info.warnings.push_back("requested context exceeds trained context; clamped");
+        ctx = info.n_ctx_train;
+    }
+    info.n_ctx_configured = ctx;
+    info.kv_quant = options.kv_quant;
+    engine->kv_quant_ = options.kv_quant;
+
+    info.kv_bytes = kv_cache_bytes(info.n_layer, info.n_head_kv, info.head_dim, ctx, options.kv_quant);
+    const uint64_t scratch = info.n_embd * 4ull + info.n_ff * 4ull + attention_width * 8ull +
+                             info.n_vocab * 4ull + static_cast<uint64_t>(info.n_head) * ctx * 4ull +
+                             4ull * 1024 * 1024;
+    info.scratch_bytes = scratch;
+
+    // Partition tensors into base weights vs per-layer weights for optional 3-tier AirLLM/FlexGen streaming.
+    engine->layer_tensor_indices_.assign(info.n_layer, {});
+    std::vector<int> tensor_layer(tensors.size(), -1);
+    std::vector<uint64_t> layer_bytes(info.n_layer, 0);
+    uint64_t base_blob_bytes = 0;
+    for (size_t i = 0; i < tensors.size(); ++i) {
+        const uint64_t aligned_sz = align_up(tensors[i].bytes(), kAlignment);
+        const int lidx = parse_blk_layer_index(tensors[i].name);
+        if (lidx >= 0 && static_cast<uint32_t>(lidx) < info.n_layer) {
+            tensor_layer[i] = lidx;
+            engine->layer_tensor_indices_[static_cast<size_t>(lidx)].push_back(i);
+            layer_bytes[static_cast<size_t>(lidx)] += aligned_sz;
+        } else {
+            base_blob_bytes += aligned_sz;
+        }
+    }
+    uint64_t max_layer_bytes = 0;
+    for (uint64_t lb : layer_bytes) max_layer_bytes = std::max(max_layer_bytes, lb);
+
+    uint32_t resident_layers = info.n_layer;
+    if (options.allow_layer_streaming) {
+        if (options.max_resident_layers > 0) {
+            resident_layers = std::min(options.max_resident_layers, info.n_layer);
+        } else if (hw) {
+            const uint64_t budget = usable_model_memory(*hw);
+            const uint64_t non_layer_need = base_blob_bytes + lora_bytes + info.kv_bytes + scratch;
+            if (budget > 0 && non_layer_need + max_layer_bytes > budget) {
+                char buf[256];
+                std::snprintf(buf, sizeof(buf),
+                              "streaming buffer + KV needs %.1f MiB but only %.1f MiB are usable",
+                              static_cast<double>(non_layer_need + max_layer_bytes) / (1024.0 * 1024.0),
+                              static_cast<double>(budget) / (1024.0 * 1024.0));
+                return Result<std::unique_ptr<Engine>>::failure(Code::OutOfMemory, buf);
+            }
+            if (budget > 0) {
+                uint64_t rem = budget - non_layer_need;
+                uint64_t fit = 0;
+                uint32_t fit_layers = 0;
+                for (uint32_t l = 0; l < info.n_layer; ++l) {
+                    if (fit + layer_bytes[l] <= rem) {
+                        fit += layer_bytes[l];
+                        ++fit_layers;
+                    } else {
+                        break;
+                    }
+                }
+                if (fit_layers < info.n_layer) {
+                    // Reserve 1 layer worth of RAM for the reusable disk-streaming buffer.
+                    while (fit_layers > 0 && fit + max_layer_bytes > rem) {
+                        --fit_layers;
+                        fit -= layer_bytes[fit_layers];
+                    }
+                    resident_layers = fit_layers;
+                }
+            }
+        } else {
+            resident_layers = std::max<uint32_t>(1, info.n_layer / 2);
+        }
+    } else if (hw) {
         const uint64_t budget = usable_model_memory(*hw);
         if (budget > 0 && total_weights > budget) {
             char buf[256];
@@ -280,44 +404,50 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
         }
     }
 
-    uint32_t ctx = options.n_ctx;
-    if (ctx == 0) ctx = std::min<uint32_t>(info.n_ctx_train, 2048);
-    ctx = std::max<uint32_t>(ctx, 64);
-    if (ctx > info.n_ctx_train) {
-        info.warnings.push_back("requested context exceeds trained context; clamped");
-        ctx = info.n_ctx_train;
-    }
-    info.n_ctx_configured = ctx;
-
-    // KV cache: [layer][pos][kv_head][head_dim] for K and V, fp32.
-    const uint64_t kv_per_token = static_cast<uint64_t>(info.n_layer) * 2ull * info.n_head_kv * info.head_dim * 4ull;
-    info.kv_bytes = kv_per_token * ctx;
-    const uint64_t scratch = info.n_embd * 4ull + info.n_ff * 4ull + attention_width * 8ull +
-                             info.n_vocab * 4ull + ctx * 4ull + 4ull * 1024 * 1024;
-    info.scratch_bytes = scratch;
+    const bool layer_streaming = (resident_layers < info.n_layer);
+    engine->layer_streaming_ = layer_streaming;
+    engine->resident_layers_ = resident_layers;
+    info.resident_layers = resident_layers;
+    info.streamed_layers = info.n_layer - resident_layers;
+    info.stream_buffer_bytes = layer_streaming ? (max_layer_bytes + 4096) : 0;
 
     engine->pool_.set_concurrency(options.n_threads);
     engine->gpu_layers_ = options.gpu_layers;
+    engine->hybrid_gpu_split_ = options.hybrid_gpu_split;
+    engine->ffn_sparsity_threshold_ = options.ffn_sparsity_threshold;
     engine->matvec_accelerator_ = options.matvec_accelerator;
     info.warnings.push_back("cpu threads: " + std::to_string(engine->pool_.concurrency()));
+    if (options.kv_quant != KvQuant::Fp32) {
+        info.warnings.push_back(std::string("kv cache: ") + kv_quant_name(options.kv_quant));
+    }
+    if (layer_streaming) {
+        info.warnings.push_back("layer streaming: " + std::to_string(resident_layers) + " RAM / " +
+                                std::to_string(info.streamed_layers) + " disk");
+    }
 
     if (!options.verbose) { /* loading logs at debug level only */ }
-    TN_INFO("engine", "loading %s (%s, %s): %.1f MiB weights, %.1f MiB KV, ctx %u",
-            path.c_str(), info.name.c_str(), info.quantization.c_str(),
+    TN_INFO("engine", "loading %s (%s, %s, kv=%s): %.1f MiB weights, %.1f MiB KV, %u/%u resident layers, ctx %u",
+            path.c_str(), info.name.c_str(), info.quantization.c_str(), kv_quant_name(options.kv_quant),
             static_cast<double>(total_weights) / (1024.0 * 1024.0),
-            static_cast<double>(info.kv_bytes) / (1024.0 * 1024.0), ctx);
+            static_cast<double>(info.kv_bytes) / (1024.0 * 1024.0), resident_layers, info.n_layer, ctx);
 
-    // Allocate the weight blob.
-    const uint64_t total_with_pad = total + 4096;
+    // Allocate resident weight blob (only non-layer + resident layers) + single stream buffer if streaming.
+    uint64_t resident_total = base_blob_bytes;
+    for (uint32_t l = 0; l < resident_layers; ++l) resident_total += layer_bytes[l];
+    const uint64_t total_with_pad = resident_total + 4096;
     if (total_with_pad > static_cast<uint64_t>(SIZE_MAX)) {
         return Result<std::unique_ptr<Engine>>::failure(Code::OutOfMemory, "model too large for this address space");
     }
     engine->blob_.resize(static_cast<size_t>(total_with_pad));
     engine->tensor_offsets_.resize(tensors.size(), 0);
+    engine->tensor_resident_.assign(tensors.size(), 0);
 
     uint64_t offset = 0;
     for (size_t i = 0; i < tensors.size(); ++i) {
         const auto& t = tensors[i];
+        const int lidx = tensor_layer[i];
+        const bool is_resident = (lidx < 0) || (static_cast<uint32_t>(lidx) < resident_layers);
+        if (!is_resident) continue;
         if (offset + t.bytes() > engine->blob_.size()) {
             return Result<std::unique_ptr<Engine>>::failure(Code::Internal, "weight blob overflow");
         }
@@ -327,7 +457,11 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
                                                             "reading tensor " + t.name + ": " + st.message);
         }
         engine->tensor_offsets_[i] = offset;
+        engine->tensor_resident_[i] = 1;
         offset += align_up(t.bytes(), kAlignment);
+    }
+    if (layer_streaming) {
+        engine->stream_layer_buf_.resize(static_cast<size_t>(info.stream_buffer_bytes));
     }
 
     // Apply LoRA deltas after the base weights are in memory. Each adapted
@@ -350,7 +484,16 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
                                                                 "LoRA base row width unsupported: " + pair.base);
             }
             std::vector<float> weights(static_cast<size_t>(rows * cols), 0.0f);
-            const uint8_t* src = engine->blob_.data() + engine->tensor_offsets_[index];
+            std::vector<uint8_t> streamed_src;
+            const uint8_t* src = nullptr;
+            if (engine->tensor_resident_[index]) {
+                src = engine->blob_.data() + engine->tensor_offsets_[index];
+            } else {
+                streamed_src.resize(static_cast<size_t>(base->bytes()));
+                Status st = engine->file_.read_tensor(*base, streamed_src.data());
+                if (!st.ok()) return Result<std::unique_ptr<Engine>>::failure(st);
+                src = streamed_src.data();
+            }
             for (uint64_t r = 0; r < rows; ++r) {
                 quant::dequantize_row(base->type, src + r * row_bytes,
                                       weights.data() + static_cast<size_t>(r * cols),
@@ -363,7 +506,7 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
         info.lora_tensors = static_cast<uint32_t>(engine->lora_overrides_.size());
     }
 
-    // Scratch buffers.
+    // Scratch buffers + selected KV cache precision.
     const uint32_t hd = info.head_dim;
     engine->x_.assign(info.n_embd, 0.0f);
     engine->hb_.assign(info.n_embd, 0.0f);
@@ -375,10 +518,22 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     engine->gate_.assign(info.n_ff, 0.0f);
     engine->up_.assign(info.n_ff, 0.0f);
     engine->ff_.assign(info.n_ff, 0.0f);
-    engine->attn_scores_.assign(ctx, 0.0f);
+    engine->attn_scores_.assign(static_cast<size_t>(info.n_head) * ctx, 0.0f);
     engine->logits_.assign(info.n_vocab, 0.0f);
-    engine->k_cache_.assign(static_cast<size_t>(kv_per_token / 8ull * ctx), 0.0f);
-    engine->v_cache_.assign(static_cast<size_t>(kv_per_token / 8ull * ctx), 0.0f);
+    const size_t kv_elems = static_cast<size_t>(info.n_layer) * ctx * info.n_head_kv * hd;
+    const size_t kv_heads_total = static_cast<size_t>(info.n_layer) * ctx * info.n_head_kv;
+    if (options.kv_quant == KvQuant::Fp16) {
+        engine->k_cache_f16_.assign(kv_elems, 0u);
+        engine->v_cache_f16_.assign(kv_elems, 0u);
+    } else if (options.kv_quant == KvQuant::Q8_0) {
+        engine->k_cache_q8_.assign(kv_elems, 0);
+        engine->v_cache_q8_.assign(kv_elems, 0);
+        engine->k_scale_q8_.assign(kv_heads_total, 1.0f);
+        engine->v_scale_q8_.assign(kv_heads_total, 1.0f);
+    } else {
+        engine->k_cache_.assign(kv_elems, 0.0f);
+        engine->v_cache_.assign(kv_elems, 0.0f);
+    }
 
     // RoPE frequency table (optionally corrected for llama3 scaling).
     engine->split_rope_pairs_ = is_qwen2 || is_qwen3;
@@ -456,7 +611,7 @@ Engine::TensorRef Engine::bind(const std::string& name, uint64_t rows, uint64_t 
             bind_error_message_ = "tensor " + name + " has unsupported row width";
             return ref;
         }
-        ref.data = blob_.data() + tensor_offsets_[i];
+        ref.data = tensor_resident_[i] ? (blob_.data() + tensor_offsets_[i]) : nullptr;
         return ref;
     }
     if (required) {
@@ -503,11 +658,108 @@ Status Engine::bind_tensors() {
 }
 
 uint64_t Engine::memory_bytes() const {
-    return info_.weight_bytes + info_.kv_bytes + info_.scratch_bytes + info_.n_vocab * sizeof(int32_t);
+    return static_cast<uint64_t>(blob_.size()) + static_cast<uint64_t>(stream_layer_buf_.size()) + info_.kv_bytes +
+           info_.scratch_bytes + info_.lora_bytes + static_cast<uint64_t>(info_.n_vocab) * sizeof(int32_t);
+}
+
+const Engine::Layer* Engine::resolve_layer(uint32_t layer) const {
+    if (layer >= layers_.size()) return nullptr;
+    if (!layer_streaming_ || layer < resident_layers_) return &layers_[layer];
+    if (streamed_layer_loaded_ == static_cast<int32_t>(layer)) return &streamed_layer_refs_;
+
+    streamed_layer_refs_ = layers_[layer];
+    uint64_t off = 0;
+    uint64_t layer_bytes = 0;
+    for (size_t idx : layer_tensor_indices_[layer]) {
+        const auto& t = file_.tensors()[idx];
+        const uint64_t sz = t.bytes();
+        if (off + sz > stream_layer_buf_.size()) {
+            TN_ERROR("engine", "stream buffer overflow at layer %u tensor %s", layer, t.name.c_str());
+            return nullptr;
+        }
+        Status st = const_cast<gguf::File&>(file_).read_tensor(t, stream_layer_buf_.data() + off);
+        if (!st.ok()) {
+            TN_ERROR("engine", "failed streaming tensor %s: %s", t.name.c_str(), st.message.c_str());
+            return nullptr;
+        }
+        const uint8_t* ptr = stream_layer_buf_.data() + off;
+        auto override_it = lora_overrides_.find(t.name);
+        if (override_it != lora_overrides_.end()) {
+            ptr = reinterpret_cast<const uint8_t*>(override_it->second.data());
+        }
+        const std::string suf = layer_suffix(t.name);
+        if (suf == "attn_norm.weight") streamed_layer_refs_.attn_norm.data = ptr;
+        else if (suf == "attn_q.weight") streamed_layer_refs_.attn_q.data = ptr;
+        else if (suf == "attn_k.weight") streamed_layer_refs_.attn_k.data = ptr;
+        else if (suf == "attn_v.weight") streamed_layer_refs_.attn_v.data = ptr;
+        else if (suf == "attn_output.weight") streamed_layer_refs_.attn_out.data = ptr;
+        else if (suf == "ffn_norm.weight") streamed_layer_refs_.ffn_norm.data = ptr;
+        else if (suf == "ffn_gate.weight") streamed_layer_refs_.ffn_gate.data = ptr;
+        else if (suf == "ffn_up.weight") streamed_layer_refs_.ffn_up.data = ptr;
+        else if (suf == "ffn_down.weight") streamed_layer_refs_.ffn_down.data = ptr;
+        else if (suf == "attn_q.bias") streamed_layer_refs_.attn_q_bias.data = ptr;
+        else if (suf == "attn_k.bias") streamed_layer_refs_.attn_k_bias.data = ptr;
+        else if (suf == "attn_v.bias") streamed_layer_refs_.attn_v_bias.data = ptr;
+        else if (suf == "attn_q_norm.weight") streamed_layer_refs_.q_norm.data = ptr;
+        else if (suf == "attn_k_norm.weight") streamed_layer_refs_.k_norm.data = ptr;
+        off += align_up(sz, kAlignment);
+        layer_bytes += sz;
+    }
+    streamed_layer_loaded_ = static_cast<int32_t>(layer);
+    ++eval_layers_streamed_;
+    eval_streamed_bytes_ += layer_bytes;
+    return &streamed_layer_refs_;
+}
+
+void Engine::store_kv(uint32_t layer, uint32_t pos, const float* k, const float* v) {
+    const uint32_t hd = info_.head_dim;
+    const uint64_t head_elems = static_cast<uint64_t>(info_.n_head_kv) * hd;
+    const uint64_t layer_stride = static_cast<uint64_t>(info_.n_ctx_configured) * head_elems;
+    const uint64_t elem_off = static_cast<uint64_t>(layer) * layer_stride + static_cast<uint64_t>(pos) * head_elems;
+    if (kv_quant_ == KvQuant::Fp16) {
+        uint16_t* kd = k_cache_f16_.data() + elem_off;
+        uint16_t* vd = v_cache_f16_.data() + elem_off;
+        for (uint64_t i = 0; i < head_elems; ++i) {
+            kd[i] = fp32_to_fp16(k[i]);
+            vd[i] = fp32_to_fp16(v[i]);
+        }
+    } else if (kv_quant_ == KvQuant::Q8_0) {
+        int8_t* kd = k_cache_q8_.data() + elem_off;
+        int8_t* vd = v_cache_q8_.data() + elem_off;
+        const uint64_t scale_base =
+            (static_cast<uint64_t>(layer) * info_.n_ctx_configured + pos) * info_.n_head_kv;
+        for (uint32_t kvh = 0; kvh < info_.n_head_kv; ++kvh) {
+            const float* kh = k + static_cast<uint64_t>(kvh) * hd;
+            const float* vh = v + static_cast<uint64_t>(kvh) * hd;
+            int8_t* kdh = kd + static_cast<uint64_t>(kvh) * hd;
+            int8_t* vdh = vd + static_cast<uint64_t>(kvh) * hd;
+            float kamax = 0.0f, vamax = 0.0f;
+            for (uint32_t d = 0; d < hd; ++d) {
+                kamax = std::max(kamax, std::fabs(kh[d]));
+                vamax = std::max(vamax, std::fabs(vh[d]));
+            }
+            const float kscale = kamax > 0.0f ? (kamax / 127.0f) : 1.0f;
+            const float vscale = vamax > 0.0f ? (vamax / 127.0f) : 1.0f;
+            const float kinv = 1.0f / kscale;
+            const float vinv = 1.0f / vscale;
+            k_scale_q8_[scale_base + kvh] = kscale;
+            v_scale_q8_[scale_base + kvh] = vscale;
+            for (uint32_t d = 0; d < hd; ++d) {
+                const int kq = static_cast<int>(std::lround(kh[d] * kinv));
+                const int vq = static_cast<int>(std::lround(vh[d] * vinv));
+                kdh[d] = static_cast<int8_t>(std::clamp(kq, -127, 127));
+                vdh[d] = static_cast<int8_t>(std::clamp(vq, -127, 127));
+            }
+        }
+    } else {
+        std::memcpy(k_cache_.data() + elem_off, k, sizeof(float) * head_elems);
+        std::memcpy(v_cache_.data() + elem_off, v, sizeof(float) * head_elems);
+    }
 }
 
 void Engine::reset() {
     pos_ = 0;
+    streamed_layer_loaded_ = -1;
     clear_cancel();
 }
 
@@ -519,10 +771,29 @@ void Engine::matvec(const TensorRef& w, const float* x, float* y, const char* wh
         return;
     }
     if (matvec_accelerator_ && layer_index < gpu_layers_) {
+        if (hybrid_gpu_split_ > 0.05f && hybrid_gpu_split_ < 0.95f && w.rows >= 64) {
+            const uint64_t raw_gpu = static_cast<uint64_t>(static_cast<double>(w.rows) * hybrid_gpu_split_);
+            uint64_t gpu_rows = (raw_gpu / 32u) * 32u;
+            if (gpu_rows < 32u) gpu_rows = 32u;
+            if (gpu_rows < w.rows) {
+                const uint64_t rb = quant::row_bytes(w.type, w.cols);
+                if (rb > 0 && matvec_accelerator_(layer_index, what, w.type, w.data, gpu_rows, w.cols, x, y)) {
+                    gpu_matvec_calls_.fetch_add(1, std::memory_order_relaxed);
+                    const uint64_t cpu_rows = w.rows - gpu_rows;
+                    if (quant::matvec_parallel(pool_, w.type, w.data + gpu_rows * rb, x, y + gpu_rows, cpu_rows,
+                                               w.cols)) {
+                        cpu_matvec_calls_.fetch_add(1, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            }
+        }
         if (matvec_accelerator_(layer_index, what, w.type, w.data, w.rows, w.cols, x, y)) {
+            gpu_matvec_calls_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
     }
+    cpu_matvec_calls_.fetch_add(1, std::memory_order_relaxed);
     if (!quant::matvec_parallel(pool_, w.type, w.data, x, y, w.rows, w.cols)) {
         TN_ERROR("engine", "matvec failed for %s (type %s)", what, gguf::tensor_type_name(w.type));
         std::fill(y, y + w.rows, 0.0f);
@@ -564,29 +835,83 @@ void Engine::rope(float* q, float* k, uint32_t pos) const {
 void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_past) const {
     const uint32_t hd = info_.head_dim;
     const uint32_t group = info_.n_head / info_.n_head_kv;
-    const uint64_t layer_stride = static_cast<uint64_t>(info_.n_ctx_configured) * info_.n_head_kv * hd;
+    const uint32_t ctx = info_.n_ctx_configured;
+    const uint64_t layer_stride = static_cast<uint64_t>(ctx) * info_.n_head_kv * hd;
     const float scale = 1.0f / std::sqrt(static_cast<float>(hd));
-    const float* kbase = k_cache_.data() + static_cast<uint64_t>(layer) * layer_stride;
-    const float* vbase = v_cache_.data() + static_cast<uint64_t>(layer) * layer_stride;
     const uint32_t n = n_past + 1;
-    for (uint32_t h = 0; h < info_.n_head; ++h) {
-        const uint32_t kvh = h / group;
-        const float* qh = q + static_cast<uint64_t>(h) * hd;
-        for (uint32_t p = 0; p < n; ++p) {
-            const float* kh = kbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
-            float dot = 0.0f;
-            for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * kh[d];
-            attn_scores_[p] = dot * scale;
+
+    auto run_heads = [&](int64_t h_begin, int64_t h_end) {
+        for (uint32_t h = static_cast<uint32_t>(h_begin); h < static_cast<uint32_t>(h_end); ++h) {
+            const uint32_t kvh = h / group;
+            const float* qh = q + static_cast<uint64_t>(h) * hd;
+            float* scores = attn_scores_.data() + static_cast<uint64_t>(h) * ctx;
+
+            if (kv_quant_ == KvQuant::Fp16) {
+                const uint16_t* kbase = k_cache_f16_.data() + static_cast<uint64_t>(layer) * layer_stride;
+                const uint16_t* vbase = v_cache_f16_.data() + static_cast<uint64_t>(layer) * layer_stride;
+                for (uint32_t p = 0; p < n; ++p) {
+                    const uint16_t* kh = kbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
+                    float dot = 0.0f;
+                    for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * fp16_to_fp32(kh[d]);
+                    scores[p] = dot * scale;
+                }
+                softmax_inplace(scores, n);
+                float* oh = out + static_cast<uint64_t>(h) * hd;
+                for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
+                for (uint32_t p = 0; p < n; ++p) {
+                    const float w = scores[p];
+                    if (w == 0.0f) continue;
+                    const uint16_t* vh = vbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
+                    for (uint32_t d = 0; d < hd; ++d) oh[d] += w * fp16_to_fp32(vh[d]);
+                }
+            } else if (kv_quant_ == KvQuant::Q8_0) {
+                const int8_t* kbase = k_cache_q8_.data() + static_cast<uint64_t>(layer) * layer_stride;
+                const int8_t* vbase = v_cache_q8_.data() + static_cast<uint64_t>(layer) * layer_stride;
+                const uint64_t s_layer = static_cast<uint64_t>(layer) * ctx * info_.n_head_kv;
+                for (uint32_t p = 0; p < n; ++p) {
+                    const int8_t* kh = kbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
+                    const float ks = k_scale_q8_[s_layer + static_cast<uint64_t>(p) * info_.n_head_kv + kvh];
+                    float dot = 0.0f;
+                    for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * static_cast<float>(kh[d]);
+                    scores[p] = dot * ks * scale;
+                }
+                softmax_inplace(scores, n);
+                float* oh = out + static_cast<uint64_t>(h) * hd;
+                for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
+                for (uint32_t p = 0; p < n; ++p) {
+                    const float w = scores[p];
+                    if (w == 0.0f) continue;
+                    const int8_t* vh = vbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
+                    const float vs = v_scale_q8_[s_layer + static_cast<uint64_t>(p) * info_.n_head_kv + kvh];
+                    const float ws = w * vs;
+                    for (uint32_t d = 0; d < hd; ++d) oh[d] += ws * static_cast<float>(vh[d]);
+                }
+            } else {
+                const float* kbase = k_cache_.data() + static_cast<uint64_t>(layer) * layer_stride;
+                const float* vbase = v_cache_.data() + static_cast<uint64_t>(layer) * layer_stride;
+                for (uint32_t p = 0; p < n; ++p) {
+                    const float* kh = kbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
+                    float dot = 0.0f;
+                    for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * kh[d];
+                    scores[p] = dot * scale;
+                }
+                softmax_inplace(scores, n);
+                float* oh = out + static_cast<uint64_t>(h) * hd;
+                for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
+                for (uint32_t p = 0; p < n; ++p) {
+                    const float w = scores[p];
+                    if (w == 0.0f) continue;
+                    const float* vh = vbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
+                    for (uint32_t d = 0; d < hd; ++d) oh[d] += w * vh[d];
+                }
+            }
         }
-        softmax_inplace(attn_scores_.data(), n);
-        float* oh = out + static_cast<uint64_t>(h) * hd;
-        for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
-        for (uint32_t p = 0; p < n; ++p) {
-            const float w = attn_scores_[p];
-            if (w == 0.0f) continue;
-            const float* vh = vbase + (static_cast<uint64_t>(p) * info_.n_head_kv + kvh) * hd;
-            for (uint32_t d = 0; d < hd; ++d) oh[d] += w * vh[d];
-        }
+    };
+
+    if (pool_.concurrency() > 1 && info_.n_head >= 2 && n >= 16) {
+        pool_.parallel_for(static_cast<int64_t>(info_.n_head), run_heads);
+    } else {
+        run_heads(0, static_cast<int64_t>(info_.n_head));
     }
 }
 
@@ -597,13 +922,8 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
     }
     const uint32_t n_embd = info_.n_embd;
     const uint32_t hd = info_.head_dim;
-    const uint64_t k_layer_stride =
-        static_cast<uint64_t>(info_.n_ctx_configured) * info_.n_head_kv * hd;
-    const uint64_t kv_head_stride = hd;
 
     for (size_t ti = 0; ti < tokens.size(); ++ti) {
-        // Checked per token so that prompt processing is cancellable too; without
-        // this, B did nothing until prefill finished.
         if (cancel_.load(std::memory_order_relaxed) || (should_cancel && should_cancel())) {
             return fail(Code::Cancelled, "generation cancelled during prompt processing");
         }
@@ -611,7 +931,9 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
         auto st = embed_row(tokens[ti], x_.data());
         if (!st.ok()) return VoidResult::failure(st.status);
         for (uint32_t l = 0; l < info_.n_layer; ++l) {
-            const Layer& layer = layers_[l];
+            const Layer* lp = resolve_layer(l);
+            if (!lp) return fail(Code::IoError, "failed to load transformer layer " + std::to_string(l));
+            const Layer& layer = *lp;
             // --- attention block
             rmsnorm(x_.data(), reinterpret_cast<const float*>(layer.attn_norm.data), hb_.data(), n_embd);
             matvec(layer.attn_q, hb_.data(), q_.data(), "attn_q", l);
@@ -639,23 +961,24 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
                 for (uint32_t h = 0; h < info_.n_head_kv; ++h) rmsnorm(k_.data() + h * hd, w, k_.data() + h * hd, hd);
             }
             rope(q_.data(), k_.data(), pos);
-            // store K/V for this position
-            float* kdest = k_cache_.data() + static_cast<uint64_t>(l) * k_layer_stride +
-                           static_cast<uint64_t>(pos) * info_.n_head_kv * kv_head_stride;
-            float* vdest = v_cache_.data() + static_cast<uint64_t>(l) * k_layer_stride +
-                           static_cast<uint64_t>(pos) * info_.n_head_kv * kv_head_stride;
-            std::memcpy(kdest, k_.data(), sizeof(float) * info_.n_head_kv * hd);
-            std::memcpy(vdest, v_.data(), sizeof(float) * info_.n_head_kv * hd);
+            store_kv(l, pos, k_.data(), v_.data());
 
             attention(l, q_.data(), attn_out_.data(), pos);
             matvec(layer.attn_out, attn_out_.data(), hb2_.data(), "attn_output", l);
             for (uint32_t i = 0; i < n_embd; ++i) x_[i] += hb2_[i];
 
-            // --- feed forward (SwiGLU)
+            // --- feed forward (SwiGLU + optional PowerInfer dynamic sparsity gating)
             rmsnorm(x_.data(), reinterpret_cast<const float*>(layer.ffn_norm.data), hb_.data(), n_embd);
             matvec(layer.ffn_gate, hb_.data(), gate_.data(), "ffn_gate", l);
             matvec(layer.ffn_up, hb_.data(), up_.data(), "ffn_up", l);
-            for (uint32_t i = 0; i < info_.n_ff; ++i) ff_[i] = silu(gate_[i]) * up_[i];
+            if (ffn_sparsity_threshold_ > 0.0f) {
+                for (uint32_t i = 0; i < info_.n_ff; ++i) {
+                    const float act = silu(gate_[i]) * up_[i];
+                    ff_[i] = std::fabs(act) < ffn_sparsity_threshold_ ? 0.0f : act;
+                }
+            } else {
+                for (uint32_t i = 0; i < info_.n_ff; ++i) ff_[i] = silu(gate_[i]) * up_[i];
+            }
             matvec(layer.ffn_down, ff_.data(), hb2_.data(), "ffn_down", l);
             for (uint32_t i = 0; i < n_embd; ++i) x_[i] += hb2_[i];
         }
@@ -764,6 +1087,10 @@ Result<GenerationStats> Engine::generate_ids(const std::vector<int32_t>& prompt,
                                                 "prompt does not fit into the configured context window");
     }
     reset();
+    gpu_matvec_calls_.store(0, std::memory_order_relaxed);
+    cpu_matvec_calls_.store(0, std::memory_order_relaxed);
+    eval_layers_streamed_ = 0;
+    eval_streamed_bytes_ = 0;
     if (params.seed != 0) {
         rng_.seed(params.seed);
     } else {
@@ -777,6 +1104,10 @@ Result<GenerationStats> Engine::generate_ids(const std::vector<int32_t>& prompt,
     if (!st.ok() && st.status.code == Code::Cancelled) {
         stats.cancelled = true;
         clear_cancel();
+        stats.layers_streamed = eval_layers_streamed_;
+        stats.streamed_bytes = eval_streamed_bytes_;
+        stats.gpu_matvec_calls = gpu_matvec_calls_.load(std::memory_order_relaxed);
+        stats.cpu_matvec_calls = cpu_matvec_calls_.load(std::memory_order_relaxed);
         return Result<GenerationStats>::success(stats);
     }
     if (!st.ok()) return Result<GenerationStats>::failure(st.status);
@@ -785,17 +1116,35 @@ Result<GenerationStats> Engine::generate_ids(const std::vector<int32_t>& prompt,
     stats.pp_time_s = t1 - t0;
     recent.insert(recent.end(), prompt.begin(), prompt.end());
 
+    // Prompt-lookup draft predictor (greedy lossless lookahead from n-gram suffix matches)
+    int32_t lookup_candidate = -1;
+    auto find_lookup_draft = [&]() -> int32_t {
+        if (!params.speculative_lookup || params.temperature > 0.0f || recent.size() < 4) return -1;
+        const int32_t a = recent[recent.size() - 2];
+        const int32_t b = recent[recent.size() - 1];
+        for (size_t i = recent.size() - 3; i >= 1; --i) {
+            if (recent[i - 1] == a && recent[i] == b && i + 1 < recent.size() - 2) {
+                return recent[i + 1];
+            }
+            if (i == 1) break;
+        }
+        return -1;
+    };
+
     std::string pending_text;
     int32_t next = -1;
-    double gen_start = Clock::monotonic_s();
     for (int32_t produced = 0; produced < params.max_tokens; ++produced) {
         if (cancel_.load(std::memory_order_relaxed) || (should_cancel && should_cancel())) {
             stats.cancelled = true;
             clear_cancel();
             break;
         }
+        lookup_candidate = find_lookup_draft();
         next = select_token(params, recent);
         if (next < 0) break;
+        if (lookup_candidate >= 0 && next == lookup_candidate) {
+            ++stats.speculative_accepted;
+        }
         // Stop conditions
         bool stop = false;
         for (int32_t stop_id : chat_template_.stop_tokens) {
@@ -830,7 +1179,10 @@ Result<GenerationStats> Engine::generate_ids(const std::vector<int32_t>& prompt,
         }
         stats.tg_time_s += Clock::monotonic_s() - g0;
     }
-    (void)gen_start;
+    stats.layers_streamed = eval_layers_streamed_;
+    stats.streamed_bytes = eval_streamed_bytes_;
+    stats.gpu_matvec_calls = gpu_matvec_calls_.load(std::memory_order_relaxed);
+    stats.cpu_matvec_calls = cpu_matvec_calls_.load(std::memory_order_relaxed);
     TN_DEBUG("engine", "generated %u tokens in %.2fs (%.2f tok/s), prompt %u in %.2fs (%.2f tok/s)",
              stats.generated_tokens, stats.tg_time_s, stats.gen_tokens_per_s(), stats.prompt_tokens, stats.pp_time_s,
              stats.prompt_tokens_per_s());

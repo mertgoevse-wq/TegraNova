@@ -25,6 +25,7 @@
 #include "tn/hub.hpp"
 #include "tn/hub_search.hpp"
 #include "tn/http.hpp"
+#include "tn/hybrid.hpp"
 #include "tn/json.hpp"
 #include "tn/library.hpp"
 #include "tn/log.hpp"
@@ -32,6 +33,7 @@
 #include "tn/media.hpp"
 #include "tn/memory.hpp"
 #include "tn/memory_store.hpp"
+#include "tn/model_compiler.hpp"
 #include "tn/pdf.hpp"
 #include "tn/rag.hpp"
 #include "tn/workflows.hpp"
@@ -99,6 +101,13 @@ struct Args {
     std::string look;
     std::string scene;
     std::string end_image;
+    std::string kv_quant = "fp32";
+    std::string compute_mode;
+    std::string target = "glsl";
+    bool stream_layers = false;
+    uint32_t max_resident_layers = 0;
+    double hybrid_split = 1.0;
+    bool speculative = false;
     int frames = 24;
     int fps = 12;
     bool register_ref = false;
@@ -162,6 +171,14 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--look") a.look = a.next(i, argc, argv, ok);
         else if (s == "--scene") a.scene = a.next(i, argc, argv, ok);
         else if (s == "--end-image") a.end_image = a.next(i, argc, argv, ok);
+        else if (s == "--kv-quant") a.kv_quant = a.next(i, argc, argv, ok);
+        else if (s == "--compute-mode") a.compute_mode = a.next(i, argc, argv, ok);
+        else if (s == "--target") a.target = a.next(i, argc, argv, ok);
+        else if (s == "--stream-layers") a.stream_layers = true;
+        else if (s == "--max-resident-layers")
+            a.max_resident_layers = static_cast<uint32_t>(std::atoi(a.next(i, argc, argv, ok).c_str()));
+        else if (s == "--hybrid-split") a.hybrid_split = std::atof(a.next(i, argc, argv, ok).c_str());
+        else if (s == "--speculative") a.speculative = true;
         else if (s == "--frames") a.frames = std::atoi(a.next(i, argc, argv, ok).c_str());
         else if (s == "--fps") a.fps = std::atoi(a.next(i, argc, argv, ok).c_str());
         else if (s == "--register") a.register_ref = true;
@@ -208,13 +225,16 @@ void usage() {
         "  mcp [list|add ID URL|enable ID|disable ID|sync ID] [--root DIR]\n"
         "  rag [index|query TEXT] [--root DIR]               offline BM25 knowledge base\n"
         "  workflow [list|run ID [-p INPUT]] [--root DIR]    run declarative multi-step workflow\n"
+        "  compile -m FILE [--target glsl|cpp|wgsl] [-o DIR] AOT-compile GGUF + hybrid schedule\n"
+        "  hybrid-plan -m FILE [--mode M] [--switch]         compute 3-tier CPU/GPU/RAM layer split\n"
         "  render-file --file IN --out OUT.png               render MD/Code/JSON/CSV/SVG/IMG/WAV/PDF/Hex to PNG\n"
         "  tool <name> [-p JSON_ARGS] [--root DIR]           execute sandboxed agent tool\n"
         "  selftest                    run internal kernel checks\n\n"
         "Common options:\n"
         "  -n/--max-tokens N, -c/--ctx N, -t/--threads N, --temp T, --top-p P,\n"
         "  --top-k K, --repeat-penalty R, --seed S, --no-chat, --stats,\n"
-        "  --lora FILE [--lora-strength F]  apply a CPU LoRA adapter\n\n"
+        "  --kv-quant [fp32|fp16|q8_0], --stream-layers, --max-resident-layers N,\n"
+        "  --hybrid-split R, --speculative, --lora FILE [--lora-strength F]\n\n"
         "Environment: TN_DATA_DIR, TN_CONFIG_DIR, TN_LOG_LEVEL\n",
         kVersionString);
 }
@@ -317,6 +337,10 @@ int cmd_run(const Args& a) {
     opts.lora_strength = static_cast<float>(a.lora_strength);
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
+    opts.kv_quant = parse_kv_quant(a.kv_quant);
+    opts.allow_layer_streaming = a.stream_layers || (!a.compute_mode.empty() && parse_compute_mode(a.compute_mode) == ComputeMode::HybridStreaming);
+    opts.max_resident_layers = a.max_resident_layers;
+    opts.hybrid_gpu_split = static_cast<float>(a.hybrid_split);
     auto platform = create_platform();
     HardwareProfile hw = platform->detect();
     auto engine_result = Engine::load(a.model, opts, &hw);
@@ -338,6 +362,7 @@ int cmd_run(const Args& a) {
     params.top_k = a.top_k;
     params.repeat_penalty = static_cast<float>(a.repeat_penalty);
     params.seed = a.seed;
+    params.speculative_lookup = a.speculative;
     std::fflush(stdout);
     auto stats = engine.generate_text(
         prompt, params,
@@ -418,6 +443,10 @@ int cmd_bench(const Args& a) {
     opts.lora_strength = static_cast<float>(a.lora_strength);
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
+    opts.kv_quant = parse_kv_quant(a.kv_quant);
+    opts.allow_layer_streaming = a.stream_layers || (!a.compute_mode.empty() && parse_compute_mode(a.compute_mode) == ComputeMode::HybridStreaming);
+    opts.max_resident_layers = a.max_resident_layers;
+    opts.hybrid_gpu_split = static_cast<float>(a.hybrid_split);
     const double t0 = Clock::monotonic_s();
     auto engine_result = Engine::load(a.model, opts, &hw);
     if (!engine_result.ok()) {
@@ -430,6 +459,7 @@ int cmd_bench(const Args& a) {
     params.max_tokens = a.max_tokens > 0 ? a.max_tokens : 32;
     params.temperature = 0.0f;  // greedy for reproducibility
     params.seed = 1234;
+    params.speculative_lookup = a.speculative;
     const std::string prompt =
         a.prompt.empty() ? "The quick brown fox jumps over the lazy dog. " : a.prompt;
     auto stats = engine.generate_text(prompt, params, nullptr, true);
@@ -480,6 +510,10 @@ int cmd_chat(const Args& a) {
     opts.lora_strength = static_cast<float>(a.lora_strength);
     opts.n_ctx = a.ctx;
     opts.n_threads = a.threads;
+    opts.kv_quant = parse_kv_quant(a.kv_quant);
+    opts.allow_layer_streaming = a.stream_layers || (!a.compute_mode.empty() && parse_compute_mode(a.compute_mode) == ComputeMode::HybridStreaming);
+    opts.max_resident_layers = a.max_resident_layers;
+    opts.hybrid_gpu_split = static_cast<float>(a.hybrid_split);
     auto engine_result = Engine::load(a.model, opts);
     if (!engine_result.ok()) {
         std::fprintf(stderr, "error: %s\n", engine_result.status.message.c_str());
@@ -1333,6 +1367,94 @@ int cmd_workflow(const Args& a) {
     return 1;
 }
 
+int cmd_compile(const Args& a) {
+    const std::string model = !a.model.empty() ? a.model : (a.positional.empty() ? std::string() : a.positional[0]);
+    if (model.empty()) {
+        std::fprintf(stderr, "usage: tegranova compile -m MODEL.gguf [--target glsl|cpp|wgsl] [-o OUT_DIR]\n");
+        return 2;
+    }
+    auto platform = create_platform();
+    HardwareProfile hw = platform->detect();
+    if (a.switch_profile) {
+        hw.platform = PlatformKind::Horizon;
+        hw.platform_name = "Nintendo Switch";
+        hw.memory.total_bytes = 4ull * 1024 * 1024 * 1024;
+        hw.memory.app_heap_bytes = 3200ull * 1024 * 1024;
+        hw.memory.available_bytes = hw.memory.app_heap_bytes;
+    }
+    CompileOptions co;
+    co.target = parse_compile_target(a.target);
+    co.output_dir = a.out;
+    co.mode = a.compute_mode.empty() ? (!a.mode.empty() ? parse_compute_mode(a.mode) : ComputeMode::HybridStreaming)
+                                     : parse_compute_mode(a.compute_mode);
+    co.kv_quant = parse_kv_quant(a.kv_quant);
+    if (a.ctx > 0) co.n_ctx = a.ctx;
+
+    auto res = compile_model_target(model, co, &hw);
+    if (!res.ok()) {
+        std::fprintf(stderr, "error: %s\n", res.status.message.c_str());
+        return 1;
+    }
+    std::printf("%s\nBuild: %s\nPlan: %s\n", res->summary.c_str(), res->build_command.c_str(),
+                res->plan_json_path.c_str());
+    for (const auto& f : res->emitted_files) std::printf("Emitted: %s\n", f.c_str());
+    return 0;
+}
+
+int cmd_hybrid_plan(const Args& a) {
+    const std::string model = !a.model.empty() ? a.model : (a.positional.empty() ? std::string() : a.positional[0]);
+    if (model.empty()) {
+        std::fprintf(stderr, "usage: tegranova hybrid-plan -m MODEL.gguf [--mode hybrid_stream] [--switch]\n");
+        return 2;
+    }
+    auto facts = ModelFacts::inspect(model);
+    if (!facts.ok()) {
+        std::fprintf(stderr, "error: %s\n", facts.status.message.c_str());
+        return 1;
+    }
+    auto platform = create_platform();
+    HardwareProfile hw = platform->detect();
+    if (a.switch_profile) {
+        hw.platform = PlatformKind::Horizon;
+        hw.platform_name = "Nintendo Switch";
+        hw.memory.total_bytes = 4ull * 1024 * 1024 * 1024;
+        hw.memory.app_heap_bytes = 3200ull * 1024 * 1024;
+        hw.memory.available_bytes = hw.memory.app_heap_bytes;
+    }
+    const uint32_t ctx = a.ctx ? a.ctx : 1024u;
+    const ComputeMode mode =
+        a.compute_mode.empty() ? (!a.mode.empty() ? parse_compute_mode(a.mode) : ComputeMode::HybridStreaming)
+                               : parse_compute_mode(a.compute_mode);
+    ModelInfo info;
+    info.n_layer = facts->n_layer;
+    info.n_head_kv = facts->n_head_kv;
+    info.head_dim = facts->head_dim;
+    info.weight_bytes = facts->file_bytes;
+    info.kv_bytes = kv_cache_bytes(facts->n_layer, facts->n_head_kv, facts->head_dim, ctx, parse_kv_quant(a.kv_quant));
+    info.scratch_bytes = 32ull * 1024 * 1024;
+    const HybridPlan plan = plan_hybrid_execution(info, hw, mode);
+    if (a.json) {
+        Json j = Json::object();
+        j["mode"] = compute_mode_name(mode);
+        j["backend"] = backend_kind_name(plan.primary_backend);
+        j["gpu_layers"] = static_cast<uint64_t>(plan.gpu_layers);
+        j["ram_layers"] = static_cast<uint64_t>(plan.ram_layers);
+        j["stream_layers"] = static_cast<uint64_t>(plan.stream_layers);
+        j["stream_buffer_bytes"] = plan.stream_buffer_bytes;
+        j["resident_weight_bytes"] = plan.resident_weight_bytes;
+        j["kv_quant"] = kv_quant_name(plan.recommended_kv_quant);
+        j["rationale"] = plan.rationale;
+        std::printf("%s\n", j.dump(2).c_str());
+    } else {
+        std::printf("Mode: %s | Backend: %s | GPU: %u | RAM: %u | Stream: %u | KV: %s\n%s\n",
+                    compute_mode_label(mode), backend_kind_name(plan.primary_backend),
+                    static_cast<unsigned>(plan.gpu_layers), static_cast<unsigned>(plan.ram_layers),
+                    static_cast<unsigned>(plan.stream_layers), kv_quant_name(plan.recommended_kv_quant),
+                    plan.rationale.c_str());
+    }
+    return 0;
+}
+
 int cmd_render_file(const Args& a) {
     const std::string in_path = !a.file.empty() ? a.file : (a.positional.empty() ? std::string() : a.positional[0]);
     if (in_path.empty()) {
@@ -1451,6 +1573,8 @@ int main(int argc, char** argv) {
     if (cmd == "mcp") return cmd_mcp(a);
     if (cmd == "rag") return cmd_rag(a);
     if (cmd == "workflow") return cmd_workflow(a);
+    if (cmd == "compile") return cmd_compile(a);
+    if (cmd == "hybrid-plan") return cmd_hybrid_plan(a);
     if (cmd == "render-file") return cmd_render_file(a);
     if (cmd == "tool") return cmd_tool(a);
     if (cmd == "serve") return cmd_serve(a);
