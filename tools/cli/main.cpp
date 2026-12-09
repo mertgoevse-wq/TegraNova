@@ -37,6 +37,7 @@
 #include "tn/memory_store.hpp"
 #include "tn/model_compiler.hpp"
 #include "tn/pdf.hpp"
+#include "tn/plugin_installer.hpp"
 #include "tn/rag.hpp"
 #include "tn/workflows.hpp"
 #include "tn/platform.hpp"
@@ -213,8 +214,9 @@ void usage() {
         "  run -m FILE -p TEXT         generate text (real CPU inference)\n"
         "  smoke -m FILE [--register]  post-download smoke test against the recorded reference\n"
         "  chat -m FILE                interactive chat session\n"
-        "  cloud-chat --provider ID    chat via openai, kilo, nim, groq, openrouter, tryflama, ollama, llamacpp or local-api [--tools]\n"
+        "  cloud-chat --provider ID    chat via openai, kilo, nim (nvidia), groq, openrouter, tryflama, ollama, llamacpp or local-api [--tools]\n"
         "    [-m ID] [-p TEXT]         model override and optional single prompt\n"
+        "  cloud-models --provider ID  list NVIDIA NIM / OpenAI / Kilo / Groq models & presets\n"
         "  autotune [--root DIR]       benchmark hardware threads, tune KV/Hybrid+Stream, save settings\n"
         "  dev inspect [--root DIR]    inspect hardware, installed assets, and AutoTuner status (JSON)\n"
         "  bench -m FILE               prompt/generation throughput benchmark\n"
@@ -227,6 +229,8 @@ void usage() {
         "  cinema [--camera C] [--look L] [--scene S] [--file PNG] [--end-image PNG] [--frames N] [--root DIR]\n"
         "  audio-local [--mode M] [-p CONTENT] [--root DIR]  synthesize 16-bit WAV\n"
         "  mcp [list|add ID URL|enable ID|disable ID|sync ID] [--root DIR]\n"
+        "  plugin [list|install URL|enable ID|disable ID|remove ID] [--root DIR]\n"
+        "                              install & wire GitHub MCP / Claude Code / Codex repos\n"
         "  rag [index|query TEXT] [--root DIR]               offline BM25 knowledge base\n"
         "  workflow [list|run ID [-p INPUT]] [--root DIR]    run declarative multi-step workflow\n"
         "  compile -m FILE [--target glsl|cpp|wgsl] [-o DIR] AOT-compile GGUF + hybrid schedule\n"
@@ -246,7 +250,7 @@ void usage() {
 int cmd_cloud_chat(const Args& a) {
     const auto* provider = find_cloud_provider(a.provider);
     if (!provider) {
-        std::fprintf(stderr, "Choose --provider kilo, nim, groq, openrouter, tryflama, ollama, llamacpp or local-api.\n");
+        std::fprintf(stderr, "Choose --provider kilo, nim (nvidia), groq, openrouter, tryflama, ollama, llamacpp or local-api.\n");
         return 1;
     }
     const std::string model = a.model.empty() ? provider->default_model : a.model;
@@ -845,6 +849,12 @@ int cmd_ui(const Args& a) {
     UiState state = build_ui_state(in);
     state.cloud_provider = studio_cloud_provider(0).id;
     state.cloud_model = studio_cloud_provider(0).default_model;
+    if (a.all_screens && state.hf_results.empty()) {
+        state.hf_results.push_back(UiHubRow{"Qwen/Qwen2.5-1.5B-Instruct-GGUF", "Qwen2.5-1.5B · Switch Ready",
+                                            "Q4_K_M", 2, "980 MB", "Apache-2.0", "Qwen/Qwen2.5-1.5B-Instruct-GGUF", ""});
+        state.hf_results.push_back(UiHubRow{"Qwen/Qwen2.5-Coder-3B-Instruct-GGUF", "Qwen2.5-Coder-3B · LayerStream",
+                                            "Q4_K_M", 1, "1.9 GB", "Apache-2.0", "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF", ""});
+    }
     StudioRaster preview;
     if (!a.file.empty() && (state.screen == Screen::Image || a.all_screens)) {
         auto image = load_studio_image(a.file);
@@ -1543,6 +1553,90 @@ int cmd_dev(const Args& a) {
     return 0;
 }
 
+int cmd_plugin(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    paths.ensure_all();
+    const std::string sub = a.positional.empty() ? "list" : a.positional.front();
+    PluginRegistry reg(fs::join(paths.config, "plugins.json"));
+    reg.load();
+    McpManager mcp;
+    mcp.load(fs::join(paths.config, "mcp_servers.json"));
+
+    if (sub == "list") {
+        std::printf("Installed plugins (%zu):\n", reg.plugins().size());
+        for (const auto& p : reg.plugins()) {
+            std::printf("- %s [%s | %s] %s | skills=%zu mcp=%zu%s\n", p.id.c_str(), p.format.c_str(),
+                        p.enabled ? "enabled" : "disabled", p.repo.c_str(), p.skills.size(), p.mcp_servers.size(),
+                        p.bridge_ps1.empty() ? "" : " | bridge-script");
+        }
+        return 0;
+    }
+    if (sub == "install") {
+        const std::string target = a.positional.size() >= 2 ? a.positional[1] : a.file;
+        if (target.empty()) {
+            std::fprintf(stderr, "usage: tegranova plugin install <github_url_or_owner/repo> [--root DIR]\n");
+            return 2;
+        }
+        Credentials creds;
+        creds.load(fs::join(paths.config, "credentials.json"));
+        auto http = make_http_transport();
+        auto rep = install_github_plugin(paths, *http, creds, target, &reg, &mcp, nullptr, true);
+        if (!rep.ok()) {
+            std::fprintf(stderr, "error: %s\n", rep.status.message.c_str());
+            return 1;
+        }
+        std::printf("%s\n", rep->summary.c_str());
+        return 0;
+    }
+    if (sub == "remove" || sub == "enable" || sub == "disable") {
+        if (a.positional.size() < 2) {
+            std::fprintf(stderr, "usage: tegranova plugin %s <plugin_id> [--root DIR]\n", sub.c_str());
+            return 2;
+        }
+        const std::string& id = a.positional[1];
+        Status st = Status::success();
+        if (sub == "remove") st = reg.remove(id, &mcp, true);
+        else {
+            st = reg.set_enabled(id, sub == "enable");
+            if (st.ok()) st = reg.save();
+        }
+        if (!st.ok()) {
+            std::fprintf(stderr, "error: %s\n", st.message.c_str());
+            return 1;
+        }
+        std::printf("ok: plugin %s -> %s\n", id.c_str(), sub.c_str());
+        return 0;
+    }
+    std::fprintf(stderr, "unknown plugin subcommand '%s'\n", sub.c_str());
+    return 2;
+}
+
+int cmd_cloud_models(const Args& a) {
+    const std::string pid = a.provider.empty() ? "nim" : a.provider;
+    const auto* provider = find_cloud_provider(pid);
+    if (!provider) {
+        std::fprintf(stderr, "Unknown provider '%s'. Use nim (nvidia), kilo, groq, openrouter, openai, tryflama.\n",
+                     pid.c_str());
+        return 1;
+    }
+    std::printf("Provider: %s (%s)\n", cloud_provider_display_name(provider->id).c_str(), provider->endpoint);
+    const char* key = *provider->key_env ? std::getenv(provider->key_env) : nullptr;
+    if (key && *key) {
+        auto http = make_http_transport();
+        auto live = fetch_cloud_models(*http, *provider, key);
+        if (live.ok() && !live->empty()) {
+            std::printf("Live /models (%zu):\n", live->size());
+            for (const auto& m : *live) std::printf("- %s\n", m.c_str());
+            return 0;
+        }
+    }
+    const auto presets = cloud_provider_presets(provider->id);
+    std::printf("Built-in model presets (%zu):\n", presets.size());
+    for (const auto& m : presets) std::printf("- %s\n", m.c_str());
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1579,6 +1673,7 @@ int main(int argc, char** argv) {
     if (cmd == "bench") return cmd_bench(a);
     if (cmd == "chat") return cmd_chat(a);
     if (cmd == "cloud-chat") return cmd_cloud_chat(a);
+    if (cmd == "cloud-models") return cmd_cloud_models(a);
     if (cmd == "sandbox") {
         const auto size = fs::file_size(a.file);
         if (size == 0 || size > kSandboxSourceBytes) {
@@ -1603,6 +1698,7 @@ int main(int argc, char** argv) {
     if (cmd == "cinema") return cmd_cinema(a);
     if (cmd == "audio-local") return cmd_audio_local(a);
     if (cmd == "mcp") return cmd_mcp(a);
+    if (cmd == "plugin") return cmd_plugin(a);
     if (cmd == "rag") return cmd_rag(a);
     if (cmd == "workflow") return cmd_workflow(a);
     if (cmd == "compile") return cmd_compile(a);

@@ -2,6 +2,7 @@
 #include "tn/cloud_chat.hpp"
 
 #include <algorithm>
+#include <cctype>
 
 #include "tn/json.hpp"
 
@@ -25,12 +26,121 @@ bool uses_max_completion_tokens(const std::string& model) {
            model.rfind("gpt-5", 0) == 0;
 }
 
+std::string lower_ascii(std::string s) {
+    for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+std::string extract_assistant_text(const Json& msg) {
+    const std::string c = msg["content"].as_string();
+    if (!c.empty()) return c;
+    return msg["reasoning_content"].as_string();
+}
+
 }  // namespace
 
 const CloudProvider* find_cloud_provider(const std::string& id) {
+    const std::string low = lower_ascii(id);
+    if (low == "nvidia" || low == "nvidia-nim" || low == "nvidia_nim") return &providers[1];
+    if (low == "chatgpt" || low == "openai-chatgpt") return &providers[8];
     for (const auto& provider : providers)
-        if (id == provider.id) return &provider;
+        if (low == provider.id) return &provider;
     return nullptr;
+}
+
+std::string cloud_provider_display_name(const std::string& id) {
+    const auto* p = find_cloud_provider(id);
+    const std::string canonical = p ? std::string(p->id) : lower_ascii(id);
+    if (canonical == "nim") return "NVIDIA NIM";
+    if (canonical == "kilo") return "Kilo Gateway";
+    if (canonical == "groq") return "Groq";
+    if (canonical == "tryflama") return "Tryflama";
+    if (canonical == "openrouter") return "OpenRouter";
+    if (canonical == "openai") return "OpenAI";
+    if (canonical == "ollama") return "Ollama";
+    if (canonical == "llamacpp") return "llama.cpp";
+    if (canonical == "local-api") return "Local API";
+    return id;
+}
+
+std::vector<std::string> cloud_provider_presets(const std::string& provider_id) {
+    const auto* p = find_cloud_provider(provider_id);
+    const std::string id = p ? std::string(p->id) : lower_ascii(provider_id);
+    if (id == "nim") {
+        return {
+            "stepfun-ai/step-5-preview",
+            "meta/llama-3.3-70b-instruct",
+            "qwen/qwen2.5-coder-32b-instruct",
+            "nvidia/llama-3.1-nemotron-70b-instruct",
+            "deepseek-ai/deepseek-r1",
+            "qwen/qwq-32b",
+            "mistralai/mistral-large-2-instruct",
+        };
+    }
+    if (id == "kilo") return {"kilo-auto/free", "qwen/qwen-2.5-72b-instruct:free", "deepseek/deepseek-r1:free"};
+    if (id == "groq") return {"openai/gpt-oss-20b", "llama-3.3-70b-versatile", "qwen-qwq-32b"};
+    if (id == "tryflama") return {"qwen3.8-27b", "qwen3-coder-30b"};
+    if (id == "openrouter") return {"openrouter/free", "qwen/qwen-2.5-coder-32b-instruct:free", "deepseek/deepseek-chat-v3:free"};
+    if (id == "openai") return {"gpt-4o-mini", "gpt-4.1-mini", "o4-mini"};
+    return p ? std::vector<std::string>{p->default_model} : std::vector<std::string>{};
+}
+
+std::string next_cloud_model_preset(const std::string& provider_id, const std::string& current_model) {
+    const auto list = cloud_provider_presets(provider_id);
+    if (list.empty()) return current_model;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (list[i] == current_model) return list[(i + 1) % list.size()];
+    }
+    return list.front();
+}
+
+Result<std::vector<std::string>> fetch_cloud_models(HttpTransport& transport, const CloudProvider& provider,
+                                                    const std::string& key) {
+    const bool ollama = std::string(provider.id) == "ollama";
+    const bool llamacpp = std::string(provider.id) == "llamacpp";
+    const bool local = ollama || llamacpp || std::string(provider.id) == "local-api";
+    if (!local && !transport.supports_tls())
+        return Result<std::vector<std::string>>::failure(Code::Unsupported, "Hosted models require TLS.");
+    if (std::any_of(key.begin(), key.end(), [](unsigned char ch) { return ch <= 32 || ch >= 127; }))
+        return Result<std::vector<std::string>>::failure(Code::InvalidArgument, "The provider key contains invalid characters.");
+
+    std::string url = provider.endpoint;
+    const std::string suffix = "/chat/completions";
+    if (url.size() > suffix.size() && url.compare(url.size() - suffix.size(), suffix.size(), suffix) == 0) {
+        url.replace(url.size() - suffix.size(), suffix.size(), "/models");
+    } else {
+        return Result<std::vector<std::string>>::failure(Code::Unsupported, "Provider endpoint does not expose /models.");
+    }
+
+    HttpRequest req;
+    req.method = "GET";
+    req.url = url;
+    if (!ollama && !key.empty()) req.headers.emplace_back("Authorization", "Bearer " + key);
+    HttpOptions opts;
+    opts.timeout_ms = 20000;
+    opts.max_body_bytes = 512 * 1024;
+    auto resp = transport.request(req, opts);
+    if (!resp.ok()) {
+        return Result<std::vector<std::string>>::failure(resp.status.code, "Could not query cloud models endpoint.");
+    }
+    if (!resp->ok()) {
+        const auto code = resp->status == 401 || resp->status == 403 ? Code::Auth : Code::Network;
+        return Result<std::vector<std::string>>::failure(
+            code, std::string(provider.id) + " /models returned HTTP " + std::to_string(resp->status) + ".");
+    }
+    auto parsed = Json::parse(resp->body);
+    if (!parsed.ok() || !parsed->is_object()) {
+        return Result<std::vector<std::string>>::failure(Code::ParseError, "Invalid /models JSON response.");
+    }
+    std::vector<std::string> ids;
+    const auto& data = (*parsed)["data"];
+    if (data.is_array()) {
+        for (size_t i = 0; i < data.size() && ids.size() < 48; ++i) {
+            const std::string mid = data[i]["id"].as_string();
+            if (!mid.empty()) ids.push_back(mid);
+        }
+    }
+    return Result<std::vector<std::string>>::success(std::move(ids));
 }
 
 const CloudProvider& studio_cloud_provider(size_t selection) {
@@ -162,7 +272,7 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
             return Reply::failure(Code::Unsupported, "Provider tried to run another tool in this turn.");
     }
 
-    const auto content = (*reply)["content"].as_string();
+    const auto content = extract_assistant_text(*reply);
     if (content.empty()) return Reply::failure(Code::ParseError, "Provider response contained no assistant text.");
     return Reply::success(content);
 }
@@ -243,7 +353,7 @@ Result<std::string> cloud_chat_agent(HttpTransport& transport, const CloudProvid
 
         const auto& calls = message["tool_calls"];
         if (!calls.is_array() || calls.size() == 0) {
-            const auto content = message["content"].as_string();
+            const auto content = extract_assistant_text(message);
             if (content.empty())
                 return Reply::failure(Code::ParseError, "Provider response contained no assistant text.");
             return Reply::success(content);

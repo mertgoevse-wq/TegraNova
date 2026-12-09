@@ -124,6 +124,18 @@ struct UiWorkflowRow {
     size_t step_count = 0;
 };
 
+struct UiPluginRow {
+    std::string id;
+    std::string repo;
+    std::string name;
+    std::string format;
+    std::string description;
+    size_t skills = 0;
+    size_t mcp_servers = 0;
+    bool has_bridge = false;
+    bool enabled = true;
+};
+
 struct UiStat {
     std::string label;
     std::string value;
@@ -235,6 +247,8 @@ struct UiState {
     size_t template_selection = 0;
     std::vector<UiWorkflowRow> workflows;
     size_t workflow_selection = 0;
+    std::vector<UiPluginRow> plugins;
+    size_t plugin_selection = 0;
     std::string composer = "Ask anything about this build...";
     std::vector<UiModelRow> models;
     std::vector<UiDownloadRow> downloads;

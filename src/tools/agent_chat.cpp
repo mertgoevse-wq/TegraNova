@@ -11,6 +11,7 @@
 #include "tn/mcp.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
+#include "tn/plugin_installer.hpp"
 #include "tn/rag.hpp"
 #include "tn/workflows.hpp"
 
@@ -156,7 +157,22 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
                                    std::string* active_persona) {
     SlashResult res;
     const std::string trimmed = trim_copy(input);
-    if (trimmed.empty() || trimmed[0] != '/') return res;
+    if (trimmed.empty()) return res;
+
+    GithubRepoRef detected_ref;
+    if (trimmed[0] != '/' && detect_github_install_intent(trimmed, &detected_ref)) {
+        res.handled = true;
+        Json args = Json::object();
+        args["url"] = detected_ref.html_url();
+        args["sync"] = true;
+        const auto exec = registry.execute("install_github_plugin", args, chat_history.size());
+        res.response_text = exec.ok ? exec.output : ("GitHub plugin install failed: " + exec.output);
+        res.reload_runtime = exec.ok;
+        res.notice = exec.ok ? ("Installed plugin: " + detected_ref.full_name()) : res.response_text;
+        return res;
+    }
+
+    if (trimmed[0] != '/') return res;
 
     std::string cmd;
     std::string arg;
@@ -186,6 +202,10 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
             "/rag <query>     - Search local knowledge base excerpts\n"
             "/ask <question>  - Grounded LLM prompt with top RAG context\n"
             "/workflow [...]  - List or run offline multi-step workflows\n"
+            "/install <url>   - Install GitHub MCP / Claude / Codex plugin repo\n"
+            "/plugin [list|enable|disable|remove] - Manage installed plugins\n"
+            "/skill <name> [task] - Run or inspect an installed plugin skill\n"
+            "/export [name]   - Save transcript to Markdown + PDF\n"
             "/compact         - Compact older chat turns to save context tokens\n"
             "/compile <tgt> <model> - Compile GGUF + hybrid schedule to glsl/cpp/wgsl";
         res.notice = "Displayed slash command reference.";
@@ -633,6 +653,113 @@ SlashResult dispatch_slash_command(const std::string& input, const Paths& paths,
         res.created_file = ex.created_file;
         res.response_text = ex.output;
         res.notice = ex.ok ? ("Compiled model target: " + target) : ex.output;
+        return res;
+    }
+
+    if (cmd == "/install") {
+        if (arg.empty()) {
+            res.response_text = "Usage: /install <https://github.com/owner/repo | owner/repo>";
+            return res;
+        }
+        Json args = Json::object();
+        args["url"] = arg;
+        args["sync"] = true;
+        const auto exec = registry.execute("install_github_plugin", args, chat_history.size());
+        res.response_text = exec.ok ? exec.output : ("Install failed: " + exec.output);
+        res.reload_runtime = exec.ok;
+        res.notice = exec.ok ? "Installed GitHub plugin." : res.response_text;
+        return res;
+    }
+
+    if (cmd == "/plugin") {
+        std::string sub, rest;
+        split_first_word(arg, &sub, &rest);
+        const std::string lsub = to_lower(sub);
+        if (lsub.empty() || lsub == "list") {
+            const auto exec = registry.execute("list_plugins", Json::object(), chat_history.size());
+            res.response_text = exec.output;
+            res.notice = "Listed plugins.";
+            return res;
+        }
+        if (lsub == "remove" || lsub == "uninstall" || lsub == "rm") {
+            Json args = Json::object();
+            args["id"] = trim_copy(rest);
+            const auto exec = registry.execute("remove_plugin", args, chat_history.size());
+            res.response_text = exec.output;
+            res.reload_runtime = exec.ok;
+            res.notice = exec.output;
+            return res;
+        }
+        if (lsub == "enable" || lsub == "disable") {
+            const bool en = (lsub == "enable");
+            PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+            preg.load();
+            const Status st = preg.set_enabled(trim_copy(rest), en);
+            if (st.ok()) preg.save();
+            res.response_text =
+                st.ok() ? ("Plugin '" + trim_copy(rest) + "' " + (en ? "enabled." : "disabled.")) : st.message;
+            res.reload_runtime = st.ok();
+            res.notice = res.response_text;
+            return res;
+        }
+        res.response_text = "Usage: /plugin [list | enable <id> | disable <id> | remove <id>]";
+        return res;
+    }
+
+    if (cmd == "/skill") {
+        PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+        preg.load();
+        std::string skill_name, task;
+        split_first_word(arg, &skill_name, &task);
+        const std::string lskill = to_lower(skill_name);
+        if (lskill.empty() || lskill == "list") {
+            const auto skills = preg.all_skills();
+            std::string out = "Installed plugin skills (" + std::to_string(skills.size()) + "):";
+            for (const auto& sk : skills) {
+                out += "\n- " + sk.name + " [" + sk.plugin_id + " / " + sk.source_kind + "]";
+                if (!sk.description.empty()) out += ": " + sk.description;
+            }
+            if (skills.empty()) out += "\n(none installed; use /install <github_url>)";
+            res.response_text = std::move(out);
+            res.notice = "Listed installed skills.";
+            return res;
+        }
+        const auto* sk = preg.find_skill(skill_name);
+        auto body = preg.load_skill_body(skill_name);
+        if (!sk || !body.ok()) {
+            res.response_text = body.ok() ? ("Skill not found: " + skill_name) : body.status.message;
+            res.notice = res.response_text;
+            return res;
+        }
+        if (trim_copy(task).empty()) {
+            res.response_text = "[Skill: " + sk->name + " (" + sk->plugin_id + ")]\n" + *body;
+            res.notice = "Loaded skill " + sk->name;
+            return res;
+        }
+        res.should_send_to_llm = true;
+        res.rewritten_prompt = "Apply installed skill '" + sk->name + "' instructions:\n" + *body +
+                               "\n\nUser task: " + trim_copy(task);
+        res.notice = "Running skill " + sk->name + "...";
+        return res;
+    }
+
+    if (cmd == "/export") {
+        std::string stem = sanitize_mcp_ident(trim_copy(arg));
+        if (stem.empty()) stem = "chat-" + std::to_string(Clock::monotonic_ns() % 1000000ULL);
+        const std::string md_path = fs::join(paths.outputs, stem + ".md");
+        const std::string pdf_path = fs::join(fs::join(paths.outputs, "documents"), stem + ".pdf");
+        auto md = export_chat_to_markdown(md_path, "TegraNova Chat Transcript", chat_history);
+        auto pdf = export_chat_to_pdf(pdf_path, "TegraNova Chat Transcript", chat_history);
+        if (md.ok() && pdf.ok()) {
+            res.created_file = pdf->path;
+            res.response_text = "Exported transcript -> " + fs::basename(md_path) + " & documents/" +
+                                fs::basename(pdf->path) + " (" + std::to_string(pdf->pages) + " pages)";
+            res.notice = res.response_text;
+        } else {
+            res.response_text =
+                "Export failed: " + (!md.ok() ? md.status.message : pdf.status.message);
+            res.notice = res.response_text;
+        }
         return res;
     }
 

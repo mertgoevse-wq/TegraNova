@@ -16,6 +16,7 @@
 #include "tn/mcp.hpp"
 #include "tn/memory.hpp"
 #include "tn/memory_store.hpp"
+#include "tn/plugin_installer.hpp"
 #include "tn/sha256.hpp"
 #include "tn/ui.hpp"
 #include "tn/version.hpp"
@@ -394,6 +395,22 @@ UiState build_ui_state(const UiStateInput& in) {
                 row.tool_count = srv.cached_tools.size();
                 for (const auto& t : srv.cached_tools) row.tool_names.push_back(t.name);
                 s.connectors.push_back(std::move(row));
+            }
+        }
+        PluginRegistry preg(fs::join(in.paths->config, "plugins.json"));
+        if (preg.load().ok()) {
+            for (const auto& pl : preg.plugins()) {
+                UiPluginRow pr;
+                pr.id = pl.id;
+                pr.repo = pl.repo;
+                pr.name = pl.name;
+                pr.format = pl.format;
+                pr.description = pl.description;
+                pr.skills = pl.skills.size();
+                pr.mcp_servers = pl.mcp_servers.size();
+                pr.has_bridge = !pl.bridge_ps1.empty();
+                pr.enabled = pl.enabled;
+                s.plugins.push_back(std::move(pr));
             }
         }
         if (!s.models.empty() && !s.model_loaded) {

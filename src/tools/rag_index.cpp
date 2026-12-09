@@ -33,8 +33,8 @@ std::string trim_ws(const std::string& s) {
 bool is_supported_extension(const std::string& ext) {
     static const char* const kExts[] = {
         "md",  "txt", "c",   "cpp", "cc",  "cxx", "h",   "hpp", "py",  "lua", "json", "yaml",
-        "yml", "csv", "tsv", "svg", "xml", "htm", "html","css", "js",  "ts",  "ini",  "cfg",
-        "log", "sh",  "cmake", "pdf",
+        "yml", "toml","ps1", "csv", "tsv", "svg", "xml", "htm", "html","css", "js",   "ts",
+        "ini", "cfg", "log", "sh",  "cmake", "pdf",
     };
     for (const char* k : kExts) {
         if (ext == k) return true;
@@ -91,19 +91,25 @@ struct CollectedFile {
     uint64_t bytes = 0;
 };
 
+bool is_allowed_plugin_dotentry(const std::string& name) {
+    return name == ".claude" || name == ".claude-plugin" || name == ".agents" || name == ".codex" ||
+           name == ".mcp.json";
+}
+
 void collect_dir_files(const std::string& abs_dir, const std::string& rel_prefix, int depth,
-                       std::vector<CollectedFile>& out, size_t max_files) {
-    if (depth > 4 || out.size() >= max_files || !fs::is_dir(abs_dir)) return;
+                       std::vector<CollectedFile>& out, size_t max_files, bool allow_plugin_dotfiles = false) {
+    if (depth > 6 || out.size() >= max_files || !fs::is_dir(abs_dir)) return;
     auto entries = fs::list_dir(abs_dir);
     if (!entries.ok()) return;
     std::sort(entries->begin(), entries->end());
     for (const auto& name : *entries) {
         if (out.size() >= max_files) break;
-        if (name.empty() || name == "." || name == ".." || name[0] == '.') continue;
+        if (name.empty() || name == "." || name == "..") continue;
+        if (name[0] == '.' && !(allow_plugin_dotfiles && is_allowed_plugin_dotentry(name))) continue;
         const std::string full = fs::join(abs_dir, name);
         const std::string rel = rel_prefix.empty() ? name : (rel_prefix + "/" + name);
         if (fs::is_dir(full)) {
-            collect_dir_files(full, rel, depth + 1, out, max_files);
+            collect_dir_files(full, rel, depth + 1, out, max_files, allow_plugin_dotfiles);
             continue;
         }
         const std::string ext = fs::extension(full);
@@ -200,14 +206,19 @@ Status RagIndex::rebuild(const Paths& paths, RagStats* stats) {
 
     std::vector<CollectedFile> files;
     files.reserve(kMaxFiles);
-    const std::pair<std::string, std::string> roots[] = {
-        {fs::join(paths.root, "workspace"), "workspace"},
-        {fs::join(paths.outputs, "documents"), "outputs/documents"},
-        {fs::join(paths.outputs, "artifacts"), "outputs/artifacts"},
-        {paths.chats, "chats"},
+    const struct RootSpec {
+        std::string abs;
+        std::string rel;
+        bool allow_dotfiles;
+    } roots[] = {
+        {fs::join(paths.root, "workspace"), "workspace", false},
+        {fs::join(paths.root, "plugins"), "plugins", true},
+        {fs::join(paths.outputs, "documents"), "outputs/documents", false},
+        {fs::join(paths.outputs, "artifacts"), "outputs/artifacts", false},
+        {paths.chats, "chats", false},
     };
     for (const auto& r : roots) {
-        collect_dir_files(r.first, r.second, 0, files, kMaxFiles);
+        collect_dir_files(r.abs, r.rel, 0, files, kMaxFiles, r.allow_dotfiles);
     }
 
     uint64_t total_bytes = 0;

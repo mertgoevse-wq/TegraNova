@@ -24,6 +24,8 @@
 
 namespace tn {
 
+class McpManager;
+
 struct ApiConfig {
     bool enabled = false;
     uint16_t port = 11434;
@@ -43,6 +45,9 @@ struct ApiDependencies {
     HuggingFaceClient* hf = nullptr;
     const Paths* paths = nullptr;
     MemoryStore* memory = nullptr;
+    HttpTransport* http = nullptr;
+    Credentials* creds = nullptr;
+    McpManager* mcp = nullptr;
 };
 
 struct ApiExchange {
@@ -120,6 +125,11 @@ private:
     ApiExchange handle_dev_github_sync(const std::string& body);
     ApiExchange handle_chats_list();
     ApiExchange handle_chats_delete(const std::string& id);
+    ApiExchange handle_plugins_list();
+    ApiExchange handle_plugins_install(const std::string& body);
+    ApiExchange handle_plugins_remove(const std::string& body);
+    ApiExchange handle_plugins_toggle(const std::string& body);
+    ApiExchange handle_skills_list();
 
     ApiConfig config_;
     ApiDependencies deps_;

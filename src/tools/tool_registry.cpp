@@ -24,6 +24,7 @@
 #include "tn/model_compiler.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
+#include "tn/plugin_installer.hpp"
 #include "tn/rag.hpp"
 #include "tn/sandbox.hpp"
 #include "tn/workflows.hpp"
@@ -445,6 +446,18 @@ void ToolRegistry::register_defaults() {
          make_schema({{"repo_path", "string"}, {"content", "string"}, {"commit_message", "string"},
                       {"repo", "string"}, {"branch", "string"}},
                      {"repo_path", "content"})},
+        {"install_github_plugin",
+         "Download and install a GitHub repository (MCP servers, Claude Code plugins, Codex AGENTS/TOML/skills, workflows, extensions, RAG) into TegraNova.",
+         make_schema({{"url", "string"}, {"sync", "boolean"}}, {"url"})},
+        {"list_plugins",
+         "List installed GitHub plugins, formats, skills/commands, and MCP bridge notes.",
+         make_schema({})},
+        {"remove_plugin",
+         "Uninstall an installed GitHub plugin and clean its MCP connectors/files.",
+         make_schema({{"id", "string"}}, {"id"})},
+        {"use_skill",
+         "Load instructions from an installed Claude Code or Codex SKILL.md / command.",
+         make_schema({{"name", "string"}, {"task", "string"}}, {"name"})},
     };
 }
 
@@ -943,6 +956,81 @@ ToolExecution ToolRegistry::execute(const std::string& name, const Json& args, s
         exec.output = "Committed " + res->repo + "/" + res->path + " @ " + res->commit_sha;
         return exec;
     }
+    if (name == "install_github_plugin") {
+        const std::string url = args["url"].as_string("");
+        if (url.empty()) return fail_exec("Specify a GitHub URL or owner/repo.");
+        const bool sync = args.contains("sync") ? args["sync"].as_bool(true) : true;
+        Credentials creds;
+        if (mcp_creds_) creds = *mcp_creds_;
+        else creds.load(fs::join(paths_.config, "credentials.json"));
+        std::unique_ptr<HttpTransport> owned_http;
+        HttpTransport* http = mcp_http_;
+        if (!http) {
+            owned_http = make_http_transport();
+            http = owned_http.get();
+        }
+        auto rep = install_github_plugin(paths_, *http, creds, url, nullptr, mcp_, this, sync);
+        if (!rep.ok()) return fail_exec(rep.status.message);
+        exec.data["plugin_id"] = rep->plugin.id;
+        exec.data["repo"] = rep->plugin.repo;
+        exec.data["format"] = rep->plugin.format;
+        exec.data["remote_mcp_registered"] = static_cast<int64_t>(rep->remote_mcp_registered);
+        exec.data["stdio_mcp_registered"] = static_cast<int64_t>(rep->stdio_mcp_registered);
+        exec.data["skills_installed"] = static_cast<int64_t>(rep->skills_installed);
+        exec.data["workflows_installed"] = static_cast<int64_t>(rep->workflows_installed);
+        exec.data["extensions_installed"] = static_cast<int64_t>(rep->extensions_installed);
+        exec.data["bridge_ps1"] = rep->plugin.bridge_ps1;
+        exec.output = rep->summary;
+        return exec;
+    }
+    if (name == "list_plugins") {
+        PluginRegistry preg(fs::join(paths_.config, "plugins.json"));
+        preg.load();
+        const auto& list = preg.plugins();
+        Json arr = Json::array();
+        std::string out = "Installed plugins (" + std::to_string(list.size()) + "):";
+        for (const auto& p : list) {
+            out += "\n- " + p.id + " (" + p.repo + ", " + p.format + ", " +
+                   (p.enabled ? "enabled" : "disabled") + ", skills=" + std::to_string(p.skills.size()) + ")";
+            Json item = Json::object();
+            item["id"] = p.id;
+            item["repo"] = p.repo;
+            item["format"] = p.format;
+            item["enabled"] = p.enabled;
+            item["skills"] = static_cast<int64_t>(p.skills.size());
+            arr.push_back(std::move(item));
+        }
+        if (list.empty()) out += "\n(none installed; use install_github_plugin or /install <github_url>)";
+        exec.data["plugins"] = std::move(arr);
+        exec.output = std::move(out);
+        return exec;
+    }
+    if (name == "remove_plugin") {
+        const std::string id = args["id"].as_string("");
+        if (id.empty()) return fail_exec("Specify plugin id.");
+        PluginRegistry preg(fs::join(paths_.config, "plugins.json"));
+        preg.load();
+        const Status st = preg.remove(id, mcp_, true);
+        if (!st.ok()) return fail_exec(st.message);
+        if (mcp_) refresh_mcp_specs();
+        exec.output = "Removed plugin '" + id + "'.";
+        return exec;
+    }
+    if (name == "use_skill") {
+        const std::string skill_name = args["name"].as_string("");
+        const std::string task = args["task"].as_string("");
+        PluginRegistry preg(fs::join(paths_.config, "plugins.json"));
+        preg.load();
+        const auto* sk = preg.find_skill(skill_name);
+        if (!sk) return fail_exec("Installed skill not found: " + skill_name);
+        auto body = preg.load_skill_body(skill_name);
+        if (!body.ok()) return fail_exec(body.status.message);
+        exec.data["skill"] = sk->name;
+        exec.data["plugin_id"] = sk->plugin_id;
+        exec.output = "[Skill: " + sk->name + " (" + sk->plugin_id + ")]\n" + *body;
+        if (!task.empty()) exec.output += "\n\nTask context: " + task;
+        return exec;
+    }
 
     for (const auto& b : mcp_bindings_) {
         if (b.full_name == name) {
@@ -1005,7 +1093,11 @@ std::string ToolRegistry::compact_prompt_catalog() const {
         "read_app_logs(max_lines)\n"
         "run_autotune()\n"
         "workspace_patch(path,find,replace)\n"
-        "github_upload_file(repo_path,content,commit_message)";
+        "github_upload_file(repo_path,content,commit_message)\n"
+        "install_github_plugin(url,sync)\n"
+        "list_plugins()\n"
+        "remove_plugin(id)\n"
+        "use_skill(name,task)";
     for (size_t i = 0; i < mcp_bindings_.size() && i < 12; ++i) {
         out += "\n" + mcp_bindings_[i].full_name + "(...)";
     }

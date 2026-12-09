@@ -18,7 +18,9 @@ extern "C" {
 #include "tn/diag.hpp"
 #include "tn/fs.hpp"
 #include "tn/log.hpp"
+#include "tn/mcp.hpp"
 #include "tn/memory_store.hpp"
+#include "tn/plugin_installer.hpp"
 #include "tn/rag.hpp"
 #include "tn/tools.hpp"
 #include "tn/version.hpp"
@@ -412,6 +414,11 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
     if (method == "POST" && path == "/api/dev/github-sync") return handle_dev_github_sync(body);
     if (method == "GET" && path == "/api/chats") return handle_chats_list();
     if (method == "DELETE" && path.rfind("/api/chats/", 0) == 0) return handle_chats_delete(path.substr(11));
+    if (method == "GET" && path == "/api/plugins") return handle_plugins_list();
+    if (method == "POST" && path == "/api/plugins/install") return handle_plugins_install(body);
+    if (method == "POST" && path == "/api/plugins/remove") return handle_plugins_remove(body);
+    if (method == "POST" && path == "/api/plugins/toggle") return handle_plugins_toggle(body);
+    if (method == "GET" && path == "/api/skills") return handle_skills_list();
     if (method == "GET" && path == "/") {
         Json root = Json::object();
         root["name"] = "TegraNova AI Studio";
@@ -422,7 +429,8 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
             Json::array({"/api/tags", "/api/show", "/api/generate", "/api/chat", "/api/ps", "/api/version"});
         root["studio_endpoints"] = Json::array(
             {"/ui", "/openapi.json", "/api/tools", "/api/tools/run", "/api/rag/reindex", "/api/rag/query",
-             "/api/workflows", "/api/workflows/run", "/api/dev/inspect", "/api/dev/diagnose", "/api/dev/autotune",
+             "/api/workflows", "/api/workflows/run", "/api/plugins", "/api/plugins/install", "/api/plugins/remove",
+             "/api/plugins/toggle", "/api/skills", "/api/dev/inspect", "/api/dev/diagnose", "/api/dev/autotune",
              "/api/dev/logs", "/api/dev/patch", "/api/dev/github-sync", "/api/chats"});
         ex.body = root.dump();
         return ex;
@@ -998,7 +1006,7 @@ main{max-width:1080px;margin:0 auto;padding:18px}.tabs{display:flex;gap:8px;marg
 </style></head><body><header><div class="brand"><b>TegraNova</b> AI Studio &mdash; Web Companion</div>
 <div class="tok"><input id="tok" type="password" placeholder="Bearer token" size="22"><button onclick="saveTok()">Connect</button><span id="st" class="muted">Offline</span></div></header>
 <main><div class="tabs"><button class="tab sec act" onclick="showTab('rag',this)">Knowledge RAG</button><button class="tab sec" onclick="showTab('wf',this)">Workflows</button>
-<button class="tab sec" onclick="showTab('tools',this)">Tools</button><button class="tab sec" onclick="showTab('chat',this)">Local Chat</button><button class="tab sec" onclick="showTab('dev',this)">Dev / ChatGPT / AutoTune</button></div>
+<button class="tab sec" onclick="showTab('tools',this)">Tools</button><button class="tab sec" onclick="showTab('plugins',this)">GitHub Plugins</button><button class="tab sec" onclick="showTab('chat',this)">Local Chat</button><button class="tab sec" onclick="showTab('dev',this)">Dev / ChatGPT / AutoTune</button></div>
 <section id="rag" class="grid"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
 <strong>BM25 Workspace &amp; PDF Search</strong><button class="sec" onclick="ragReindex()">Reindex Switch</button></div>
 <div style="display:flex;gap:8px;margin-bottom:10px"><input id="rq" style="flex:1" placeholder="Search workspace, PDFs, artifacts..." value="TegraNova"><button onclick="ragQuery()">Query</button></div>
@@ -1020,16 +1028,27 @@ main{max-width:1080px;margin:0 auto;padding:18px}.tabs{display:flex;gap:8px;marg
 <button class="sec" onclick="loadChats()">Refresh Chats</button></div>
 <div id="clist" style="margin-top:8px"></div></div>
 <div class="card"><strong>Dev &amp; Auto-Tuner Telemetry</strong><pre id="dout" class="mono">Run Inspect Hardware or Auto-Tuner.</pre></div></section>
+<section id="plugins" class="grid hide"><div class="card"><strong>Install GitHub Plugin (MCP / Claude Code / Codex)</strong>
+<div class="muted" style="margin:6px 0">Supports <code>.mcp.json</code>, <code>.claude-plugin/plugin.json</code>, <code>.codex/config.toml</code>, <code>CLAUDE.md</code>, <code>AGENTS.md</code>, skills &amp; workflows.</div>
+<div style="display:flex;gap:8px;margin:10px 0"><input id="purl" style="flex:1" placeholder="https://github.com/owner/repo"><button onclick="installPlugin()">Install</button></div>
+<div id="plist"></div></div>
+<div class="card"><strong>Plugin Install Output &amp; Bridge Notes</strong><pre id="pout" class="mono">Installed plugins and MCP bridges appear here.</pre></div></section>
 </main>)HTML"
         R"HTML(<script>
 const $=id=>document.getElementById(id);$('tok').value=localStorage.getItem('tn_tok')||'';
+function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function hdr(){const t=$('tok').value.trim();return t?{'Authorization':'Bearer '+t,'Content-Type':'application/json'}:{'Content-Type':'application/json'};}
 async function api(p,opt={}){const r=await fetch(p,{headers:hdr(),...opt});const tx=await r.text();let j={};try{j=JSON.parse(tx)}catch{j={raw:tx}}return{status:r.status,ok:r.ok,data:j};}
 function saveTok(){localStorage.setItem('tn_tok',$('tok').value.trim());boot();}
-function showTab(id,el){['rag','wf','tools','chat','dev'].forEach(t=>$(t).classList.toggle('hide',t!==id));document.querySelectorAll('.tab').forEach(b=>b.classList.remove('act'));el.classList.add('act');}
+function showTab(id,el){['rag','wf','tools','plugins','chat','dev'].forEach(t=>$(t).classList.toggle('hide',t!==id));document.querySelectorAll('.tab').forEach(b=>b.classList.remove('act'));el.classList.add('act');if(id==='plugins')loadPlugins();}
 async function boot(){const v=await api('/api/version');$('st').textContent=v.ok?('Connected v'+(v.data.version||'?')):'HTTP '+v.status;
 const w=await api('/api/workflows');if(w.ok&&w.data.workflows){$('wlist').innerHTML=w.data.workflows.map(x=>`<div class="item" onclick="$('wid').value='${x.id}'"><b>${x.id}</b> <span class="muted">(${x.steps} steps)</span><div class="muted">${x.description||''}</div></div>`).join('');}
-const tl=await api('/api/tools');if(tl.ok&&tl.data.tools){$('tlist').innerHTML=tl.data.tools.map(x=>`<div class="item" onclick="$('tname').value='${x.name}'"><b>${x.name}</b><div class="muted">${x.description||''}</div></div>`).join('');}}
+const tl=await api('/api/tools');if(tl.ok&&tl.data.tools){$('tlist').innerHTML=tl.data.tools.map(x=>`<div class="item" onclick="$('tname').value='${x.name}'"><b>${x.name}</b><div class="muted">${x.description||''}</div></div>`).join('');}
+loadPlugins();}
+async function loadPlugins(){const r=await api('/api/plugins');if(r.ok&&r.data.plugins){$('plist').innerHTML=r.data.plugins.map(p=>`<div class="item"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(p.name)} <span class="muted">[${esc(p.format)}]</span></b><span><button class="sec" onclick="togglePlugin('${esc(p.id)}',${!p.enabled})">${p.enabled?'Disable':'Enable'}</button> <button class="sec" onclick="removePlugin('${esc(p.id)}')">Remove</button></span></div><div class="muted">${esc(p.repo)} &middot; ${p.skills?.length||0} skills &middot; ${p.mcp_servers?.length||0} MCP</div></div>`).join('')||'<div class="muted">No plugins installed yet.</div>';}}
+async function installPlugin(){const url=$('purl').value.trim();if(!url)return;$('pout').textContent='Installing '+url+'...';const r=await api('/api/plugins/install',{method:'POST',body:JSON.stringify({url})});$('pout').textContent=r.data.summary||JSON.stringify(r.data,null,2);loadPlugins();}
+async function togglePlugin(id,en){await api('/api/plugins/toggle',{method:'POST',body:JSON.stringify({id,enabled:en})});loadPlugins();}
+async function removePlugin(id){await api('/api/plugins/remove',{method:'POST',body:JSON.stringify({id})});loadPlugins();}
 async function devCall(p,m){const r=await api(p,{method:m,body:m==='POST'?'{}':undefined});$('dout').textContent=JSON.stringify(r.data,null,2);}
 async function loadChats(){const r=await api('/api/chats');if(r.ok&&r.data.chats){$('clist').innerHTML=r.data.chats.map(c=>`<div class="item" style="display:flex;justify-content:space-between;align-items:center"><span><b>${c.title}</b> <span class="muted">(${c.scope}, ${c.messages} msgs)</span></span><button class="sec" onclick="delChat('${c.id}')">Delete</button></div>`).join('');}}
 async function delChat(id){await api('/api/chats/'+encodeURIComponent(id),{method:'DELETE'});loadChats();}
@@ -1277,6 +1296,11 @@ ApiExchange ApiServer::handle_openapi_spec() {
     add_op("/api/workflows/run", "post", "runWorkflow", "Execute an offline multi-step workflow.");
     add_op("/api/chats", "get", "listChats", "List persistent local and Cloud/ChatGPT chats.");
     add_op("/api/chats/{id}", "delete", "deleteChat", "Explicitly delete a persisted chat archive by ID.");
+    add_op("/api/plugins", "get", "listPlugins", "List installed GitHub MCP, Claude Code, and Codex plugins.");
+    add_op("/api/plugins/install", "post", "installPlugin", "Download and wire a GitHub MCP, Claude Code, or Codex plugin repository into TegraNova.");
+    add_op("/api/plugins/remove", "post", "removePlugin", "Uninstall a GitHub plugin and detach its MCP servers.");
+    add_op("/api/plugins/toggle", "post", "togglePlugin", "Enable or disable an installed GitHub plugin.");
+    add_op("/api/skills", "get", "listSkills", "List installed skills and commands from enabled GitHub plugins.");
     add_op("/api/chat", "post", "localChat", "Send a prompt to the loaded local GGUF engine.");
     spec["paths"] = std::move(paths);
 
@@ -1451,6 +1475,191 @@ ApiExchange ApiServer::handle_chats_delete(const std::string& id) {
     Json out = Json::object();
     out["ok"] = true;
     out["deleted"] = id;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_plugins_list() {
+    const Paths paths =
+        deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+    preg.load();
+
+    Json arr = Json::array();
+    for (const auto& p : preg.plugins()) {
+        Json o = Json::object();
+        o["id"] = p.id;
+        o["repo"] = p.repo;
+        o["url"] = p.url;
+        o["branch"] = p.branch;
+        o["name"] = p.name;
+        o["description"] = p.description;
+        o["format"] = p.format;
+        o["enabled"] = p.enabled;
+        o["bridge_ps1"] = p.bridge_ps1;
+        o["bridge_sh"] = p.bridge_sh;
+        Json mcps = Json::array();
+        for (const auto& m : p.mcp_servers) mcps.push_back(m);
+        o["mcp_servers"] = std::move(mcps);
+        Json notes = Json::array();
+        for (const auto& n : p.stdio_mcp_notes) notes.push_back(n);
+        o["stdio_mcp_notes"] = std::move(notes);
+        Json sks = Json::array();
+        for (const auto& s : p.skills) {
+            Json sj = Json::object();
+            sj["id"] = s.id;
+            sj["name"] = s.name;
+            sj["description"] = s.description;
+            sj["source_kind"] = s.source_kind;
+            sks.push_back(std::move(sj));
+        }
+        o["skills"] = std::move(sks);
+        arr.push_back(std::move(o));
+    }
+    Json out = Json::object();
+    out["plugins"] = std::move(arr);
+    out["count"] = static_cast<uint64_t>(preg.plugins().size());
+    ApiExchange ex;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_plugins_install(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok() || !parsed->is_object()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    const std::string url = (*parsed)["url"].as_string("");
+    if (url.empty()) {
+        ex.status = 400;
+        ex.body = error_body("missing required 'url'", 400).dump();
+        return ex;
+    }
+    const bool sync = parsed->contains("sync") ? (*parsed)["sync"].as_bool(true) : true;
+    const Paths paths =
+        deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+
+    Credentials local_creds;
+    if (!deps_.creds) local_creds.load(fs::join(paths.config, "credentials.json"));
+    const Credentials& creds = deps_.creds ? *deps_.creds : local_creds;
+
+    std::unique_ptr<HttpTransport> owned_http;
+    HttpTransport* http = deps_.http;
+    if (!http) {
+        owned_http = make_http_transport();
+        http = owned_http.get();
+    }
+
+    auto rep = install_github_plugin(paths, *http, creds, url, nullptr, deps_.mcp, nullptr, sync);
+    if (!rep.ok()) {
+        ex.status = 400;
+        ex.body = error_body(rep.status.message, 400).dump();
+        return ex;
+    }
+    Json out = Json::object();
+    out["ok"] = true;
+    out["id"] = rep->plugin.id;
+    out["repo"] = rep->plugin.repo;
+    out["format"] = rep->plugin.format;
+    out["remote_mcp_registered"] = static_cast<int64_t>(rep->remote_mcp_registered);
+    out["stdio_mcp_registered"] = static_cast<int64_t>(rep->stdio_mcp_registered);
+    out["skills_installed"] = static_cast<int64_t>(rep->skills_installed);
+    out["workflows_installed"] = static_cast<int64_t>(rep->workflows_installed);
+    out["extensions_installed"] = static_cast<int64_t>(rep->extensions_installed);
+    out["summary"] = rep->summary;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_plugins_remove(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok() || !parsed->is_object()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    const std::string id = (*parsed)["id"].as_string("");
+    if (id.empty()) {
+        ex.status = 400;
+        ex.body = error_body("missing required 'id'", 400).dump();
+        return ex;
+    }
+    const Paths paths =
+        deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+    preg.load();
+    McpManager local_mcp;
+    McpManager* mcp = deps_.mcp;
+    if (!mcp) {
+        mcp = &local_mcp;
+        mcp->load(fs::join(paths.config, "mcp_servers.json"));
+    }
+    const Status st = preg.remove(id, mcp, true);
+    if (!st.ok()) {
+        ex.status = st.code == Code::NotFound ? 404 : 400;
+        ex.body = error_body(st.message, ex.status).dump();
+        return ex;
+    }
+    Json out = Json::object();
+    out["ok"] = true;
+    out["removed"] = id;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_plugins_toggle(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok() || !parsed->is_object()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    const std::string id = (*parsed)["id"].as_string("");
+    const bool enabled = (*parsed)["enabled"].as_bool(true);
+    const Paths paths =
+        deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+    preg.load();
+    const Status st = preg.set_enabled(id, enabled);
+    if (!st.ok()) {
+        ex.status = st.code == Code::NotFound ? 404 : 400;
+        ex.body = error_body(st.message, ex.status).dump();
+        return ex;
+    }
+    preg.save();
+    Json out = Json::object();
+    out["ok"] = true;
+    out["id"] = id;
+    out["enabled"] = enabled;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_skills_list() {
+    const Paths paths =
+        deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+    preg.load();
+    const auto skills = preg.all_skills();
+    Json arr = Json::array();
+    for (const auto& s : skills) {
+        Json sj = Json::object();
+        sj["id"] = s.id;
+        sj["plugin_id"] = s.plugin_id;
+        sj["name"] = s.name;
+        sj["description"] = s.description;
+        sj["source_kind"] = s.source_kind;
+        arr.push_back(std::move(sj));
+    }
+    Json out = Json::object();
+    out["skills"] = std::move(arr);
+    out["count"] = static_cast<uint64_t>(skills.size());
+    ApiExchange ex;
     ex.body = out.dump();
     return ex;
 }

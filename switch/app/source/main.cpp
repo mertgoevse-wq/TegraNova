@@ -39,6 +39,7 @@
 #include "tn/memory_store.hpp"
 #include "tn/pdf.hpp"
 #include "tn/platform.hpp"
+#include "tn/plugin_installer.hpp"
 #include "tn/rag.hpp"
 #include "tn/renderers.hpp"
 #include "tn/sandbox.hpp"
@@ -928,8 +929,12 @@ void generate_reply(Canvas& canvas, const Paths& paths) {
     ToolRegistry registry(paths, &g_memory);
     registry.set_mcp(&g_mcp, mcp_http.get(), &mcp_creds);
     const std::string mem_prompt = cfg.memory_enabled ? g_memory.format_for_prompt() : std::string();
-    const std::string sys_prompt =
+    PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+    preg.load();
+    const std::string plugin_prompt = preg.active_instructions_prompt(1600);
+    std::string sys_prompt =
         persona_system_prompt(cfg.persona, cfg.tools_enabled, mem_prompt, registry.compact_prompt_catalog());
+    if (!plugin_prompt.empty()) sys_prompt += "\n" + plugin_prompt;
 
     for (int tool_step = 0; tool_step < 3; ++tool_step) {
         GenerationParams params;
@@ -1396,8 +1401,9 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
         creds.save(fs::join(paths.config, "credentials.json"));
     }
 
-    const std::string text = ask_text(std::string("Send to ") + provider.id + " (online or /command)", "", false,
-                                      {"/help", "/ask ", "/rag ", "/workflow list", "/compact", "/mcp list"});
+    const std::string text =
+        ask_text(std::string("Send to ") + cloud_provider_display_name(provider.id) + " (online or /command)", "",
+                 false, {"/help", "/install ", "/skill ", "/export", "/ask ", "/rag ", "/compact", "/mcp list"});
     if (text.empty()) return;
 
     ToolRegistry registry(paths, &g_memory);
@@ -1409,6 +1415,11 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
     std::string prompt_text = text;
     if (slash.handled) {
         save_settings(settings, paths);
+        if (slash.reload_runtime) {
+            g_mcp.load(fs::join(paths.config, "mcp_servers.json"));
+            scan_workflows(paths);
+            scan_templates(paths);
+        }
         if (!slash.created_file.empty()) {
             scan_docs_and_artifacts(paths);
             scan_audio(paths);
@@ -1443,7 +1454,12 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
 
     std::vector<ChatMessage> messages;
     const std::string mem_prompt = settings.memory_enabled ? g_memory.format_for_prompt() : std::string();
-    messages.push_back({"system", persona_system_prompt(settings.persona, settings.tools_enabled, mem_prompt, "")});
+    PluginRegistry preg(fs::join(paths.config, "plugins.json"));
+    preg.load();
+    const std::string plugin_prompt = preg.active_instructions_prompt(1600);
+    std::string cloud_sys = persona_system_prompt(settings.persona, settings.tools_enabled, mem_prompt, "");
+    if (!plugin_prompt.empty()) cloud_sys += "\n" + plugin_prompt;
+    messages.push_back({"system", std::move(cloud_sys)});
     size_t bytes = prompt_text.size() + messages.front().content.size();
     std::vector<ChatMessage> tail;
     for (size_t i = g_cloud_messages.size(); i >= 2 && tail.size() < 30; i -= 2) {
@@ -1545,6 +1561,27 @@ void request_gallery_image(Canvas& canvas, const Paths& paths) {
     g_image_preview = std::make_unique<StudioRaster>(std::move(*preview));
     g_state.notice = filename;
     g_state.notice_tone = "success";
+}
+
+void prompt_install_github_plugin(Canvas& canvas, const Paths& paths) {
+    const std::string repo_url = ask_text("Install GitHub Plugin (MCP / Claude / Codex)", "https://github.com/");
+    if (repo_url.empty()) return;
+    Credentials creds;
+    creds.load(fs::join(paths.config, "credentials.json"));
+    g_state.notice = "Installing GitHub plugin ...";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    auto http = make_http_transport();
+    auto rep = install_github_plugin(paths, *http, creds, repo_url, nullptr, &g_mcp, nullptr, true);
+    if (rep.ok()) {
+        scan_workflows(paths);
+        scan_templates(paths);
+        g_state.notice = rep->summary;
+        g_state.notice_tone = "success";
+    } else {
+        g_state.notice = rep.status.message;
+        g_state.notice_tone = "danger";
+    }
 }
 
 void generate_offline_image(Canvas& canvas, const Paths& paths) {
@@ -1925,7 +1962,8 @@ int main(int argc, char** argv) {
                 g_cloud_scroll = 0;
             }
             if (down & HidNpadButton_A) {
-                const auto model = ask_text("Model ID", g_cloud_model);
+                const auto presets = cloud_provider_presets(studio_cloud_provider(g_cloud_selection).id);
+                const auto model = ask_text("Model ID (or pick preset)", g_cloud_model, false, presets);
                 if (!model.empty() && model != g_cloud_model) {
                     if (g_cloud_selection == 0 && !is_kilo_free_model(model)) {
                         show_error(Status(Code::InvalidArgument, "Kilo requires kilo-auto/free or a :free model."));
@@ -2128,6 +2166,10 @@ int main(int argc, char** argv) {
                 g_state.notice_tone = st.ok() ? "success" : "info";
                 dirty = true;
             }
+            if (down & HidNpadButton_StickL) {
+                prompt_install_github_plugin(canvas, paths);
+                dirty = true;
+            }
         }
 
         if (previous_screen == g_screen && g_screen == Screen::Chat) {
@@ -2169,7 +2211,8 @@ int main(int argc, char** argv) {
                 dirty = true;
             }
             if ((down & HidNpadButton_X) || tapped_composer) {
-                const std::string text = ask_text("Message or /command (/help for tools)");
+                const std::string text = ask_text("Message or /command (/help, /install, /skill, /export)", "", false,
+                                                  {"/help", "/install ", "/skill ", "/export", "/ask ", "/rag "});
                 if (!text.empty()) {
                     Credentials mcp_creds;
                     mcp_creds.load(fs::join(paths.config, "credentials.json"));
@@ -2181,6 +2224,11 @@ int main(int argc, char** argv) {
                     const auto slash = dispatch_slash_command(text, paths, registry, g_memory, pairs, &settings.persona);
                     if (slash.handled) {
                         save_settings(settings, paths);
+                        if (slash.reload_runtime) {
+                            g_mcp.load(fs::join(paths.config, "mcp_servers.json"));
+                            scan_workflows(paths);
+                            scan_templates(paths);
+                        }
                         if (!slash.created_file.empty()) {
                             scan_docs_and_artifacts(paths);
                             scan_audio(paths);
@@ -2396,6 +2444,10 @@ int main(int argc, char** argv) {
         }
         if (g_screen == Screen::Extensions && in.x) {
             g_screen = Screen::Sandbox;
+            dirty = true;
+        }
+        if (g_screen == Screen::Extensions && (down & HidNpadButton_StickL)) {
+            prompt_install_github_plugin(canvas, paths);
             dirty = true;
         }
         if (g_screen == Screen::Extensions && !g_workflows.empty()) {

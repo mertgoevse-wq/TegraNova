@@ -634,7 +634,10 @@ void UiRenderer::draw_connectors(Canvas& c) {
             ry += S(56.0f);
         }
     }
-    c.text(font_, T("L / R or Tap: Select Connector", "L / R oder Tippen: Konnektor wählen"),
+    c.text(font_,
+           T("L / R: Select  ·  L3: Install GitHub Plugin (Claude/Codex/MCP)",
+             "L / R: Wählen  ·  L3: GitHub-Plugin installieren (Claude/Codex/MCP)") +
+               std::string(" [") + std::to_string(state_.plugins.size()) + "]",
            list.x + S(18.0f), list.bottom() - S(24.0f), S(11.0f), theme_.faint);
 
     const Rect head{inspector.x + S(18.0f), inspector.y + S(18.0f), inspector.w - S(36.0f), S(28.0f)};
@@ -981,26 +984,40 @@ void UiRenderer::draw_extensions(Canvas& c) {
                   T("Prompt templates", "Promptvorlagen"));
     c.text_right(font_, T("L/R  A: Chat  X: Lua", "L/R  A: Chat  X: Lua"),
                  Rect{right.x, right.y + S(14.0f), right.w - S(18.0f), S(16.0f)}, S(10.5f), theme_.muted);
+    const float footer_plug_h = S(96.0f);
+    const float tpl_bottom = right.bottom() - footer_plug_h;
     if (state_.prompt_templates.empty()) {
-        empty_state(c, Rect{right.x, right.y + S(44.0f), right.w, right.h - S(44.0f)},
+        empty_state(c, Rect{right.x, right.y + S(44.0f), right.w, tpl_bottom - (right.y + S(44.0f))},
                     T("No prompt templates", "Keine Promptvorlagen"),
                     T("Copy UTF-8 .txt files of up to 512 bytes to extensions/.",
                       "Kopiere UTF-8-Textdateien bis 512 Byte nach extensions/."));
-        return;
-    }
-    const size_t page = std::max(1, static_cast<int>((right.h - S(58.0f)) / S(32.0f)));
-    const size_t first = state_.template_selection / page * page;
-    float y = right.y + S(44.0f);
-    for (size_t i = first; i < std::min(state_.prompt_templates.size(), first + page); ++i) {
-        const Rect row{right.x + S(12.0f), y, right.w - S(24.0f), S(28.0f)};
-        if (i == state_.template_selection) {
-            c.fill_round_rect(row, S(5.0f), theme_.surface_hi);
-            c.fill_rect(Rect{row.x, row.y + S(4.0f), S(2.5f), row.h - S(8.0f)}, theme_.accent);
+    } else {
+        const size_t page = std::max(1, static_cast<int>((tpl_bottom - (right.y + S(48.0f))) / S(32.0f)));
+        const size_t first = state_.template_selection / page * page;
+        float y = right.y + S(44.0f);
+        for (size_t i = first; i < std::min(state_.prompt_templates.size(), first + page); ++i) {
+            const Rect row{right.x + S(12.0f), y, right.w - S(24.0f), S(28.0f)};
+            if (i == state_.template_selection) {
+                c.fill_round_rect(row, S(5.0f), theme_.surface_hi);
+                c.fill_rect(Rect{row.x, row.y + S(4.0f), S(2.5f), row.h - S(8.0f)}, theme_.accent);
+            }
+            c.text(font_, font_.ellipsize(state_.prompt_templates[i], S(12.0f), row.w - S(20.0f)),
+                   row.x + S(12.0f), row.y + S(6.0f), S(12.0f), theme_.text);
+            y += S(32.0f);
         }
-        c.text(font_, font_.ellipsize(state_.prompt_templates[i], S(12.0f), row.w - S(20.0f)),
-               row.x + S(12.0f), row.y + S(6.0f), S(12.0f), theme_.text);
-        y += S(32.0f);
     }
+    hline(c, right.x + S(16.0f), tpl_bottom, right.w - S(32.0f));
+    const std::string plug_line = state_.plugins.empty()
+                                      ? T("No GitHub plugins installed yet (Claude Code / Codex / MCP).",
+                                          "Noch keine GitHub-Plugins installiert (Claude / Codex / MCP).")
+                                      : (std::to_string(state_.plugins.size()) +
+                                         T(" plugin(s): ", " Plugin(s): ") + state_.plugins[0].name +
+                                         " [" + state_.plugins[0].format + ", " +
+                                         std::to_string(state_.plugins[0].skills) + " skills]");
+    c.text(font_, font_.ellipsize(plug_line, S(11.0f), right.w - S(32.0f)), right.x + S(16.0f),
+           tpl_bottom + S(12.0f), S(11.0f), theme_.muted);
+    button(c, Rect{right.x + S(16.0f), tpl_bottom + S(38.0f), S(264.0f), S(32.0f)},
+           T("L3  Install GitHub Plugin", "L3  GitHub-Plugin installieren"), false);
 }
 
 // ---------------------------------------------------------------- hardware

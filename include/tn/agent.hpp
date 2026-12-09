@@ -39,6 +39,7 @@ struct SlashResult {
     bool handled = false;
     bool should_send_to_llm = false;
     bool compact_history = false;
+    bool reload_runtime = false;
     std::string rewritten_prompt;
     std::string response_text;
     std::string notice;

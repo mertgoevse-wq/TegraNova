@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "tn/cloud_chat.hpp"
 #include "tn/version.hpp"
 
 namespace tn {
@@ -826,7 +827,7 @@ void UiRenderer::draw_chat(Canvas& c) {
     // Right transcript stage
     card(c, right);
     const float header_h = S(48.0f);
-    c.text(font_, cloud ? state_.cloud_provider
+    c.text(font_, cloud ? cloud_provider_display_name(state_.cloud_provider)
                         : (state_.model_loaded ? state_.model_name : T("No model loaded", "Kein Modell geladen")),
            right.x + S(16.0f), right.y + S(10.0f), S(13.5f), theme_.text);
     const std::string meta =
