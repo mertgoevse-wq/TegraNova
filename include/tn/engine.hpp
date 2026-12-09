@@ -1,9 +1,10 @@
-// CPU transformer inference engine (llama / qwen2 / qwen3 architectures).
+// CPU/Hybrid transformer inference engine (Llama, Qwen2/3, Mistral, Gemma/2, Phi-3, InternLM2, Granite, MoE).
 //
 // Design notes:
-//  * Weights stay quantised in one contiguous, 64-byte aligned blob.
-//  * Activations are fp32; quantised matvec fuses dequant with the dot product.
-//  * KV cache is fp32, laid out [layer][position][kv_head][head_dim].
+//  * Weights stay quantised in one contiguous, 64-byte aligned blob (or streamed layer-by-layer).
+//  * Activations are fp32; quantised matvec fuses dequantisation with the dot product.
+//  * KV cache supports fp32, fp16, or q8_0, laid out [layer][position][kv_head][head_dim].
+//  * Sparse MoE executes only the top-k active router experts per token.
 //  * Everything is exception-free and allocation-free after load.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
@@ -34,6 +35,7 @@ enum class KvQuant {
 
 const char* kv_quant_name(KvQuant q);
 KvQuant parse_kv_quant(const std::string& s);
+bool is_supported_llm_arch(const std::string& arch);
 
 struct ModelInfo {
     std::string arch;
@@ -74,6 +76,15 @@ struct ModelInfo {
     uint32_t resident_layers = 0;
     uint32_t streamed_layers = 0;
     uint64_t stream_buffer_bytes = 0;
+    uint32_t expert_count = 0;
+    uint32_t expert_used_count = 0;
+    uint32_t n_ff_exp = 0;
+    uint32_t n_ff_shexp = 0;
+    float attn_logit_softcap = 0.0f;
+    float final_logit_softcap = 0.0f;
+    float embd_scale = 1.0f;
+    bool norm_add_one = false;
+    bool use_gelu = false;
     std::vector<std::string> warnings;
 
     Json to_json() const;
@@ -190,13 +201,20 @@ private:
         bool present() const { return data != nullptr; }
     };
     struct Layer {
-        TensorRef attn_norm, attn_q, attn_k, attn_v, attn_out, ffn_norm, ffn_gate, ffn_up, ffn_down;
-        TensorRef attn_q_bias, attn_k_bias, attn_v_bias;
+        TensorRef attn_norm, attn_q, attn_k, attn_v, attn_qkv, attn_out;
+        TensorRef post_attn_norm, ffn_norm, post_ffn_norm;
+        TensorRef ffn_gate, ffn_up, ffn_down;
+        TensorRef attn_q_bias, attn_k_bias, attn_v_bias, attn_qkv_bias;
         TensorRef q_norm, k_norm;
+        // Sparse MoE (Qwen2MoE / Qwen3MoE / Mixtral)
+        TensorRef ffn_gate_inp, ffn_gate_exps, ffn_up_exps, ffn_down_exps;
+        TensorRef ffn_gate_shexp, ffn_up_shexp, ffn_down_shexp, ffn_gate_inp_shexp;
+        std::vector<TensorRef> ffn_gate_exp_list, ffn_up_exp_list, ffn_down_exp_list;
     };
 
     Status bind_tensors();
     TensorRef bind(const std::string& name, uint64_t rows, uint64_t cols, bool required);
+    TensorRef bind_exps(const std::string& name, uint32_t n_exp, uint64_t rows, uint64_t cols);
     const Layer* resolve_layer(uint32_t layer) const;
     void store_kv(uint32_t layer, uint32_t pos, const float* k, const float* v);
     VoidResult embed_row(int32_t token, float* out) const;
@@ -230,7 +248,8 @@ private:
     std::vector<float> rope_attn_factor_;
 
     mutable ThreadPool pool_{1};
-    std::vector<float> x_, hb_, hb2_, q_, k_, v_, attn_out_, gate_, up_, ff_, logits_;
+    std::vector<float> x_, hb_, hb2_, q_, k_, v_, qkv_buf_, attn_out_, gate_, up_, ffn_gate_up_buf_, ff_, logits_;
+    std::vector<float> moe_router_logits_, moe_acc_, moe_sub_;
     mutable std::vector<float> attn_scores_;
     KvQuant kv_quant_ = KvQuant::Fp32;
     std::vector<float> k_cache_, v_cache_;

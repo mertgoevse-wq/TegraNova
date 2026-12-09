@@ -39,6 +39,13 @@ void softmax_inplace(float* x, uint32_t n) {
 
 float silu(float x) { return x / (1.0f + std::exp(-x)); }
 
+float gelu_tanh(float x) {
+    constexpr float kSqrt2OverPi = 0.7978845608f;
+    return 0.5f * x * (1.0f + std::tanh(kSqrt2OverPi * (x + 0.044715f * x * x * x)));
+}
+
+float sigmoid_f32(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+
 int parse_blk_layer_index(const std::string& name) {
     if (name.rfind("blk.", 0) != 0) return -1;
     size_t dot = name.find('.', 4);
@@ -123,6 +130,8 @@ Json ModelInfo::to_json() const {
     j["resident_layers"] = resident_layers;
     j["streamed_layers"] = streamed_layers;
     j["stream_buffer_bytes"] = stream_buffer_bytes;
+    j["expert_count"] = expert_count;
+    j["expert_used_count"] = expert_used_count;
     Json warns = Json::array();
     for (const auto& w : warnings) warns.push_back(Json(w));
     j["warnings"] = warns;
@@ -148,6 +157,12 @@ Json GenerationStats::to_json() const {
     return j;
 }
 
+bool is_supported_llm_arch(const std::string& arch) {
+    return arch == "llama" || arch == "qwen2" || arch == "qwen3" || arch == "mistral" ||
+           arch == "gemma" || arch == "gemma2" || arch == "phi3" || arch == "internlm2" ||
+           arch == "granite" || arch == "qwen2moe" || arch == "qwen3moe" || arch == "mixtral";
+}
+
 Engine::~Engine() = default;
 
 Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Options& options,
@@ -168,13 +183,11 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     engine->file_.get_string("general.name", name);
 
     // --- architecture support matrix -------------------------------------
-    const bool is_llama = arch == "llama";
-    const bool is_qwen2 = arch == "qwen2";
-    const bool is_qwen3 = arch == "qwen3";
-    if (!is_llama && !is_qwen2 && !is_qwen3) {
+    if (!is_supported_llm_arch(arch)) {
         return Result<std::unique_ptr<Engine>>::failure(
-            Code::Unsupported, "architecture '" + arch +
-                                   "' is not implemented (supported: llama, qwen2, qwen3)");
+            Code::Unsupported,
+            "architecture '" + arch +
+                "' is not implemented (supported: llama, qwen2, qwen3, mistral, gemma, gemma2, phi3, internlm2, granite, qwen2moe, qwen3moe, mixtral)");
     }
 
     auto get_u32 = [&](const std::string& key, uint32_t fallback) -> uint32_t {
@@ -192,12 +205,27 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     info.n_head = get_u32("attention.head_count", 0);
     info.n_head_kv = get_u32("attention.head_count_kv", info.n_head);
     info.n_ff = get_u32("feed_forward_length", 0);
+    info.expert_count = get_u32("expert_count", 0);
+    info.expert_used_count = get_u32("expert_used_count", info.expert_count > 0 ? 2u : 0u);
+    info.n_ff_exp = get_u32("expert_feed_forward_length", info.n_ff);
+    info.n_ff_shexp = get_u32("expert_shared_feed_forward_length", info.n_ff_exp);
+    if (info.n_ff == 0 && info.n_ff_exp > 0) info.n_ff = info.n_ff_exp;
+    if (info.expert_count > 0 && info.n_ff_exp == 0) info.n_ff_exp = info.n_ff;
     info.n_ctx_train = get_u32("context_length", 2048);
     info.n_vocab = get_u32("vocab_size", 0);
 
     double dval = 0.0;
     if (engine->file_.get_float(arch + ".rope.freq_base", dval)) info.rope_theta = dval;
     if (engine->file_.get_float(arch + ".attention.layer_norm_rms_epsilon", dval)) info.rms_eps = dval;
+    if (engine->file_.get_float(arch + ".attn_logit_softcapping", dval) && dval > 0.0) {
+        info.attn_logit_softcap = static_cast<float>(dval);
+    }
+    if (engine->file_.get_float(arch + ".final_logit_softcapping", dval) && dval > 0.0) {
+        info.final_logit_softcap = static_cast<float>(dval);
+    }
+    info.norm_add_one = (arch == "gemma" || arch == "gemma2");
+    info.use_gelu = (arch == "gemma" || arch == "gemma2");
+    info.embd_scale = (arch == "gemma" || arch == "gemma2") ? std::sqrt(static_cast<float>(info.n_embd)) : 1.0f;
     engine->file_.get_string(arch + ".rope.scaling.type", info.rope_scaling);
     if (engine->file_.get_float(arch + ".rope.scaling.factor", dval)) info.rope_factor = dval;
     if (engine->file_.get_float(arch + ".rope.scaling.low_freq_factor", dval)) info.rope_low_freq = dval;
@@ -508,16 +536,24 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
 
     // Scratch buffers + selected KV cache precision.
     const uint32_t hd = info.head_dim;
+    const uint32_t ff_scratch = std::max(info.n_ff, std::max(info.n_ff_exp, info.n_ff_shexp));
     engine->x_.assign(info.n_embd, 0.0f);
     engine->hb_.assign(info.n_embd, 0.0f);
-    engine->hb2_.assign(std::max(info.n_embd, info.n_ff), 0.0f);
+    engine->hb2_.assign(std::max(info.n_embd, ff_scratch), 0.0f);
     engine->q_.assign(info.n_head * hd, 0.0f);
     engine->k_.assign(info.n_head_kv * hd, 0.0f);
     engine->v_.assign(info.n_head_kv * hd, 0.0f);
+    engine->qkv_buf_.assign((info.n_head + 2u * info.n_head_kv) * hd, 0.0f);
     engine->attn_out_.assign(info.n_head * hd, 0.0f);
-    engine->gate_.assign(info.n_ff, 0.0f);
-    engine->up_.assign(info.n_ff, 0.0f);
-    engine->ff_.assign(info.n_ff, 0.0f);
+    engine->gate_.assign(ff_scratch, 0.0f);
+    engine->up_.assign(ff_scratch, 0.0f);
+    engine->ffn_gate_up_buf_.assign(static_cast<size_t>(ff_scratch) * 2u, 0.0f);
+    engine->ff_.assign(ff_scratch, 0.0f);
+    if (info.expert_count > 0) {
+        engine->moe_router_logits_.assign(info.expert_count, 0.0f);
+        engine->moe_acc_.assign(info.n_embd, 0.0f);
+        engine->moe_sub_.assign(info.n_embd, 0.0f);
+    }
     engine->attn_scores_.assign(static_cast<size_t>(info.n_head) * ctx, 0.0f);
     engine->logits_.assign(info.n_vocab, 0.0f);
     const size_t kv_elems = static_cast<size_t>(info.n_layer) * ctx * info.n_head_kv * hd;
@@ -536,7 +572,9 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     }
 
     // RoPE frequency table (optionally corrected for llama3 scaling).
-    engine->split_rope_pairs_ = is_qwen2 || is_qwen3;
+    engine->split_rope_pairs_ =
+        (arch == "qwen2" || arch == "qwen3" || arch == "qwen2moe" || arch == "qwen3moe" ||
+         arch == "gemma" || arch == "gemma2" || arch == "phi3" || arch == "granite");
     const uint32_t half = info.n_rot / 2;
     engine->rope_inv_freq_.resize(half);
     const double pi = 3.14159265358979323846;
@@ -621,6 +659,41 @@ Engine::TensorRef Engine::bind(const std::string& name, uint64_t rows, uint64_t 
     return ref;
 }
 
+Engine::TensorRef Engine::bind_exps(const std::string& name, uint32_t n_exp, uint64_t rows, uint64_t cols) {
+    TensorRef ref;
+    for (size_t i = 0; i < file_.tensors().size(); ++i) {
+        const auto& t = file_.tensors()[i];
+        if (t.name != name) continue;
+        ref.type = t.type;
+        ref.rows = rows;
+        ref.cols = cols;
+        if (!gguf::tensor_type_supported(t.type)) {
+            bind_error_ = true;
+            bind_error_message_ = "tensor " + name + " has unsupported type " + gguf::tensor_type_name(t.type);
+            return ref;
+        }
+        const uint64_t expected = static_cast<uint64_t>(n_exp) * rows * cols;
+        if (t.elements() != expected) {
+            bind_error_ = true;
+            char buf[256];
+            std::snprintf(buf, sizeof(buf), "tensor %s has %llu elements, expected %llu (%u x %llu x %llu)",
+                          name.c_str(), static_cast<unsigned long long>(t.elements()),
+                          static_cast<unsigned long long>(expected), n_exp,
+                          static_cast<unsigned long long>(rows), static_cast<unsigned long long>(cols));
+            bind_error_message_ = buf;
+            return ref;
+        }
+        if (quant::row_bytes(t.type, cols) == 0) {
+            bind_error_ = true;
+            bind_error_message_ = "tensor " + name + " has unsupported row width";
+            return ref;
+        }
+        ref.data = tensor_resident_[i] ? (blob_.data() + tensor_offsets_[i]) : nullptr;
+        return ref;
+    }
+    return ref;
+}
+
 Status Engine::bind_tensors() {
     const ModelInfo& i = info_;
     const uint64_t qd = static_cast<uint64_t>(i.n_head) * i.head_dim;
@@ -634,14 +707,51 @@ Status Engine::bind_tensors() {
         const std::string p = "blk." + std::to_string(l) + ".";
         Layer& layer = layers_[l];
         layer.attn_norm = bind(p + "attn_norm.weight", 1, i.n_embd, true);
-        layer.attn_q = bind(p + "attn_q.weight", qd, i.n_embd, true);
-        layer.attn_k = bind(p + "attn_k.weight", kd, i.n_embd, true);
-        layer.attn_v = bind(p + "attn_v.weight", kd, i.n_embd, true);
+        if (file_.find_tensor(p + "attn_q.weight")) {
+            layer.attn_q = bind(p + "attn_q.weight", qd, i.n_embd, true);
+            layer.attn_k = bind(p + "attn_k.weight", kd, i.n_embd, true);
+            layer.attn_v = bind(p + "attn_v.weight", kd, i.n_embd, true);
+        } else {
+            layer.attn_qkv = bind(p + "attn_qkv.weight", qd + 2u * kd, i.n_embd, true);
+            layer.attn_qkv_bias = bind(p + "attn_qkv.bias", 1, qd + 2u * kd, false);
+        }
         layer.attn_out = bind(p + "attn_output.weight", i.n_embd, qd, true);
+        layer.post_attn_norm = bind(p + "post_attention_norm.weight", 1, i.n_embd, false);
         layer.ffn_norm = bind(p + "ffn_norm.weight", 1, i.n_embd, true);
-        layer.ffn_gate = bind(p + "ffn_gate.weight", i.n_ff, i.n_embd, true);
-        layer.ffn_up = bind(p + "ffn_up.weight", i.n_ff, i.n_embd, true);
-        layer.ffn_down = bind(p + "ffn_down.weight", i.n_embd, i.n_ff, true);
+        layer.post_ffn_norm = bind(p + "post_ffw_norm.weight", 1, i.n_embd, false);
+
+        if (i.expert_count > 0) {
+            layer.ffn_gate_inp = bind(p + "ffn_gate_inp.weight", i.expert_count, i.n_embd, true);
+            layer.ffn_gate_exps = bind_exps(p + "ffn_gate_exps.weight", i.expert_count, i.n_ff_exp, i.n_embd);
+            layer.ffn_up_exps = bind_exps(p + "ffn_up_exps.weight", i.expert_count, i.n_ff_exp, i.n_embd);
+            layer.ffn_down_exps = bind_exps(p + "ffn_down_exps.weight", i.expert_count, i.n_embd, i.n_ff_exp);
+            if (!file_.find_tensor(p + "ffn_gate_exps.weight")) {
+                layer.ffn_gate_exp_list.resize(i.expert_count);
+                layer.ffn_up_exp_list.resize(i.expert_count);
+                layer.ffn_down_exp_list.resize(i.expert_count);
+                for (uint32_t e = 0; e < i.expert_count; ++e) {
+                    const std::string es = "." + std::to_string(e) + ".weight";
+                    layer.ffn_gate_exp_list[e] = bind(p + "ffn_gate" + es, i.n_ff_exp, i.n_embd, true);
+                    layer.ffn_up_exp_list[e] = bind(p + "ffn_up" + es, i.n_ff_exp, i.n_embd, true);
+                    layer.ffn_down_exp_list[e] = bind(p + "ffn_down" + es, i.n_embd, i.n_ff_exp, true);
+                }
+            }
+            if (file_.find_tensor(p + "ffn_gate_shexp.weight")) {
+                const uint32_t sh = i.n_ff_shexp ? i.n_ff_shexp : i.n_ff_exp;
+                layer.ffn_gate_shexp = bind(p + "ffn_gate_shexp.weight", sh, i.n_embd, true);
+                layer.ffn_up_shexp = bind(p + "ffn_up_shexp.weight", sh, i.n_embd, true);
+                layer.ffn_down_shexp = bind(p + "ffn_down_shexp.weight", i.n_embd, sh, true);
+                layer.ffn_gate_inp_shexp = bind(p + "ffn_gate_inp_shexp.weight", 1, i.n_embd, false);
+            }
+        } else if (file_.find_tensor(p + "ffn_gate.weight")) {
+            layer.ffn_gate = bind(p + "ffn_gate.weight", i.n_ff, i.n_embd, true);
+            layer.ffn_up = bind(p + "ffn_up.weight", i.n_ff, i.n_embd, true);
+            layer.ffn_down = bind(p + "ffn_down.weight", i.n_embd, i.n_ff, true);
+        } else {
+            // Phi-3 fused gate+up projection (rows = 2 * n_ff)
+            layer.ffn_up = bind(p + "ffn_up.weight", static_cast<uint64_t>(i.n_ff) * 2u, i.n_embd, true);
+            layer.ffn_down = bind(p + "ffn_down.weight", i.n_embd, i.n_ff, true);
+        }
         if (i.has_attention_bias) {
             layer.attn_q_bias = bind(p + "attn_q.bias", 1, qd, false);
             layer.attn_k_bias = bind(p + "attn_k.bias", 1, kd, false);
@@ -692,16 +802,37 @@ const Engine::Layer* Engine::resolve_layer(uint32_t layer) const {
         else if (suf == "attn_q.weight") streamed_layer_refs_.attn_q.data = ptr;
         else if (suf == "attn_k.weight") streamed_layer_refs_.attn_k.data = ptr;
         else if (suf == "attn_v.weight") streamed_layer_refs_.attn_v.data = ptr;
+        else if (suf == "attn_qkv.weight") streamed_layer_refs_.attn_qkv.data = ptr;
         else if (suf == "attn_output.weight") streamed_layer_refs_.attn_out.data = ptr;
+        else if (suf == "post_attention_norm.weight") streamed_layer_refs_.post_attn_norm.data = ptr;
         else if (suf == "ffn_norm.weight") streamed_layer_refs_.ffn_norm.data = ptr;
+        else if (suf == "post_ffw_norm.weight") streamed_layer_refs_.post_ffn_norm.data = ptr;
         else if (suf == "ffn_gate.weight") streamed_layer_refs_.ffn_gate.data = ptr;
         else if (suf == "ffn_up.weight") streamed_layer_refs_.ffn_up.data = ptr;
         else if (suf == "ffn_down.weight") streamed_layer_refs_.ffn_down.data = ptr;
+        else if (suf == "ffn_gate_inp.weight") streamed_layer_refs_.ffn_gate_inp.data = ptr;
+        else if (suf == "ffn_gate_exps.weight") streamed_layer_refs_.ffn_gate_exps.data = ptr;
+        else if (suf == "ffn_up_exps.weight") streamed_layer_refs_.ffn_up_exps.data = ptr;
+        else if (suf == "ffn_down_exps.weight") streamed_layer_refs_.ffn_down_exps.data = ptr;
+        else if (suf == "ffn_gate_shexp.weight") streamed_layer_refs_.ffn_gate_shexp.data = ptr;
+        else if (suf == "ffn_up_shexp.weight") streamed_layer_refs_.ffn_up_shexp.data = ptr;
+        else if (suf == "ffn_down_shexp.weight") streamed_layer_refs_.ffn_down_shexp.data = ptr;
+        else if (suf == "ffn_gate_inp_shexp.weight") streamed_layer_refs_.ffn_gate_inp_shexp.data = ptr;
         else if (suf == "attn_q.bias") streamed_layer_refs_.attn_q_bias.data = ptr;
         else if (suf == "attn_k.bias") streamed_layer_refs_.attn_k_bias.data = ptr;
         else if (suf == "attn_v.bias") streamed_layer_refs_.attn_v_bias.data = ptr;
+        else if (suf == "attn_qkv.bias") streamed_layer_refs_.attn_qkv_bias.data = ptr;
         else if (suf == "attn_q_norm.weight") streamed_layer_refs_.q_norm.data = ptr;
         else if (suf == "attn_k_norm.weight") streamed_layer_refs_.k_norm.data = ptr;
+        else {
+            // Optional per-expert tensors: ffn_gate.<e>.weight / ffn_up.<e>.weight / ffn_down.<e>.weight
+            for (size_t e = 0; e < streamed_layer_refs_.ffn_gate_exp_list.size(); ++e) {
+                const std::string es = "." + std::to_string(e) + ".weight";
+                if (suf == "ffn_gate" + es) streamed_layer_refs_.ffn_gate_exp_list[e].data = ptr;
+                else if (suf == "ffn_up" + es) streamed_layer_refs_.ffn_up_exp_list[e].data = ptr;
+                else if (suf == "ffn_down" + es) streamed_layer_refs_.ffn_down_exp_list[e].data = ptr;
+            }
+        }
         off += align_up(sz, kAlignment);
         layer_bytes += sz;
     }
@@ -815,7 +946,11 @@ void Engine::rmsnorm(const float* x, const float* w, float* out, uint32_t n) con
     double sum = 0.0;
     for (uint32_t i = 0; i < n; ++i) sum += static_cast<double>(x[i]) * x[i];
     const float scale = static_cast<float>(1.0 / std::sqrt(sum / n + info_.rms_eps));
-    for (uint32_t i = 0; i < n; ++i) out[i] = x[i] * scale * w[i];
+    if (info_.norm_add_one) {
+        for (uint32_t i = 0; i < n; ++i) out[i] = x[i] * scale * (1.0f + w[i]);
+    } else {
+        for (uint32_t i = 0; i < n; ++i) out[i] = x[i] * scale * w[i];
+    }
 }
 
 void Engine::rope(float* q, float* k, uint32_t pos) const {
@@ -855,6 +990,10 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
                     for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * fp16_to_fp32(kh[d]);
                     scores[p] = dot * scale;
                 }
+                if (info_.attn_logit_softcap > 0.0f) {
+                    const float cap = info_.attn_logit_softcap;
+                    for (uint32_t p = 0; p < n; ++p) scores[p] = cap * std::tanh(scores[p] / cap);
+                }
                 softmax_inplace(scores, n);
                 float* oh = out + static_cast<uint64_t>(h) * hd;
                 for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
@@ -875,6 +1014,10 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
                     for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * static_cast<float>(kh[d]);
                     scores[p] = dot * ks * scale;
                 }
+                if (info_.attn_logit_softcap > 0.0f) {
+                    const float cap = info_.attn_logit_softcap;
+                    for (uint32_t p = 0; p < n; ++p) scores[p] = cap * std::tanh(scores[p] / cap);
+                }
                 softmax_inplace(scores, n);
                 float* oh = out + static_cast<uint64_t>(h) * hd;
                 for (uint32_t d = 0; d < hd; ++d) oh[d] = 0.0f;
@@ -894,6 +1037,10 @@ void Engine::attention(uint32_t layer, const float* q, float* out, uint32_t n_pa
                     float dot = 0.0f;
                     for (uint32_t d = 0; d < hd; ++d) dot += qh[d] * kh[d];
                     scores[p] = dot * scale;
+                }
+                if (info_.attn_logit_softcap > 0.0f) {
+                    const float cap = info_.attn_logit_softcap;
+                    for (uint32_t p = 0; p < n; ++p) scores[p] = cap * std::tanh(scores[p] / cap);
                 }
                 softmax_inplace(scores, n);
                 float* oh = out + static_cast<uint64_t>(h) * hd;
@@ -930,26 +1077,42 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
         const uint32_t pos = start_pos + static_cast<uint32_t>(ti);
         auto st = embed_row(tokens[ti], x_.data());
         if (!st.ok()) return VoidResult::failure(st.status);
+        if (info_.embd_scale != 1.0f) {
+            for (uint32_t i = 0; i < n_embd; ++i) x_[i] *= info_.embd_scale;
+        }
+        const uint32_t qd = info_.n_head * hd;
+        const uint32_t kd = info_.n_head_kv * hd;
         for (uint32_t l = 0; l < info_.n_layer; ++l) {
             const Layer* lp = resolve_layer(l);
             if (!lp) return fail(Code::IoError, "failed to load transformer layer " + std::to_string(l));
             const Layer& layer = *lp;
             // --- attention block
             rmsnorm(x_.data(), reinterpret_cast<const float*>(layer.attn_norm.data), hb_.data(), n_embd);
-            matvec(layer.attn_q, hb_.data(), q_.data(), "attn_q", l);
-            matvec(layer.attn_k, hb_.data(), k_.data(), "attn_k", l);
-            matvec(layer.attn_v, hb_.data(), v_.data(), "attn_v", l);
-            if (layer.attn_q_bias.present()) {
-                const float* b = reinterpret_cast<const float*>(layer.attn_q_bias.data);
-                for (uint32_t i = 0; i < info_.n_head * hd; ++i) q_[i] += b[i];
-            }
-            if (layer.attn_k_bias.present()) {
-                const float* b = reinterpret_cast<const float*>(layer.attn_k_bias.data);
-                for (uint32_t i = 0; i < info_.n_head_kv * hd; ++i) k_[i] += b[i];
-            }
-            if (layer.attn_v_bias.present()) {
-                const float* b = reinterpret_cast<const float*>(layer.attn_v_bias.data);
-                for (uint32_t i = 0; i < info_.n_head_kv * hd; ++i) v_[i] += b[i];
+            if (layer.attn_qkv.present()) {
+                matvec(layer.attn_qkv, hb_.data(), qkv_buf_.data(), "attn_qkv", l);
+                if (layer.attn_qkv_bias.present()) {
+                    const float* b = reinterpret_cast<const float*>(layer.attn_qkv_bias.data);
+                    for (uint32_t i = 0; i < qd + 2u * kd; ++i) qkv_buf_[i] += b[i];
+                }
+                std::memcpy(q_.data(), qkv_buf_.data(), sizeof(float) * qd);
+                std::memcpy(k_.data(), qkv_buf_.data() + qd, sizeof(float) * kd);
+                std::memcpy(v_.data(), qkv_buf_.data() + qd + kd, sizeof(float) * kd);
+            } else {
+                matvec(layer.attn_q, hb_.data(), q_.data(), "attn_q", l);
+                matvec(layer.attn_k, hb_.data(), k_.data(), "attn_k", l);
+                matvec(layer.attn_v, hb_.data(), v_.data(), "attn_v", l);
+                if (layer.attn_q_bias.present()) {
+                    const float* b = reinterpret_cast<const float*>(layer.attn_q_bias.data);
+                    for (uint32_t i = 0; i < qd; ++i) q_[i] += b[i];
+                }
+                if (layer.attn_k_bias.present()) {
+                    const float* b = reinterpret_cast<const float*>(layer.attn_k_bias.data);
+                    for (uint32_t i = 0; i < kd; ++i) k_[i] += b[i];
+                }
+                if (layer.attn_v_bias.present()) {
+                    const float* b = reinterpret_cast<const float*>(layer.attn_v_bias.data);
+                    for (uint32_t i = 0; i < kd; ++i) v_[i] += b[i];
+                }
             }
             // per-head RMSNorm (Qwen3)
             if (layer.q_norm.present()) {
@@ -965,27 +1128,110 @@ VoidResult Engine::eval(const std::vector<int32_t>& tokens, uint32_t start_pos, 
 
             attention(l, q_.data(), attn_out_.data(), pos);
             matvec(layer.attn_out, attn_out_.data(), hb2_.data(), "attn_output", l);
+            if (layer.post_attn_norm.present()) {
+                rmsnorm(hb2_.data(), reinterpret_cast<const float*>(layer.post_attn_norm.data), hb2_.data(), n_embd);
+            }
             for (uint32_t i = 0; i < n_embd; ++i) x_[i] += hb2_[i];
 
-            // --- feed forward (SwiGLU + optional PowerInfer dynamic sparsity gating)
+            // --- feed forward (Dense SwiGLU/GeGLU, Phi-3 fused, or Sparse top-k MoE)
             rmsnorm(x_.data(), reinterpret_cast<const float*>(layer.ffn_norm.data), hb_.data(), n_embd);
-            matvec(layer.ffn_gate, hb_.data(), gate_.data(), "ffn_gate", l);
-            matvec(layer.ffn_up, hb_.data(), up_.data(), "ffn_up", l);
-            if (ffn_sparsity_threshold_ > 0.0f) {
-                for (uint32_t i = 0; i < info_.n_ff; ++i) {
-                    const float act = silu(gate_[i]) * up_[i];
-                    ff_[i] = std::fabs(act) < ffn_sparsity_threshold_ ? 0.0f : act;
+            auto activate_ffn = [&](uint32_t width) {
+                for (uint32_t i = 0; i < width; ++i) {
+                    const float g = info_.use_gelu ? gelu_tanh(gate_[i]) : silu(gate_[i]);
+                    const float act = g * up_[i];
+                    ff_[i] = (ffn_sparsity_threshold_ > 0.0f && std::fabs(act) < ffn_sparsity_threshold_) ? 0.0f : act;
                 }
+            };
+            if (info_.expert_count > 0 && layer.ffn_gate_inp.present()) {
+                const uint32_t n_exp = info_.expert_count;
+                const uint32_t k_exp = std::max<uint32_t>(1, std::min(n_exp, info_.expert_used_count));
+                const uint32_t ff_w = info_.n_ff_exp;
+                matvec(layer.ffn_gate_inp, hb_.data(), moe_router_logits_.data(), "ffn_gate_inp", l);
+                softmax_inplace(moe_router_logits_.data(), n_exp);
+
+                // Select top-k experts without dynamic allocation
+                uint32_t top_idx[32];
+                float top_w[32];
+                const uint32_t k_clamped = std::min<uint32_t>(k_exp, 32u);
+                std::vector<uint8_t> used(n_exp, 0);
+                double wsum = 0.0;
+                for (uint32_t sel = 0; sel < k_clamped; ++sel) {
+                    uint32_t best = 0;
+                    float best_val = -1e30f;
+                    for (uint32_t e = 0; e < n_exp; ++e) {
+                        if (!used[e] && moe_router_logits_[e] > best_val) {
+                            best_val = moe_router_logits_[e];
+                            best = e;
+                        }
+                    }
+                    used[best] = 1;
+                    top_idx[sel] = best;
+                    top_w[sel] = std::max(0.0f, best_val);
+                    wsum += top_w[sel];
+                }
+                const float inv_w = wsum > 0.0 ? static_cast<float>(1.0 / wsum) : 1.0f;
+                for (uint32_t sel = 0; sel < k_clamped; ++sel) top_w[sel] *= inv_w;
+
+                std::fill(moe_acc_.begin(), moe_acc_.end(), 0.0f);
+                auto slice_exp = [](const TensorRef& exps, uint32_t e) -> TensorRef {
+                    const uint64_t rb = quant::row_bytes(exps.type, exps.cols);
+                    const uint64_t off = static_cast<uint64_t>(e) * exps.rows * rb;
+                    return TensorRef{exps.data + off, exps.type, exps.rows, exps.cols};
+                };
+                for (uint32_t sel = 0; sel < k_clamped; ++sel) {
+                    const uint32_t e = top_idx[sel];
+                    const float weight = top_w[sel];
+                    if (weight <= 0.0f) continue;
+                    const TensorRef eg = layer.ffn_gate_exps.present() ? slice_exp(layer.ffn_gate_exps, e) : layer.ffn_gate_exp_list[e];
+                    const TensorRef eu = layer.ffn_up_exps.present() ? slice_exp(layer.ffn_up_exps, e) : layer.ffn_up_exp_list[e];
+                    const TensorRef ed = layer.ffn_down_exps.present() ? slice_exp(layer.ffn_down_exps, e) : layer.ffn_down_exp_list[e];
+                    matvec(eg, hb_.data(), gate_.data(), "ffn_gate_exp", l);
+                    matvec(eu, hb_.data(), up_.data(), "ffn_up_exp", l);
+                    activate_ffn(ff_w);
+                    matvec(ed, ff_.data(), moe_sub_.data(), "ffn_down_exp", l);
+                    for (uint32_t i = 0; i < n_embd; ++i) moe_acc_[i] += weight * moe_sub_[i];
+                }
+                if (layer.ffn_gate_shexp.present() && layer.ffn_up_shexp.present() && layer.ffn_down_shexp.present()) {
+                    const uint32_t sh_w = info_.n_ff_shexp ? info_.n_ff_shexp : ff_w;
+                    matvec(layer.ffn_gate_shexp, hb_.data(), gate_.data(), "ffn_gate_shexp", l);
+                    matvec(layer.ffn_up_shexp, hb_.data(), up_.data(), "ffn_up_shexp", l);
+                    activate_ffn(sh_w);
+                    matvec(layer.ffn_down_shexp, ff_.data(), moe_sub_.data(), "ffn_down_shexp", l);
+                    float sh_gate = 1.0f;
+                    if (layer.ffn_gate_inp_shexp.present()) {
+                        float gval = 0.0f;
+                        matvec(layer.ffn_gate_inp_shexp, hb_.data(), &gval, "ffn_gate_inp_shexp", l);
+                        sh_gate = sigmoid_f32(gval);
+                    }
+                    for (uint32_t i = 0; i < n_embd; ++i) moe_acc_[i] += sh_gate * moe_sub_[i];
+                }
+                std::memcpy(hb2_.data(), moe_acc_.data(), sizeof(float) * n_embd);
+            } else if (layer.ffn_gate.present()) {
+                matvec(layer.ffn_gate, hb_.data(), gate_.data(), "ffn_gate", l);
+                matvec(layer.ffn_up, hb_.data(), up_.data(), "ffn_up", l);
+                activate_ffn(info_.n_ff);
+                matvec(layer.ffn_down, ff_.data(), hb2_.data(), "ffn_down", l);
             } else {
-                for (uint32_t i = 0; i < info_.n_ff; ++i) ff_[i] = silu(gate_[i]) * up_[i];
+                // Phi-3 fused gate+up projection
+                matvec(layer.ffn_up, hb_.data(), ffn_gate_up_buf_.data(), "ffn_gate_up", l);
+                std::memcpy(gate_.data(), ffn_gate_up_buf_.data(), sizeof(float) * info_.n_ff);
+                std::memcpy(up_.data(), ffn_gate_up_buf_.data() + info_.n_ff, sizeof(float) * info_.n_ff);
+                activate_ffn(info_.n_ff);
+                matvec(layer.ffn_down, ff_.data(), hb2_.data(), "ffn_down", l);
             }
-            matvec(layer.ffn_down, ff_.data(), hb2_.data(), "ffn_down", l);
+            if (layer.post_ffn_norm.present()) {
+                rmsnorm(hb2_.data(), reinterpret_cast<const float*>(layer.post_ffn_norm.data), hb2_.data(), n_embd);
+            }
             for (uint32_t i = 0; i < n_embd; ++i) x_[i] += hb2_[i];
         }
         // --- final norm + output projection (only for the last token of a batch)
         if (ti + 1 == tokens.size()) {
             rmsnorm(x_.data(), reinterpret_cast<const float*>(out_norm_.data), hb_.data(), n_embd);
             matvec(out_weight_, hb_.data(), logits_.data(), "output");
+            if (info_.final_logit_softcap > 0.0f) {
+                const float cap = info_.final_logit_softcap;
+                for (uint32_t v = 0; v < info_.n_vocab; ++v) logits_[v] = cap * std::tanh(logits_[v] / cap);
+            }
         }
     }
     pos_ = start_pos + static_cast<uint32_t>(tokens.size());

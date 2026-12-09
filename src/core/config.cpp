@@ -42,6 +42,8 @@ Json Settings::to_json() const {
     j["persona"] = persona;
     j["show_thinking"] = show_thinking;
     j["use_builtin_keyboard"] = use_builtin_keyboard;
+    j["allow_unfiltered_hub"] = allow_unfiltered_hub;
+    j["autotune_summary"] = autotune_summary;
     j["extra"] = extra;
     return j;
 }
@@ -83,6 +85,8 @@ Settings Settings::from_json(const Json& j) {
     s.persona = j["persona"].as_string("agent");
     s.show_thinking = j["show_thinking"].as_bool(false);
     s.use_builtin_keyboard = j["use_builtin_keyboard"].as_bool(true);
+    s.allow_unfiltered_hub = j["allow_unfiltered_hub"].as_bool(false);
+    s.autotune_summary = j["autotune_summary"].as_string("");
     s.extra = j["extra"];
     return s;
 }
@@ -155,6 +159,10 @@ Status Credentials::load(const std::string& path) {
     civitai_token = (*parsed)["civitai_token"].as_string("");
     api_token = (*parsed)["api_token"].as_string("");
     gemini_api_key = (*parsed)["gemini_api_key"].as_string();
+    github_token = (*parsed)["github_token"].as_string("");
+    github_repo = (*parsed)["github_repo"].as_string("mertgoevse-wq/TegraNova");
+    github_branch = (*parsed)["github_branch"].as_string("main");
+    if (github_branch.empty()) github_branch = "main";
     const Json& keys = (*parsed)["cloud_keys"];
     cloud_keys = keys.is_object() ? keys : Json::object();
     const Json& mcp = (*parsed)["mcp_tokens"];
@@ -168,6 +176,9 @@ Status Credentials::save(const std::string& path) const {
     j["civitai_token"] = civitai_token;
     j["api_token"] = api_token;
     j["gemini_api_key"] = gemini_api_key;
+    j["github_token"] = github_token;
+    j["github_repo"] = github_repo;
+    j["github_branch"] = github_branch;
     j["cloud_keys"] = cloud_keys;
     j["mcp_tokens"] = mcp_tokens;
     j["warning"] = "plain text on SD card; not encrypted";
@@ -179,6 +190,7 @@ void Credentials::clear() {
     civitai_token.clear();
     api_token.clear();
     gemini_api_key.clear();
+    github_token.clear();
     cloud_keys = Json::object();
     mcp_tokens = Json::object();
 }

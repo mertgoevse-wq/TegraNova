@@ -61,13 +61,24 @@ private:
     std::vector<ChatEntry> history_;
 };
 
+struct ChatSummary {
+    std::string file;
+    std::string id;
+    std::string title;
+    std::string model_path;
+    std::string updated_at;
+    size_t message_count = 0;
+};
+
 class ChatArchive {
 public:
     explicit ChatArchive(std::string dir) : dir_(std::move(dir)) {}
     Result<ChatSession> restore() const;
     Result<std::vector<std::string>> list() const;
+    Result<std::vector<ChatSummary>> summaries() const;
     Result<ChatSession> open(const std::string& file) const;
     Status save(const ChatSession& chat) const;
+    Status remove(const std::string& id_or_file) const;
 
 private:
     std::string dir_;

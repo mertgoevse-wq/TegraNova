@@ -221,7 +221,10 @@ bool tensor_type_supported(TensorType t) {
         case TensorType::Q5_0:
         case TensorType::Q5_1:
         case TensorType::Q8_0:
+        case TensorType::Q2_K:
+        case TensorType::Q3_K:
         case TensorType::Q4_K:
+        case TensorType::Q5_K:
         case TensorType::Q6_K: return true;
         default: return false;
     }

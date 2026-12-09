@@ -29,9 +29,7 @@ std::string quant_of(const gguf::File& f) {
     return out;
 }
 
-bool arch_supported(const std::string& arch) {
-    return arch == "llama" || arch == "qwen2" || arch == "qwen3";
-}
+bool arch_supported(const std::string& arch) { return is_supported_llm_arch(arch); }
 
 bool arch_diffusion(const std::string& arch) {
     return arch == "sd1" || arch == "sdxl" || arch == "flux" || arch == "sd3" || arch == "vae" ||
@@ -144,10 +142,14 @@ Result<ModelFacts> ModelFacts::inspect(const std::string& path) {
         f.notes.push_back("unsupported tensor types present");
     }
     if (arch_supported(f.arch)) {
-        const char* required[] = {"token_embd.weight", "output_norm.weight", "blk.0.attn_q.weight",
-                                  "blk.0.ffn_gate.weight"};
-        for (const char* name : required) {
-            if (!file->find_tensor(name)) f.missing_tensors.push_back(name);
+        if (!file->find_tensor("token_embd.weight")) f.missing_tensors.push_back("token_embd.weight");
+        if (!file->find_tensor("output_norm.weight")) f.missing_tensors.push_back("output_norm.weight");
+        if (!file->find_tensor("blk.0.attn_q.weight") && !file->find_tensor("blk.0.attn_qkv.weight")) {
+            f.missing_tensors.push_back("blk.0.attn_q.weight");
+        }
+        if (!file->find_tensor("blk.0.ffn_gate.weight") && !file->find_tensor("blk.0.ffn_up.weight") &&
+            !file->find_tensor("blk.0.ffn_gate_exps.weight") && !file->find_tensor("blk.0.ffn_gate.0.weight")) {
+            f.missing_tensors.push_back("blk.0.ffn_gate.weight");
         }
         if (!f.has_tokenizer) f.missing_tensors.push_back("tokenizer.ggml.tokens");
     }
@@ -284,9 +286,9 @@ CompatibilityVerdict evaluate(const ModelFacts& facts, const HardwareProfile& hw
     } else if (!arch_supported(facts.arch)) {
         set(CompatibilityState::UnsupportedArchitecture,
             "Architektur '" + (facts.arch.empty() ? std::string("unbekannt") : facts.arch) +
-                "' ist nicht implementiert (llama, qwen2, qwen3).",
+                "' ist nicht implementiert (llama, qwen2, qwen3, mistral, gemma2, phi3, internlm2, granite, moe).",
             "Architecture '" + (facts.arch.empty() ? std::string("unknown") : facts.arch) +
-                "' is not implemented (llama, qwen2, qwen3).");
+                "' is not implemented (llama, qwen2, qwen3, mistral, gemma2, phi3, internlm2, granite, moe).");
     } else if (!facts.unsupported_tensors.empty()) {
         set(CompatibilityState::UnsupportedOperator,
             "Enthaelt Quantisierungstypen, die die CPU-Kernel nicht entschluesseln: " + facts.unsupported_tensors[0],
@@ -298,8 +300,9 @@ CompatibilityVerdict evaluate(const ModelFacts& facts, const HardwareProfile& hw
             "Required tensors are missing (e.g. " + facts.missing_tensors[0] + ").");
     } else if (!v.memory.fits) {
         set(CompatibilityState::InsufficientMemory,
-            "Modell braucht mehr Speicher als verfuegbar. Kleinere Quantisierung (Q4_K_M, Q4_0) waehlen.",
-            "Model needs more memory than available. Choose a smaller quantisation (Q4_K_M, Q4_0).");
+            "Modell braucht mehr RAM; in Einstellungen Hybrid+Stream + Q8_0 KV aktivieren.",
+            "Model exceeds RAM budget; enable Hybrid+Stream + Q8_0 KV in Settings to stream layers from SD.");
+        v.details.push_back("hybrid+stream supported when stored on SD/disk");
     } else {
         // Nothing has been tested on physical hardware yet, so the best we can
         // honestly say is "expected compatible".
@@ -344,8 +347,17 @@ const std::vector<KnownModel>& known_models() {
          "Beste Qualitaet, die im Titel-Modus realistisch bleibt.",
          "Best quality that stays realistic in title-override mode."},
         {"Gemma-2-2B-it", "Gemma", "gemma2", 2.0, "Gemma Terms",
-         "Nicht implementiert (Softcapping, Sliding Window).",
-         "Not implemented (softcapping, sliding window)."},
+         "Gemma-2 RMSNorm+1/Softcap-Kernel aktiv (Q4/Stream).",
+         "Gemma-2 RMSNorm+1/softcap kernels enabled (Q4/Stream)."},
+        {"Qwen2.5-3B-Instruct", "Qwen2.5", "qwen2", 3.0, "Apache-2.0",
+         "3B Qwen fuer Hybrid+Stream (Q3_K_M / Q4_K_M).",
+         "3B Qwen for Hybrid+Stream (Q3_K_M / Q4_K_M)."},
+        {"Qwen3-4B", "Qwen3", "qwen3", 4.0, "Apache-2.0",
+         "4B Qwen3 fuer Hybrid+Stream + Q8_0 KV.",
+         "4B Qwen3 with Hybrid+Stream + Q8_0 KV."},
+        {"Qwen2.5-7B-Instruct", "Qwen2.5", "qwen2", 7.0, "Apache-2.0",
+         "7B Qwen im Hybrid+Stream Layer-Streaming.",
+         "7B Qwen via Hybrid+Stream layer streaming."},
     };
     return models;
 }

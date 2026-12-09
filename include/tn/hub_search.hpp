@@ -18,13 +18,16 @@ namespace tn {
 // used for memory decisions.
 std::string hub_param_hint(const std::string& id);
 
-// Text-generation GGUF/LLM search on Hugging Face (limit 8 rows).
+// GGUF/LLM/LoRA search on Hugging Face.
 Result<std::vector<UiHubRow>> hub_search_hf(HttpTransport& transport, const std::string& endpoint,
-                                            const std::string& token, const std::string& query, int limit = 8);
+                                            const std::string& token, const std::string& query, int limit = 8,
+                                            const std::string& library_filter = "gguf",
+                                            const std::string& task_filter = "text-generation");
 
-// Checkpoint/LoRA search on Civitai (limit 8 rows).
+// Checkpoint/LoRA/Workflow search on Civitai.
 Result<std::vector<UiHubRow>> hub_search_civitai(HttpTransport& transport, const std::string& endpoint,
                                                  const std::string& token, const std::string& query,
-                                                 int limit = 8);
+                                                 int limit = 8, const std::string& types = "",
+                                                 bool include_nsfw = false);
 
 }  // namespace tn

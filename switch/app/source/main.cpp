@@ -16,6 +16,7 @@
 
 #include "tn/agent.hpp"
 #include "tn/api.hpp"
+#include "tn/autotuner.hpp"
 #include "tn/benchmark.hpp"
 #include "tn/chat.hpp"
 #include "tn/chat_history.hpp"
@@ -23,6 +24,7 @@
 #include "tn/cloud_chat.hpp"
 #include "tn/compat.hpp"
 #include "tn/config.hpp"
+#include "tn/dev_agent.hpp"
 #include "tn/diag.hpp"
 #include "tn/engine.hpp"
 #include "tn/fs.hpp"
@@ -82,7 +84,12 @@ bool g_generating = false;
 size_t g_cloud_selection = 0;
 std::string g_cloud_model = studio_cloud_provider(0).default_model;
 std::vector<UiChatMessage> g_cloud_messages;
+ChatSession g_cloud_session;
+std::vector<std::string> g_cloud_chat_files;
 float g_cloud_scroll = 0;
+bool g_chat_delete_armed = false;
+bool g_cloud_delete_armed = false;
+LibraryCategory g_library_category = LibraryCategory::All;
 std::vector<std::string> g_images;
 size_t g_image_selection = 0;
 std::unique_ptr<StudioRaster> g_image_preview;
@@ -299,19 +306,44 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     const size_t library_selection = g_state.library_selection;
     g_state = build_ui_state(in);
     g_state.can_exit = true;
-    g_state.hf_results = g_show_starters ? library_starters(hw, settings.context) : g_hf_rows;
-    g_state.civitai_results = g_civitai_rows;
+    g_state.hf_results = g_show_starters
+                             ? library_catalog_starters(hw, settings.context, LibrarySource::HuggingFace,
+                                                        g_library_category)
+                             : g_hf_rows;
+    g_state.civitai_results = g_civitai_rows.empty()
+                                  ? library_catalog_starters(hw, settings.context, LibrarySource::Civitai,
+                                                             g_library_category)
+                                  : g_civitai_rows;
     g_state.hub_query = g_screen == Screen::Civitai ? g_civitai_query : g_show_starters ? "" : g_hf_query;
+    g_state.library_category = library_category_name(g_library_category);
     g_state.online = g_hub_online;
     g_state.setup_page = setup_page;
     g_state.hub_files_open = g_library_open;
     g_state.hub_title = g_library_title;
     g_state.library_selection = library_selection;
     for (const auto& file : g_library_files) {
-        const auto text = file.kind == LibraryKind::Text;
-        const auto note = text ? "Memory and architecture checked after download" : "Image asset for desktop workflows";
-        const auto size = std::to_string(file.bytes / (1024 * 1024)) + " MiB";
-        g_state.hub_files.push_back({file.name, note, text ? "GGUF" : "Safetensors", 1, size, "", {}, {}});
+        const char* kind_badge = "File";
+        const char* note = "Ready after download";
+        if (file.kind == LibraryKind::Text) {
+            kind_badge = "GGUF LLM";
+            note = "Runs with CPU / Hybrid+Stream";
+        } else if (file.kind == LibraryKind::TextAdapter) {
+            kind_badge = "GGUF LoRA";
+            note = "Installs to loras/llm/";
+        } else if (file.kind == LibraryKind::Extension) {
+            kind_badge = "Extension";
+            note = "Installs to extensions/";
+        } else if (file.kind == LibraryKind::ImageAdapter) {
+            kind_badge = "Image LoRA";
+            note = "Installs to loras/image/";
+        } else {
+            kind_badge = "Diffusion";
+            note = "Installs to models/diffusion/";
+        }
+        const std::string size = file.bytes >= 1024ull * 1024
+                                     ? (std::to_string(file.bytes / (1024 * 1024)) + " MiB")
+                                     : (std::to_string(std::max<uint64_t>(1, file.bytes / 1024)) + " KiB");
+        g_state.hub_files.push_back({file.name, note, kind_badge, 1, size, "", {}, {}});
     }
     if (g_downloads) {
         g_state.downloads.clear();
@@ -330,6 +362,7 @@ void refresh_state(const HardwareProfile& hw, const Paths& paths, const Settings
     g_state.cloud_model = g_cloud_model;
     g_state.cloud_chat = g_cloud_messages;
     g_state.cloud_scroll = g_cloud_scroll;
+    g_state.chat_delete_armed = (g_screen == Screen::Cloud) ? g_cloud_delete_armed : g_chat_delete_armed;
     g_state.image_preview = g_image_preview.get();
     g_state.image_count = g_images.size();
     g_state.image_index = g_image_selection;
@@ -572,10 +605,70 @@ void browse_chats(const Paths& paths, bool older) {
 }
 
 void scan_loras(const Paths& paths) {
+    g_lora_files.clear();
     auto files = fs::list_dir(fs::join(paths.loras, "llm"));
     if (!files.ok()) return;
     for (const auto& file : *files)
         if (fs::extension(file) == "gguf") g_lora_files.push_back(file);
+    std::sort(g_lora_files.begin(), g_lora_files.end());
+    if (g_lora_selection >= g_lora_files.size()) g_lora_selection = 0;
+}
+
+void scan_templates(const Paths& paths) {
+    g_templates.clear();
+    const auto template_dir = fs::join(paths.root, "extensions");
+    const auto templates = fs::list_dir(template_dir);
+    if (templates.ok()) {
+        for (const auto& file : *templates) {
+            const auto path = fs::join(template_dir, file);
+            const auto size = fs::file_size(path);
+            if ((fs::extension(file) == "txt" || fs::extension(file) == "lua" || fs::extension(file) == "json") &&
+                size > 0 && size <= 16384) {
+                g_templates.push_back(file);
+            }
+        }
+        std::sort(g_templates.begin(), g_templates.end());
+    }
+    if (g_template_selection >= g_templates.size()) g_template_selection = 0;
+}
+
+void show_cloud_chat(ChatSession session) {
+    g_cloud_session = std::move(session);
+    g_cloud_scroll = 0;
+    g_cloud_messages.clear();
+    for (const auto& entry : g_cloud_session.history()) {
+        if (entry.role == "user" || entry.role == "assistant") {
+            g_cloud_messages.push_back({entry.role, entry.content, ""});
+        }
+    }
+}
+
+void save_cloud_chat(const Paths& paths) {
+    if (g_cloud_session.id().empty()) {
+        g_cloud_session =
+            ChatSession::create(studio_cloud_provider(g_cloud_selection).id + std::string(":") + g_cloud_model);
+    }
+    const ChatArchive arc(fs::join(paths.chats, "cloud"));
+    const auto status = arc.save(g_cloud_session);
+    if (!status.ok()) TN_ERROR("chat", "Cloud archive save failed (%s)", code_name(status.code));
+    auto files = arc.list();
+    if (files.ok()) g_cloud_chat_files = std::move(*files);
+}
+
+void run_autotune_action(Canvas& canvas, const HardwareProfile& hw, const Paths& paths, Settings& settings) {
+    g_state.notice = "Auto-Tuner: benchmarking CPU, RAM & compute mode ...";
+    g_state.notice_tone = "info";
+    draw_frame(canvas);
+    auto rep = AutoTuner::run(paths, hw, settings);
+    if (!rep.ok()) {
+        g_state.notice = rep.status.message;
+        g_state.notice_tone = "danger";
+        return;
+    }
+    AutoTuner::apply(settings, *rep);
+    save_settings(settings, paths);
+    g_state.notice = "Auto-Tuner OK: " + rep->summary;
+    g_state.notice_tone = "success";
 }
 
 void select_lora(const HardwareProfile& hw, const Paths& paths, const Settings& settings) {
@@ -588,6 +681,10 @@ void select_lora(const HardwareProfile& hw, const Paths& paths, const Settings& 
     Engine::Options opts;
     opts.n_ctx = g_engine->n_ctx();
     opts.n_threads = settings.threads;
+    opts.kv_quant = parse_kv_quant(settings.kv_quant);
+    if (parse_compute_mode(settings.compute_mode) == ComputeMode::HybridStreaming) {
+        opts.allow_layer_streaming = true;
+    }
     const auto adapter = fs::join(fs::join(paths.loras, "llm"), g_lora_files[g_lora_selection]);
     if (g_engine->info().lora_path != adapter) {
         opts.lora_path = adapter;
@@ -966,8 +1063,15 @@ void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings, bo
     Credentials creds;
     creds.load(fs::join(paths.config, "credentials.json"));
     auto transport = make_http_transport();
+    const bool allow_unfiltered = settings.allow_unfiltered_hub ||
+                                  g_library_category == LibraryCategory::Abliterated ||
+                                  g_library_category == LibraryCategory::Loras ||
+                                  g_library_category == LibraryCategory::Extensions;
     if (civitai) {
-        auto rows = hub_search_civitai(*transport, settings.civitai_endpoint, creds.civitai_token, query);
+        const std::string types = g_library_category == LibraryCategory::Loras ? "LORA,LoCon,DoRA" :
+                                  g_library_category == LibraryCategory::Extensions ? "Workflows,VAE" : "";
+        auto rows = hub_search_civitai(*transport, settings.civitai_endpoint, creds.civitai_token, query, 16, types,
+                                       allow_unfiltered);
         if (rows.ok()) {
             g_civitai_rows = std::move(*rows);
             previous_query = query;
@@ -979,7 +1083,10 @@ void search_hub(Canvas& canvas, const Paths& paths, const Settings& settings, bo
             g_state.notice_tone = "warn";
         }
     } else {
-        auto rows = hub_search_hf(*transport, settings.hf_endpoint, creds.hf_token, query);
+        const std::string lib_filter = g_library_category == LibraryCategory::Extensions ? "" : "gguf";
+        const std::string task_filter = (g_library_category == LibraryCategory::Extensions ||
+                                         g_library_category == LibraryCategory::Loras) ? "" : "text-generation";
+        auto rows = hub_search_hf(*transport, settings.hf_endpoint, creds.hf_token, query, 16, lib_filter, task_filter);
         if (rows.ok()) {
             g_hf_rows = std::move(*rows);
             previous_query = query;
@@ -1026,8 +1133,13 @@ void open_library_files(Canvas& canvas, const Paths& paths) {
     g_state.notice = "Fetching file information …";
     g_state.notice_tone = "info";
     draw_frame(canvas);
+    const bool allow_unfiltered =
+        (g_settings && g_settings->allow_unfiltered_hub) ||
+        g_library_category == LibraryCategory::Abliterated ||
+        g_library_category == LibraryCategory::Loras ||
+        g_library_category == LibraryCategory::Extensions;
     const auto files = library_files(*g_download_transport, civitai ? LibrarySource::Civitai : LibrarySource::HuggingFace,
-                                     civitai ? creds.civitai_token : creds.hf_token, row.catalog_id);
+                                     civitai ? creds.civitai_token : creds.hf_token, row.catalog_id, allow_unfiltered);
     if (!files.ok()) return show_error(files.status);
     g_library_files = *files;
     g_library_title = row.id;
@@ -1056,8 +1168,7 @@ void load_model(Canvas& canvas, const HardwareProfile& hw, const Paths& paths, S
     const auto facts = ModelFacts::inspect(want);
     if (!facts.ok()) return show_error(facts.status);
     const auto verdict = evaluate(*facts, hw, settings.context);
-    const bool supported_family =
-        facts->family == "llama" || facts->family == "qwen2" || facts->family == "qwen3";
+    const bool supported_family = is_supported_llm_arch(facts->family);
     const bool stream_override =
         (parse_compute_mode(settings.compute_mode) == ComputeMode::HybridStreaming) &&
         supported_family && facts->unsupported_tensors.empty() &&
@@ -1086,8 +1197,19 @@ void install_library_file(Canvas& canvas, const HardwareProfile& hw, const Paths
     if (g_state.library_selection >= g_library_files.size()) return;
     const auto file = g_library_files[g_state.library_selection];
     const uint64_t memory = hw.memory.app_heap_bytes ? hw.memory.app_heap_bytes : hw.memory.available_bytes;
-    if (file.kind == LibraryKind::Text && (memory <= 96ull * 1024 * 1024 || file.bytes > memory - 96ull * 1024 * 1024))
-        return show_error(Status(Code::Exhausted, "Too large for current memory. Try a smaller GGUF or title override."));
+    if (hw.storage.valid && !hw.storage.large_file_supported && file.bytes >= 4294967295ULL)
+        return show_error(Status(Code::Exhausted, "File >= 4 GiB requires an exFAT formatted SD card."));
+    if (hw.storage.valid && hw.storage.free_bytes < file.bytes + 64ull * 1024 * 1024)
+        return show_error(Status(Code::Exhausted, "Insufficient free SD space for download."));
+    bool auto_enabled_stream = false;
+    if (file.kind == LibraryKind::Text && (memory <= 96ull * 1024 * 1024 || file.bytes > memory - 96ull * 1024 * 1024)) {
+        if (settings.compute_mode != "hybrid_stream") {
+            settings.compute_mode = "hybrid_stream";
+            settings.kv_quant = "q8_0";
+            save_settings(settings, paths);
+            auto_enabled_stream = true;
+        }
+    }
     auto task = make_library_task(file, paths);
     if (!task.ok()) return show_error(task.status);
     Credentials creds;
@@ -1151,8 +1273,23 @@ void install_library_file(Canvas& canvas, const HardwareProfile& hw, const Paths
     }
     g_library_open = false;
     g_library_files.clear();
+    if (file.kind == LibraryKind::TextAdapter) {
+        scan_loras(paths);
+        g_screen = Screen::Lora;
+        g_state.notice = "GGUF LoRA ready in LoRA Manager: " + job.display_name;
+        g_state.notice_tone = "success";
+        return;
+    }
+    if (file.kind == LibraryKind::Extension) {
+        scan_templates(paths);
+        scan_workflows(paths);
+        g_screen = Screen::Extensions;
+        g_state.notice = "Extension ready: " + job.display_name;
+        g_state.notice_tone = "success";
+        return;
+    }
     if (file.kind != LibraryKind::Text) {
-        g_state.notice = "Saved " + job.display_name + " for desktop image workflows.";
+        g_state.notice = "Saved " + job.display_name + " (" + fs::dirname(job.dest_path) + ")";
         g_state.notice_tone = "success";
         return;
     }
@@ -1161,6 +1298,11 @@ void install_library_file(Canvas& canvas, const HardwareProfile& hw, const Paths
     const auto selected = std::find(g_model_paths.begin(), g_model_paths.end(), job.dest_path);
     if (selected == g_model_paths.end()) return show_error(Status(Code::NotFound, "Installed file was not found."));
     g_selected_model = static_cast<int>(selected - g_model_paths.begin());
+    if (auto_enabled_stream) {
+        g_state.notice = "Enabled Hybrid+Stream + Q8_0 KV for large Qwen/LLM; loading ...";
+        g_state.notice_tone = "info";
+        draw_frame(canvas);
+    }
     load_model(canvas, hw, paths, settings, true);
 }
 
@@ -1205,12 +1347,37 @@ void open_sandbox(const Paths& paths, const std::vector<UiChatMessage>& history)
     g_screen = Screen::Sandbox;
 }
 
-void select_cloud_provider(bool next) {
+void select_cloud_provider(const Paths& paths, bool next) {
+    save_cloud_chat(paths);
     const size_t delta = next ? 1 : kStudioCloudProviders - 1;
     g_cloud_selection = (g_cloud_selection + delta) % kStudioCloudProviders;
     g_cloud_model = studio_cloud_provider(g_cloud_selection).default_model;
+    g_cloud_session =
+        ChatSession::create(studio_cloud_provider(g_cloud_selection).id + std::string(":") + g_cloud_model);
     g_cloud_messages.clear();
     g_cloud_scroll = 0;
+    g_cloud_delete_armed = false;
+}
+
+void edit_cloud_github_keys(const Paths& paths) {
+    Credentials creds;
+    creds.load(fs::join(paths.config, "credentials.json"));
+    const auto& provider = studio_cloud_provider(g_cloud_selection);
+    if (std::strcmp(provider.id, "kilo") != 0) {
+        const std::string cur = static_cast<const Json&>(creds.cloud_keys)[provider.id].as_string("");
+        const std::string api_key = ask_text(std::string("API key for ") + provider.id + " (saved to credentials.json)", cur);
+        if (!api_key.empty()) {
+            if (!creds.cloud_keys.is_object()) creds.cloud_keys = Json::object();
+            creds.cloud_keys[provider.id] = api_key;
+        }
+    }
+    const std::string gh_tok = ask_text("GitHub PAT token (optional, ghp_... for Switch push)", creds.github_token);
+    if (!gh_tok.empty()) creds.github_token = gh_tok;
+    const std::string gh_repo = ask_text("GitHub repository (owner/name)", creds.github_repo);
+    if (!gh_repo.empty()) creds.github_repo = gh_repo;
+    const Status sv = creds.save(fs::join(paths.config, "credentials.json"));
+    g_state.notice = sv.ok() ? "Saved Cloud & GitHub credentials atomically" : sv.message;
+    g_state.notice_tone = sv.ok() ? "success" : "danger";
 }
 
 void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) {
@@ -1218,10 +1385,16 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
     Credentials creds;
     const auto loaded = creds.load(fs::join(paths.config, "credentials.json"));
     if (!loaded.ok()) return show_error(loaded);
-    const auto& key = static_cast<const Json&>(creds.cloud_keys)[provider.id].as_string();
+    std::string key = static_cast<const Json&>(creds.cloud_keys)[provider.id].as_string();
     const bool kilo = std::strcmp(provider.id, "kilo") == 0;
-    if (key.empty() && !kilo)
-        return show_error(Status(Code::Auth, std::string("config/credentials.json → cloud_keys → ") + provider.id));
+    if (key.empty() && !kilo) {
+        key = ask_text(std::string("Enter API key for ") + provider.id + " (saved to credentials.json)");
+        if (key.empty())
+            return show_error(Status(Code::Auth, std::string("config/credentials.json → cloud_keys → ") + provider.id));
+        if (!creds.cloud_keys.is_object()) creds.cloud_keys = Json::object();
+        creds.cloud_keys[provider.id] = key;
+        creds.save(fs::join(paths.config, "credentials.json"));
+    }
 
     const std::string text = ask_text(std::string("Send to ") + provider.id + " (online or /command)", "", false,
                                       {"/help", "/ask ", "/rag ", "/workflow list", "/compact", "/mcp list"});
@@ -1243,17 +1416,23 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
         }
         if (slash.compact_history) {
             g_cloud_messages.clear();
+            g_cloud_session.clear();
             for (const auto& item : slash.compacted_history) {
+                g_cloud_session.add(item.first, item.second);
                 g_cloud_messages.push_back({item.first, item.second, "compact"});
             }
+            save_cloud_chat(paths);
             g_cloud_scroll = 0;
             g_state.notice = slash.notice;
             g_state.notice_tone = "success";
             return;
         }
         if (!slash.should_send_to_llm) {
+            g_cloud_session.add("user", text);
+            g_cloud_session.add("assistant", slash.response_text);
             g_cloud_messages.push_back({"user", text, ""});
             g_cloud_messages.push_back({"assistant", slash.response_text, "slash"});
+            save_cloud_chat(paths);
             g_cloud_scroll = 0;
             g_state.notice = slash.notice;
             g_state.notice_tone = "success";
@@ -1264,7 +1443,7 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
 
     std::vector<ChatMessage> messages;
     const std::string mem_prompt = settings.memory_enabled ? g_memory.format_for_prompt() : std::string();
-    messages.push_back({"system", persona_system_prompt(settings.persona, false, mem_prompt, "")});
+    messages.push_back({"system", persona_system_prompt(settings.persona, settings.tools_enabled, mem_prompt, "")});
     size_t bytes = prompt_text.size() + messages.front().content.size();
     std::vector<ChatMessage> tail;
     for (size_t i = g_cloud_messages.size(); i >= 2 && tail.size() < 30; i -= 2) {
@@ -1285,8 +1464,8 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
     auto transport = make_http_transport();
     std::vector<ToolExecution> tool_log;
     auto answer = settings.tools_enabled
-                      ? cloud_chat_agent(*transport, provider, g_cloud_model, key, messages, 512, registry, &tool_log, 4)
-                      : cloud_chat(*transport, provider, g_cloud_model, key, messages, 512);
+                      ? cloud_chat_agent(*transport, provider, g_cloud_model, key, messages, 1024, registry, &tool_log, 8)
+                      : cloud_chat(*transport, provider, g_cloud_model, key, messages, 1024);
     if (!answer.ok()) return show_error(answer.status);
     for (const auto& t : tool_log) {
         if (!t.created_file.empty()) {
@@ -1295,9 +1474,15 @@ void send_cloud_message(Canvas& canvas, const Paths& paths, Settings& settings) 
             scan_videos(paths);
         }
     }
-    if (g_cloud_messages.size() >= 32) g_cloud_messages.erase(g_cloud_messages.begin(), g_cloud_messages.begin() + 2);
+    if (g_cloud_messages.size() >= 64) g_cloud_messages.erase(g_cloud_messages.begin(), g_cloud_messages.begin() + 2);
+    if (g_cloud_session.id().empty()) {
+        g_cloud_session = ChatSession::create(std::string(provider.id) + ":" + g_cloud_model);
+    }
+    g_cloud_session.add("user", text);
+    g_cloud_session.add("assistant", *answer);
     g_cloud_messages.push_back({"user", text, ""});
     g_cloud_messages.push_back({"assistant", std::move(*answer), g_cloud_model});
+    save_cloud_chat(paths);
     g_cloud_scroll = 0;
     g_state.notice = tool_log.empty() ? std::string() : ("Tools ran: " + std::to_string(tool_log.size()));
     g_state.notice_tone = tool_log.empty() ? "info" : "success";
@@ -1543,20 +1728,22 @@ int main(int argc, char** argv) {
     scan_docs_and_artifacts(paths);
     scan_workflows(paths);
     TN_INFO("library", "Discovered %zu models and %zu adapters", g_model_paths.size(), g_lora_files.size());
-    const auto template_dir = fs::join(paths.root, "extensions");
-    const auto templates = fs::list_dir(template_dir);
-    if (templates.ok()) {
-        for (const auto& file : *templates) {
-            const auto path = fs::join(template_dir, file);
-            const auto size = fs::file_size(path);
-            if (fs::extension(file) == "txt" && size > 0 && size <= 512) g_templates.push_back(file);
-        }
-    }
+    scan_templates(paths);
     const ChatArchive archive(paths.chats);
     auto restored = archive.restore();
     show_chat(restored.ok() ? std::move(*restored) : ChatSession::create(""));
     auto files = archive.list();
     if (files.ok()) g_chat_files = std::move(*files);
+
+    const ChatArchive cloud_archive(fs::join(paths.chats, "cloud"));
+    auto cloud_restored = cloud_archive.restore();
+    if (cloud_restored.ok()) {
+        show_cloud_chat(std::move(*cloud_restored));
+    } else {
+        g_cloud_session = ChatSession::create(studio_cloud_provider(g_cloud_selection).id + std::string(":") + g_cloud_model);
+    }
+    auto cloud_files = cloud_archive.list();
+    if (cloud_files.ok()) g_cloud_chat_files = std::move(*cloud_files);
 
     auto font = Font::from_memory(embedded_font_data(), embedded_font_size());
     if (!font.ok()) {
@@ -1681,8 +1868,11 @@ int main(int argc, char** argv) {
                 g_viewer_open = g_state.viewer_open;
                 g_viewer_scroll = g_state.viewer_scroll;
             }
-            if (g_screen == Screen::Civitai && previous_screen != Screen::Civitai && g_civitai_rows.empty())
-                search_hub(canvas, paths, settings, false);
+            dirty = true;
+        }
+        if (g_state.autotune_requested) {
+            g_state.autotune_requested = false;
+            run_autotune_action(canvas, hw, paths, settings);
             dirty = true;
         }
         in.a = in.a || g_state.activate_requested;
@@ -1698,10 +1888,40 @@ int main(int argc, char** argv) {
         const bool tapped_composer =
             in.touch_down && (g_screen == Screen::Chat || g_screen == Screen::Cloud) &&
             in.touch_x > 504.0f && in.touch_x < 1240.0f && in.touch_y >= 596.0f && in.touch_y <= 670.0f;
+        const bool tapped_delete_chat =
+            in.touch_down && (g_screen == Screen::Chat || g_screen == Screen::Cloud) &&
+            in.touch_x >= 248.0f && in.touch_x <= 472.0f && in.touch_y >= 146.0f && in.touch_y <= 182.0f;
         if (previous_screen == g_screen && g_screen == Screen::Cloud) {
-            if (down & (HidNpadButton_L | HidNpadButton_R)) select_cloud_provider(in.r);
+            if ((down & HidNpadButton_StickR) || tapped_delete_chat) {
+                if (!g_cloud_delete_armed) {
+                    g_cloud_delete_armed = true;
+                    g_state.notice = "Press R3 / Tap Delete again to remove this saved cloud chat.";
+                    g_state.notice_tone = "warn";
+                } else {
+                    g_cloud_delete_armed = false;
+                    const ChatArchive carc(fs::join(paths.chats, "cloud"));
+                    if (!g_cloud_session.id().empty()) carc.remove(g_cloud_session.id());
+                    auto next_c = carc.restore();
+                    if (next_c.ok()) {
+                        show_cloud_chat(std::move(*next_c));
+                    } else {
+                        g_cloud_session = ChatSession::create(studio_cloud_provider(g_cloud_selection).id + std::string(":") + g_cloud_model);
+                        g_cloud_messages.clear();
+                    }
+                    g_state.notice = "Cloud chat deleted.";
+                    g_state.notice_tone = "success";
+                }
+                dirty = true;
+            } else if (down != 0 || in.touch_down) {
+                g_cloud_delete_armed = false;
+            }
+            if (down & HidNpadButton_StickL) edit_cloud_github_keys(paths);
+            if (down & (HidNpadButton_L | HidNpadButton_R)) select_cloud_provider(paths, in.r);
             if (down & HidNpadButton_Y) {
+                save_cloud_chat(paths);
+                g_cloud_session = ChatSession::create(studio_cloud_provider(g_cloud_selection).id + std::string(":") + g_cloud_model);
                 g_cloud_messages.clear();
+                save_cloud_chat(paths);
                 g_cloud_scroll = 0;
             }
             if (down & HidNpadButton_A) {
@@ -1711,6 +1931,7 @@ int main(int argc, char** argv) {
                         show_error(Status(Code::InvalidArgument, "Kilo requires kilo-auto/free or a :free model."));
                     } else {
                         g_cloud_model = model;
+                        g_cloud_session = ChatSession::create(studio_cloud_provider(g_cloud_selection).id + std::string(":") + g_cloud_model);
                         g_cloud_messages.clear();
                         g_cloud_scroll = 0;
                     }
@@ -1910,6 +2131,27 @@ int main(int argc, char** argv) {
         }
 
         if (previous_screen == g_screen && g_screen == Screen::Chat) {
+            if ((down & HidNpadButton_StickR) || tapped_delete_chat) {
+                if (!g_chat_delete_armed) {
+                    g_chat_delete_armed = true;
+                    g_state.notice = "Press R3 / Tap Delete again to permanently remove this chat.";
+                    g_state.notice_tone = "warn";
+                } else {
+                    g_chat_delete_armed = false;
+                    const ChatArchive arc(paths.chats);
+                    arc.remove(g_session.id());
+                    auto next_c = arc.restore();
+                    show_chat(next_c.ok() ? std::move(*next_c) : ChatSession::create(""));
+                    if (!next_c.ok()) save_chat(paths);
+                    auto list_f = arc.list();
+                    g_chat_files = list_f.ok() ? std::move(*list_f) : std::vector<std::string>{};
+                    g_state.notice = "Chat deleted.";
+                    g_state.notice_tone = "success";
+                }
+                dirty = true;
+            } else if (down != 0 || in.touch_down) {
+                g_chat_delete_armed = false;
+            }
             if (in.a) {
                 open_sandbox(paths, g_chat);
                 dirty = true;
@@ -2025,6 +2267,15 @@ int main(int argc, char** argv) {
             g_state.notice_tone = "info";
             dirty = true;
         }
+        if (g_screen == Screen::Settings && (down & HidNpadButton_StickL)) {
+            settings.allow_unfiltered_hub = !settings.allow_unfiltered_hub;
+            save_settings(settings, paths);
+            g_state.notice = settings.allow_unfiltered_hub
+                                 ? "Hub filter: Unfiltered (abliterated, extensions & all Civitai)"
+                                 : "Hub filter: Standard safe default";
+            g_state.notice_tone = "info";
+            dirty = true;
+        }
         if (g_screen == Screen::Settings && (in.up || in.down)) {
             if (settings.kv_quant == "fp32") settings.kv_quant = "fp16";
             else if (settings.kv_quant == "fp16") settings.kv_quant = "q8_0";
@@ -2042,7 +2293,17 @@ int main(int argc, char** argv) {
                 g_state.library_selection = (g_state.library_selection + (in.r ? 1 : count - 1)) % count;
                 dirty = true;
             }
-            if (down & HidNpadButton_Y) {
+            if (down & HidNpadButton_ZR) {
+                g_library_open = false;
+                g_library_files.clear();
+                g_library_category = next_library_category(g_library_category);
+                g_state.library_selection = 0;
+                g_show_starters = true;
+                g_civitai_rows.clear();
+                g_state.notice = std::string("Category: ") + library_category_name(g_library_category);
+                g_state.notice_tone = "info";
+                dirty = true;
+            } else if (down & HidNpadButton_Y) {
                 g_library_open = false;
                 g_library_files.clear();
                 g_show_starters = true;
@@ -2079,7 +2340,14 @@ int main(int argc, char** argv) {
             } else if (down & HidNpadButton_Y) {
                 g_screen = Screen::HuggingFace;
                 dirty = true;
+            } else if (in.r) {
+                run_autotune_action(canvas, hw, paths, settings);
+                dirty = true;
             }
+        }
+        if (previous_screen == g_screen && g_screen == Screen::Hardware && in.r) {
+            run_autotune_action(canvas, hw, paths, settings);
+            dirty = true;
         }
         if (previous_screen == g_screen && g_screen == Screen::Logs && in.a) {
             g_screen = Screen::Diagnostics;
@@ -2161,7 +2429,8 @@ int main(int argc, char** argv) {
                 dirty = true;
             }
             if (down & HidNpadButton_A) {
-                const auto draft = fs::read_file(fs::join(template_dir, g_templates[g_template_selection]));
+                const auto draft =
+                    fs::read_file(fs::join(fs::join(paths.root, "extensions"), g_templates[g_template_selection]));
                 if (draft.ok() && draft->size() <= 512 && draft->find('\0') == std::string::npos) {
                     const auto text = ask_text("Edit prompt before sending", *draft);
                     if (!text.empty()) {

@@ -201,6 +201,8 @@ UiState build_ui_state(const UiStateInput& in) {
         s.memory_enabled = in.settings->memory_enabled;
         s.show_thinking = in.settings->show_thinking;
         s.use_builtin_keyboard = in.settings->use_builtin_keyboard;
+        s.allow_unfiltered_hub = in.settings->allow_unfiltered_hub;
+        s.autotune_summary = in.settings->autotune_summary;
     }
     s.api_running = in.api_running;
     if (in.hw) {
@@ -376,6 +378,8 @@ UiState build_ui_state(const UiStateInput& in) {
         McpManager mcp;
         Credentials creds;
         creds.load(fs::join(in.paths->config, "credentials.json"));
+        s.chatgpt_connected = !creds.cloud_keys["openai"].as_string("").empty();
+        s.github_connected = !creds.github_token.empty();
         if (mcp.load(fs::join(in.paths->config, "mcp_servers.json")).ok()) {
             for (const auto& srv : mcp.servers()) {
                 UiConnectorRow row;

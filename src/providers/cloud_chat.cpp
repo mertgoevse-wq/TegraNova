@@ -17,7 +17,13 @@ constexpr CloudProvider providers[] = {
     {"ollama", "http://127.0.0.1:11434/v1/chat/completions", "", "qwen2.5:0.5b"},
     {"llamacpp", "http://127.0.0.1:8080/v1/chat/completions", "LLAMACPP_API_KEY", "local-model"},
     {"openrouter", "https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY", "openrouter/free"},
+    {"openai", "https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY", "gpt-4o-mini"},
 };
+
+bool uses_max_completion_tokens(const std::string& model) {
+    return model.rfind("o1", 0) == 0 || model.rfind("o3", 0) == 0 || model.rfind("o4", 0) == 0 ||
+           model.rfind("gpt-5", 0) == 0;
+}
 
 }  // namespace
 
@@ -28,7 +34,7 @@ const CloudProvider* find_cloud_provider(const std::string& id) {
 }
 
 const CloudProvider& studio_cloud_provider(size_t selection) {
-    constexpr size_t hosted[] = {0, 1, 2, 3, 7};
+    constexpr size_t hosted[] = {0, 1, 2, 3, 7, 8};
     static_assert(sizeof(hosted) / sizeof(hosted[0]) == kStudioCloudProviders);
     return providers[hosted[selection % kStudioCloudProviders]];
 }
@@ -56,7 +62,11 @@ Result<std::string> cloud_chat(HttpTransport& transport, const CloudProvider& pr
 
     Json payload = Json::object();
     payload["model"] = model;
-    payload["max_tokens"] = max_tokens;
+    if (uses_max_completion_tokens(model)) {
+        payload["max_completion_tokens"] = max_tokens;
+    } else {
+        payload["max_tokens"] = max_tokens;
+    }
     payload["stream"] = false;
     Json history = Json::array();
     size_t input_bytes = 0;
@@ -176,7 +186,11 @@ Result<std::string> cloud_chat_agent(HttpTransport& transport, const CloudProvid
 
     Json payload = Json::object();
     payload["model"] = model;
-    payload["max_tokens"] = max_tokens;
+    if (uses_max_completion_tokens(model)) {
+        payload["max_completion_tokens"] = max_tokens;
+    } else {
+        payload["max_tokens"] = max_tokens;
+    }
     payload["stream"] = false;
     Json history = Json::array();
     size_t input_bytes = 0;
@@ -205,7 +219,7 @@ Result<std::string> cloud_chat_agent(HttpTransport& transport, const CloudProvid
     options.timeout_ms = 90000;
     options.max_body_bytes = 1024 * 1024;
 
-    const int steps = std::clamp(max_steps, 1, 6);
+    const int steps = std::clamp(max_steps, 1, 10);
     for (int step = 0; step <= steps; ++step) {
         if (step == steps) payload["tool_choice"] = "none";
         req.body = payload.dump();

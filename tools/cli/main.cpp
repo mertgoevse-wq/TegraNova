@@ -12,12 +12,14 @@
 #include <vector>
 
 #include "tn/api.hpp"
+#include "tn/autotuner.hpp"
 #include "tn/backend.hpp"
 #include "tn/benchmark.hpp"
 #include "tn/cinema.hpp"
 #include "tn/compat.hpp"
 #include "tn/cloud_chat.hpp"
 #include "tn/config.hpp"
+#include "tn/dev_agent.hpp"
 #include "tn/diag.hpp"
 #include "tn/download.hpp"
 #include "tn/engine.hpp"
@@ -211,8 +213,10 @@ void usage() {
         "  run -m FILE -p TEXT         generate text (real CPU inference)\n"
         "  smoke -m FILE [--register]  post-download smoke test against the recorded reference\n"
         "  chat -m FILE                interactive chat session\n"
-        "  cloud-chat --provider ID    chat via kilo, nim, groq, openrouter, tryflama, ollama, llamacpp or local-api [--tools]\n"
+        "  cloud-chat --provider ID    chat via openai, kilo, nim, groq, openrouter, tryflama, ollama, llamacpp or local-api [--tools]\n"
         "    [-m ID] [-p TEXT]         model override and optional single prompt\n"
+        "  autotune [--root DIR]       benchmark hardware threads, tune KV/Hybrid+Stream, save settings\n"
+        "  dev inspect [--root DIR]    inspect hardware, installed assets, and AutoTuner status (JSON)\n"
         "  bench -m FILE               prompt/generation throughput benchmark\n"
         "  serve -m FILE [--port N]    local Ollama-compatible API (loopback, opt-in)\n"
         "  hash FILE                   SHA-256 of a file\n"
@@ -578,13 +582,6 @@ int cmd_tokenize(const Args& a) {
     return 0;
 }
 
-bool is_general_catalog_model(std::string id) {
-    std::transform(id.begin(), id.end(), id.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    for (const char* marker : {"abliterated", "jailbroken", "uncensored", "nsfw"})
-        if (id.find(marker) != std::string::npos) return false;
-    return true;
-}
-
 int cmd_library(const Args& a) {
     auto transport = make_http_transport();
     auto error = [](const Status& status) {
@@ -602,12 +599,12 @@ int cmd_library(const Args& a) {
         const char* configured_key = std::getenv("CIVITAI_API_KEY");
         const std::string key = configured_key ? configured_key : "";
         if (a.model.empty()) {
-            const auto rows = hub_search_civitai(*transport, "https://civitai.com", key, a.query);
+            const auto rows = hub_search_civitai(*transport, "https://civitai.com", key, a.query, 12, "", true);
             if (!rows.ok()) return error(rows.status);
-            for (const auto& row : *rows) std::printf("%s  %s\n", row.catalog_id.c_str(), row.id.c_str());
+            for (const auto& row : *rows) std::printf("%s  %s (%s)\n", row.catalog_id.c_str(), row.id.c_str(), row.badge.c_str());
             return 0;
         }
-        const auto files = library_files(*transport, LibrarySource::Civitai, key, a.model);
+        const auto files = library_files(*transport, LibrarySource::Civitai, key, a.model, true);
         if (!files.ok()) return error(files.status);
         if (!a.install) {
             for (const auto& file : *files)
@@ -644,15 +641,13 @@ int cmd_library(const Args& a) {
         auto page = client.search(filters);
         if (!page.ok()) return error(page.status);
         for (const auto& model : page->models)
-            if (is_general_catalog_model(model.id)) std::printf("%s  %s\n", model.id.c_str(), model.pipeline_tag.c_str());
+            std::printf("%s  %s\n", model.id.c_str(), model.pipeline_tag.c_str());
         return 0;
     }
     if (a.model.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./") !=
             std::string::npos || a.model.find("..") != std::string::npos ||
         std::count(a.model.begin(), a.model.end(), '/') != 1 || a.model.front() == '/' || a.model.back() == '/')
         return error(Status(Code::InvalidArgument, "Expected a Hugging Face owner/repository ID."));
-    if (!is_general_catalog_model(a.model))
-        return error(Status(Code::Permission, "Choose a general-purpose model in the library."));
     auto model = client.model_info(a.model);
     if (!model.ok()) return error(model.status);
     const auto& files = model->files;
@@ -1511,6 +1506,43 @@ int cmd_tool(const Args& a) {
     return exec.ok ? 0 : 1;
 }
 
+int cmd_autotune(const Args& a) {
+    auto platform = create_platform();
+    const HardwareProfile hw = platform->detect();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    paths.ensure_all();
+    Settings settings;
+    settings.load(fs::join(paths.config, "settings.json"));
+    auto rep = AutoTuner::run(paths, hw, settings);
+    if (!rep.ok()) {
+        std::fprintf(stderr, "error: %s\n", rep.status.message.c_str());
+        return 1;
+    }
+    AutoTuner::apply(settings, *rep);
+    settings.save(fs::join(paths.config, "settings.json"));
+    std::printf("%s\n", rep->to_json().dump(2).c_str());
+    return 0;
+}
+
+int cmd_dev(const Args& a) {
+    auto platform = create_platform();
+    const Paths paths = Paths::from_root(a.root.empty() ? platform->data_dir() : a.root);
+    paths.ensure_all();
+    const std::string sub = a.positional.empty() ? "inspect" : a.positional.front();
+    if (sub == "logs") {
+        auto logs = dev_read_logs(paths, 80);
+        std::printf("%s\n", logs.ok() ? logs->c_str() : logs.status.message.c_str());
+        return logs.ok() ? 0 : 1;
+    }
+    auto info = dev_hardware_inspect(paths);
+    if (!info.ok()) {
+        std::fprintf(stderr, "error: %s\n", info.status.message.c_str());
+        return 1;
+    }
+    std::printf("%s\n", info->dump(2).c_str());
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1577,6 +1609,8 @@ int main(int argc, char** argv) {
     if (cmd == "hybrid-plan") return cmd_hybrid_plan(a);
     if (cmd == "render-file") return cmd_render_file(a);
     if (cmd == "tool") return cmd_tool(a);
+    if (cmd == "autotune") return cmd_autotune(a);
+    if (cmd == "dev") return cmd_dev(a);
     if (cmd == "serve") return cmd_serve(a);
     if (cmd == "selftest") return cmd_selftest(a);
     std::fprintf(stderr, "unknown command '%s'\n\n", cmd.c_str());

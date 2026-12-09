@@ -138,6 +138,7 @@ struct UiState {
     bool can_exit = false;
     bool exit_requested = false;
     bool activate_requested = false;
+    bool autotune_requested = false;
     bool docked = false;
     std::string mode_label = "Handheld";
     Screen screen = Screen::Dashboard;
@@ -182,6 +183,12 @@ struct UiState {
     std::string cloud_model;
     std::vector<UiChatMessage> cloud_chat;
     float cloud_scroll = 0;
+    std::string library_category = "All";
+    std::string autotune_summary;
+    bool allow_unfiltered_hub = false;
+    bool chatgpt_connected = false;
+    bool github_connected = false;
+    bool chat_delete_armed = false;
     const struct StudioRaster* image_preview = nullptr;
     std::string image_filename;
     size_t image_index = 0;

@@ -88,9 +88,29 @@ struct BlockQ4_1 { uint16_t d; uint16_t m; uint8_t qs[16]; };
 struct BlockQ5_0 { uint16_t d; uint8_t qh[4]; uint8_t qs[16]; };
 struct BlockQ5_1 { uint16_t d; uint16_t m; uint8_t qh[4]; uint8_t qs[16]; };
 struct BlockQ8_0 { uint16_t d; int8_t qs[32]; };
+struct BlockQ2_K { uint8_t scales[16]; uint8_t qs[64]; uint16_t d; uint16_t dmin; };
+struct BlockQ3_K { uint8_t hmask[32]; uint8_t qs[64]; uint8_t scales[12]; uint16_t d; };
 struct BlockQ4_K { uint16_t d; uint16_t dmin; uint8_t scales[12]; uint8_t qs[128]; };
+struct BlockQ5_K { uint16_t d; uint16_t dmin; uint8_t scales[12]; uint8_t qh[32]; uint8_t qs[128]; };
 struct BlockQ6_K { uint8_t ql[128]; uint8_t qh[64]; int8_t scales[16]; uint16_t d; };
 #pragma pack(pop)
+
+static_assert(sizeof(BlockQ2_K) == 84, "BlockQ2_K size mismatch");
+static_assert(sizeof(BlockQ3_K) == 110, "BlockQ3_K size mismatch");
+static_assert(sizeof(BlockQ4_K) == 144, "BlockQ4_K size mismatch");
+static_assert(sizeof(BlockQ5_K) == 176, "BlockQ5_K size mismatch");
+static_assert(sizeof(BlockQ6_K) == 210, "BlockQ6_K size mismatch");
+
+inline void unpack_q3_scales(const uint8_t* raw, uint8_t out[16]) {
+    uint32_t aux[4];
+    std::memcpy(aux, raw, 12);
+    const uint32_t tmp = aux[2];
+    aux[2] = ((aux[0] >> 4) & 0x0f0f0f0fu) | (((tmp >> 4) & 0x03030303u) << 4);
+    aux[3] = ((aux[1] >> 4) & 0x0f0f0f0fu) | (((tmp >> 6) & 0x03030303u) << 4);
+    aux[0] = (aux[0] & 0x0f0f0f0fu) | (((tmp >> 0) & 0x03030303u) << 4);
+    aux[1] = (aux[1] & 0x0f0f0f0fu) | (((tmp >> 2) & 0x03030303u) << 4);
+    std::memcpy(out, aux, 16);
+}
 
 inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
     if (j < 4) {
@@ -358,6 +378,135 @@ float dot_q4_K(const void* row, const float* x, uint64_t n) {
     return acc;
 }
 
+float dot_q2_K(const void* row, const float* x, uint64_t n) {
+    const BlockQ2_K* blocks = static_cast<const BlockQ2_K*>(row);
+    const uint64_t nb = n / 256;
+    float acc = 0.0f;
+    for (uint64_t b = 0; b < nb; ++b) {
+        const BlockQ2_K& blk = blocks[b];
+        const float dall = fp16_to_fp32(blk.d);
+        const float dmin = fp16_to_fp32(blk.dmin);
+        const uint8_t* q = blk.qs;
+        const float* xb = x + b * 256;
+        int is = 0;
+        int offset = 0;
+        for (int nchunk = 0; nchunk < 256; nchunk += 128) {
+            int shift = 0;
+            for (int j = 0; j < 4; ++j) {
+                uint8_t sc = blk.scales[is++];
+                float dl = dall * static_cast<float>(sc & 0x0Fu);
+                float ml = dmin * static_cast<float>(sc >> 4);
+                float sq = 0.0f, sx = 0.0f;
+                for (int l = 0; l < 16; ++l) {
+                    const float xv = xb[offset + l];
+                    sq += static_cast<float>((q[l] >> shift) & 3u) * xv;
+                    sx += xv;
+                }
+                acc += dl * sq - ml * sx;
+                offset += 16;
+
+                sc = blk.scales[is++];
+                dl = dall * static_cast<float>(sc & 0x0Fu);
+                ml = dmin * static_cast<float>(sc >> 4);
+                sq = 0.0f;
+                sx = 0.0f;
+                for (int l = 0; l < 16; ++l) {
+                    const float xv = xb[offset + l];
+                    sq += static_cast<float>((q[l + 16] >> shift) & 3u) * xv;
+                    sx += xv;
+                }
+                acc += dl * sq - ml * sx;
+                offset += 16;
+                shift += 2;
+            }
+            q += 32;
+        }
+    }
+    return acc;
+}
+
+float dot_q3_K(const void* row, const float* x, uint64_t n) {
+    const BlockQ3_K* blocks = static_cast<const BlockQ3_K*>(row);
+    const uint64_t nb = n / 256;
+    float acc = 0.0f;
+    for (uint64_t b = 0; b < nb; ++b) {
+        const BlockQ3_K& blk = blocks[b];
+        uint8_t scales[16];
+        unpack_q3_scales(blk.scales, scales);
+        const float dall = fp16_to_fp32(blk.d);
+        const uint8_t* q = blk.qs;
+        const uint8_t* hm = blk.hmask;
+        const float* xb = x + b * 256;
+        int is = 0;
+        uint8_t m = 1;
+        int offset = 0;
+        for (int nchunk = 0; nchunk < 256; nchunk += 128) {
+            int shift = 0;
+            for (int j = 0; j < 4; ++j) {
+                float dl = dall * static_cast<float>(static_cast<int>(scales[is++]) - 32);
+                float sq = 0.0f;
+                for (int l = 0; l < 16; ++l) {
+                    const int qv = static_cast<int>((q[l] >> shift) & 3u) - ((hm[l] & m) ? 0 : 4);
+                    sq += static_cast<float>(qv) * xb[offset + l];
+                }
+                acc += dl * sq;
+                offset += 16;
+
+                dl = dall * static_cast<float>(static_cast<int>(scales[is++]) - 32);
+                sq = 0.0f;
+                for (int l = 0; l < 16; ++l) {
+                    const int qv = static_cast<int>((q[l + 16] >> shift) & 3u) - ((hm[l + 16] & m) ? 0 : 4);
+                    sq += static_cast<float>(qv) * xb[offset + l];
+                }
+                acc += dl * sq;
+                offset += 16;
+                shift += 2;
+                m = static_cast<uint8_t>(m << 1);
+            }
+            q += 32;
+        }
+    }
+    return acc;
+}
+
+float dot_q5_K(const void* row, const float* x, uint64_t n) {
+    const BlockQ5_K* blocks = static_cast<const BlockQ5_K*>(row);
+    const uint64_t nb = n / 256;
+    float acc = 0.0f;
+    for (uint64_t b = 0; b < nb; ++b) {
+        const BlockQ5_K& blk = blocks[b];
+        const float d = fp16_to_fp32(blk.d);
+        const float dmin = fp16_to_fp32(blk.dmin);
+        const uint8_t* ql = blk.qs;
+        const uint8_t* qh = blk.qh;
+        const float* xb = x + b * 256;
+        int is = 0;
+        uint8_t u1 = 1, u2 = 2;
+        for (int off = 0; off < 256; off += 64) {
+            uint8_t sc0, m0, sc1, m1;
+            get_scale_min_k4(is + 0, blk.scales, sc0, m0);
+            get_scale_min_k4(is + 1, blk.scales, sc1, m1);
+            const float d1 = d * sc0, mn1 = dmin * m0;
+            const float d2 = d * sc1, mn2 = dmin * m1;
+            float s0 = 0.0f, s1 = 0.0f, sx0 = 0.0f, sx1 = 0.0f;
+            for (int l = 0; l < 32; ++l) {
+                const float x0 = xb[off + l];
+                const float x1 = xb[off + 32 + l];
+                s0 += static_cast<float>((ql[l] & 0x0Fu) + ((qh[l] & u1) ? 16 : 0)) * x0;
+                s1 += static_cast<float>((ql[l] >> 4) + ((qh[l] & u2) ? 16 : 0)) * x1;
+                sx0 += x0;
+                sx1 += x1;
+            }
+            acc += d1 * s0 - mn1 * sx0 + d2 * s1 - mn2 * sx1;
+            ql += 32;
+            is += 2;
+            u1 = static_cast<uint8_t>(u1 << 2);
+            u2 = static_cast<uint8_t>(u2 << 2);
+        }
+    }
+    return acc;
+}
+
 float dot_q6_K(const void* row, const float* x, uint64_t n) {
     const BlockQ6_K* blocks = static_cast<const BlockQ6_K*>(row);
     const uint64_t nb = n / 256;
@@ -402,7 +551,10 @@ DotFn dot_for(gguf::TensorType type) {
         case gguf::TensorType::Q4_1: return dot_q4_1;
         case gguf::TensorType::Q5_0: return dot_q5_0;
         case gguf::TensorType::Q5_1: return dot_q5_1;
+        case gguf::TensorType::Q2_K: return dot_q2_K;
+        case gguf::TensorType::Q3_K: return dot_q3_K;
         case gguf::TensorType::Q4_K: return dot_q4_K;
+        case gguf::TensorType::Q5_K: return dot_q5_K;
         case gguf::TensorType::Q6_K: return dot_q6_K;
         default: return nullptr;
     }
@@ -491,6 +643,66 @@ void dequantize_row(gguf::TensorType type, const void* src, float* dst, uint64_t
             }
             return;
         }
+        case gguf::TensorType::Q2_K: {
+            const BlockQ2_K* blocks = static_cast<const BlockQ2_K*>(src);
+            for (uint64_t b = 0; b < n / 256; ++b) {
+                const BlockQ2_K& blk = blocks[b];
+                const float dall = fp16_to_fp32(blk.d);
+                const float dmin = fp16_to_fp32(blk.dmin);
+                const uint8_t* q = blk.qs;
+                int is = 0;
+                float* out = dst + b * 256;
+                for (int nchunk = 0; nchunk < 256; nchunk += 128) {
+                    int shift = 0;
+                    for (int j = 0; j < 4; ++j) {
+                        uint8_t sc = blk.scales[is++];
+                        float dl = dall * static_cast<float>(sc & 0x0Fu);
+                        float ml = dmin * static_cast<float>(sc >> 4);
+                        for (int l = 0; l < 16; ++l) *out++ = dl * static_cast<float>((q[l] >> shift) & 3u) - ml;
+                        sc = blk.scales[is++];
+                        dl = dall * static_cast<float>(sc & 0x0Fu);
+                        ml = dmin * static_cast<float>(sc >> 4);
+                        for (int l = 0; l < 16; ++l) *out++ = dl * static_cast<float>((q[l + 16] >> shift) & 3u) - ml;
+                        shift += 2;
+                    }
+                    q += 32;
+                }
+            }
+            return;
+        }
+        case gguf::TensorType::Q3_K: {
+            const BlockQ3_K* blocks = static_cast<const BlockQ3_K*>(src);
+            for (uint64_t b = 0; b < n / 256; ++b) {
+                const BlockQ3_K& blk = blocks[b];
+                uint8_t scales[16];
+                unpack_q3_scales(blk.scales, scales);
+                const float dall = fp16_to_fp32(blk.d);
+                const uint8_t* q = blk.qs;
+                const uint8_t* hm = blk.hmask;
+                int is = 0;
+                uint8_t m = 1;
+                float* out = dst + b * 256;
+                for (int nchunk = 0; nchunk < 256; nchunk += 128) {
+                    int shift = 0;
+                    for (int j = 0; j < 4; ++j) {
+                        float dl = dall * static_cast<float>(static_cast<int>(scales[is++]) - 32);
+                        for (int l = 0; l < 16; ++l) {
+                            const int qv = static_cast<int>((q[l] >> shift) & 3u) - ((hm[l] & m) ? 0 : 4);
+                            *out++ = dl * static_cast<float>(qv);
+                        }
+                        dl = dall * static_cast<float>(static_cast<int>(scales[is++]) - 32);
+                        for (int l = 0; l < 16; ++l) {
+                            const int qv = static_cast<int>((q[l + 16] >> shift) & 3u) - ((hm[l + 16] & m) ? 0 : 4);
+                            *out++ = dl * static_cast<float>(qv);
+                        }
+                        shift += 2;
+                        m = static_cast<uint8_t>(m << 1);
+                    }
+                    q += 32;
+                }
+            }
+            return;
+        }
         case gguf::TensorType::Q4_K: {
             const BlockQ4_K* blocks = static_cast<const BlockQ4_K*>(src);
             for (uint64_t b = 0; b < n / 256; ++b) {
@@ -512,6 +724,35 @@ void dequantize_row(gguf::TensorType type, const void* src, float* dst, uint64_t
                     }
                     q += 32;
                     is += 2;
+                }
+            }
+            return;
+        }
+        case gguf::TensorType::Q5_K: {
+            const BlockQ5_K* blocks = static_cast<const BlockQ5_K*>(src);
+            for (uint64_t b = 0; b < n / 256; ++b) {
+                const BlockQ5_K& blk = blocks[b];
+                const float d = fp16_to_fp32(blk.d);
+                const float dmin = fp16_to_fp32(blk.dmin);
+                const uint8_t* ql = blk.qs;
+                const uint8_t* qh = blk.qh;
+                int is = 0;
+                uint8_t u1 = 1, u2 = 2;
+                float* out = dst + b * 256;
+                for (int off = 0; off < 256; off += 64) {
+                    uint8_t sc0, m0, sc1, m1;
+                    get_scale_min_k4(is + 0, blk.scales, sc0, m0);
+                    get_scale_min_k4(is + 1, blk.scales, sc1, m1);
+                    const float d1 = d * sc0, mn1 = dmin * m0;
+                    const float d2 = d * sc1, mn2 = dmin * m1;
+                    for (int l = 0; l < 32; ++l) {
+                        out[off + l] = d1 * static_cast<float>((ql[l] & 0x0Fu) + ((qh[l] & u1) ? 16 : 0)) - mn1;
+                        out[off + 32 + l] = d2 * static_cast<float>((ql[l] >> 4) + ((qh[l] & u2) ? 16 : 0)) - mn2;
+                    }
+                    ql += 32;
+                    is += 2;
+                    u1 = static_cast<uint8_t>(u1 << 2);
+                    u2 = static_cast<uint8_t>(u2 << 2);
                 }
             }
             return;

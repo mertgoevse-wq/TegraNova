@@ -145,14 +145,18 @@ bool UiRenderer::handle_input(const InputState& in, float width, float height) {
         }
         if (state_.screen == Screen::Dashboard) {
             const auto area = content_area();
-            const Rect library{area.x + S(20.0f), area.y + S(116.0f), S(225.0f), S(36.0f)};
-            const Rect models{library.x + S(237.0f), library.y, S(190.0f), library.h};
-            const Rect setup{library.x + S(439.0f), library.y, S(172.0f), library.h};
+            const Rect library{area.x + S(20.0f), area.y + S(116.0f), S(215.0f), S(36.0f)};
+            const Rect models{library.right() + S(12.0f), library.y, S(182.0f), library.h};
+            const Rect setup{models.right() + S(12.0f), library.y, S(162.0f), library.h};
+            const Rect autotune{setup.right() + S(12.0f), library.y, S(178.0f), library.h};
             if (library.contains(in.touch_x, in.touch_y)) state_.screen = Screen::HuggingFace;
             else if (models.contains(in.touch_x, in.touch_y)) state_.screen = Screen::Models;
             else if (setup.contains(in.touch_x, in.touch_y)) {
                 state_.setup_page = 0;
                 state_.screen = Screen::Setup;
+            } else if (autotune.contains(in.touch_x, in.touch_y)) {
+                state_.autotune_requested = true;
+                return true;
             }
             const float tile_gap = S(12.0f);
             const float tiles_y = area.y + S(184.0f);
@@ -685,8 +689,13 @@ void UiRenderer::draw_hub(Canvas& c, bool civitai) {
                          !civitai && state_.hub_query.empty() ? T("Starter models", "Einstiegsmodelle") :
                          T("Search results", "Suchergebnisse");
     c.text(font_, font_.ellipsize(heading, S(22.0f), area.w), area.x, area.y + S(5.0f), S(22.0f), theme_.text);
-    const auto context = state_.hub_files_open ?
-        (civitai ? T("Local image assets", "Lokale Bilddateien") : "GGUF") : state_.hub_query;
+    const auto context = state_.hub_files_open
+                             ? (civitai ? T("Assets, LoRAs & Extensions", "Assets, LoRAs & Erweiterungen")
+                                        : T("GGUF Models, LoRAs & Extensions (RAM wall lifted for Hybrid+Stream)",
+                                            "GGUF-Modelle, LoRAs & Erweiterungen (Hybrid+Stream aktiviert)"))
+                             : (std::string("Category: ") + state_.library_category +
+                                (state_.allow_unfiltered_hub ? " [Unfiltered]" : "") +
+                                (state_.hub_query.empty() ? "" : "  |  Query: " + state_.hub_query));
     c.text(font_, font_.ellipsize(context, S(13.0f), area.w), area.x, area.y + S(35.0f), S(13.0f), theme_.muted);
     const Rect list{area.x, area.y + S(62.0f), area.w, area.h - S(118.0f)};
     card(c, list);
@@ -718,10 +727,10 @@ void UiRenderer::draw_hub(Canvas& c, bool civitai) {
     const float footer = list.bottom() + S(14.0f);
     button(c, Rect{area.x, footer, S(139.0f), S(36.0f)},
            state_.hub_files_open ? T("A  Download", "A  Herunterladen") : T("A  Files", "A  Dateien"), true, !rows.empty());
-    const auto tools = T("L / R  Select", "L / R  Wählen") + "    " + T("X  Search", "X  Suchen") + "    " +
-                       T("ZL  Refresh", "ZL  Aktualisieren") + "    " + T("Y  Recommended", "Y  Empfehlungen") +
-                       "    " + T("B  Back", "B  Zurück");
-    c.text(font_, tools, area.x + S(156.0f), footer + S(9.0f), S(12.5f), theme_.muted);
+    const auto tools = T("L/R  Select", "L/R  Wahl") + "   " + T("X  Search", "X  Suchen") + "   " +
+                       T("ZR  Category", "ZR  Kategorie") + "   " + T("Y  Recommended", "Y  Starter") +
+                       "   " + T("B  Back", "B  Zurück");
+    c.text(font_, tools, area.x + S(156.0f), footer + S(9.0f), S(12.0f), theme_.muted);
 }
 
 // ---------------------------------------------------------------- models
@@ -1056,6 +1065,8 @@ void UiRenderer::draw_hardware(Canvas& c) {
             c.text(font_, std::to_string(static_cast<int>(b.tg_tps)) + " tok/s generate", bench.x + S(190.0f),
                    bench.y + S(64.0f), S(13.5f), theme_.accent_hi);
         }
+        button(c, Rect{bench.right() - S(264.0f), bench.y + S(16.0f), S(132.0f), S(30.0f)},
+               T("R  Auto-Tune", "R  Auto-Tune"), true);
         button(c, Rect{bench.right() - S(120.0f), bench.y + S(16.0f), S(102.0f), S(30.0f)},
                T("Export JSON", "JSON export"), false);
     }
@@ -1195,11 +1206,14 @@ void UiRenderer::draw_settings(Canvas& c) {
     const float footer_y = left_col.bottom() + gap;
     if (area.bottom() - footer_y > S(40.0f)) {
         hline(c, area.x, footer_y, area.w);
-        c.text(font_, T("Settings write atomically to config/settings.json. API tokens stay in config/credentials.json.",
-                        "Einstellungen schreiben atomar nach config/settings.json. API-Tokens liegen in config/credentials.json."),
+        c.text(font_, T("ChatGPT Action Schema: GET /openapi.json  |  L3: Toggle Unfiltered HF/Civitai  |  config/credentials.json",
+                        "ChatGPT Action-Schema: GET /openapi.json  |  L3: Ungefilterter Hub  |  config/credentials.json"),
                area.x + S(4.0f), footer_y + S(14.0f), S(11.5f), theme_.muted);
-        c.text(font_, T("Note: SD cards are removable; credentials.json is stored unencrypted on FAT32/exFAT.",
-                        "Hinweis: SD-Karten sind entfernbar; credentials.json liegt im Klartext auf FAT32/exFAT."),
+        c.text(font_,
+               state_.autotune_summary.empty()
+                   ? T("Note: credentials.json stays on SD card. Run Auto-Tuner from Dashboard/Hardware (R).",
+                       "Hinweis: credentials.json liegt auf SD. Auto-Tuner über Übersicht/Hardware (R) starten.")
+                   : ("Auto-Tuner: " + state_.autotune_summary + (state_.allow_unfiltered_hub ? "  |  Hub: Unfiltered" : "")),
                area.x + S(4.0f), footer_y + S(34.0f), S(11.0f), theme_.faint);
     }
 }

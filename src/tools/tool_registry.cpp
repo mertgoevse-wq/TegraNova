@@ -10,8 +10,13 @@
 #include <string>
 #include <vector>
 
+#include "tn/autotuner.hpp"
 #include "tn/cinema.hpp"
+#include "tn/config.hpp"
+#include "tn/dev_agent.hpp"
+#include "tn/diag.hpp"
 #include "tn/fs.hpp"
+#include "tn/http.hpp"
 #include "tn/json.hpp"
 #include "tn/mcp.hpp"
 #include "tn/media.hpp"
@@ -420,6 +425,26 @@ void ToolRegistry::register_defaults() {
          "Compile a GGUF model + hybrid CPU/GPU/RAM schedule to specialized GLSL, C++, or WebGPU WGSL.",
          make_schema({{"model_path", "string"}, {"target", "string"}, {"mode", "string"}, {"kv_quant", "string"}},
                      {"model_path"})},
+        {"hardware_inspect",
+         "Inspect CPU, GPU, RAM, storage, settings, AutoTuner state, and installed models on Switch/host.",
+         make_schema({})},
+        {"run_diagnostics",
+         "Run platform diagnostics and save diagnostics/report.json.",
+         make_schema({})},
+        {"read_app_logs",
+         "Read recent application log lines (tokens redacted).",
+         make_schema({{"max_lines", "integer"}})},
+        {"run_autotune",
+         "Benchmark thread scaling, select optimal KV quant and Hybrid/Stream mode, and save settings.",
+         make_schema({})},
+        {"workspace_patch",
+         "Apply an exact search-and-replace patch inside workspace/ with .bak backup.",
+         make_schema({{"path", "string"}, {"find", "string"}, {"replace", "string"}}, {"path", "find"})},
+        {"github_upload_file",
+         "Commit and push a text file/patch to GitHub REST contents API using configured github_token.",
+         make_schema({{"repo_path", "string"}, {"content", "string"}, {"commit_message", "string"},
+                      {"repo", "string"}, {"branch", "string"}},
+                     {"repo_path", "content"})},
     };
 }
 
@@ -838,6 +863,87 @@ ToolExecution ToolRegistry::execute(const std::string& name, const Json& args, s
         return exec;
     }
 
+    if (name == "hardware_inspect") {
+        auto info = dev_hardware_inspect(paths_);
+        if (!info.ok()) return fail_exec(info.status.message);
+        exec.data = *info;
+        exec.output = info->dump(2);
+        return exec;
+    }
+
+    if (name == "run_diagnostics") {
+        auto platform = create_platform();
+        const HardwareProfile hw = platform->detect();
+        const DiagReport rep = collect_diagnostics(hw, "tegranova-runtime");
+        const std::string out_path = fs::join(paths_.diagnostics, "report.json");
+        const Status st = rep.write(out_path);
+        if (!st.ok()) return fail_exec(st.message);
+        exec.created_file = out_path;
+        exec.data = rep.to_json();
+        exec.output = rep.to_text();
+        return exec;
+    }
+
+    if (name == "read_app_logs") {
+        const size_t max_lines = static_cast<size_t>(std::max<int64_t>(5, args["max_lines"].as_int(80)));
+        auto res = dev_read_logs(paths_, max_lines);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.output = std::move(*res);
+        return exec;
+    }
+
+    if (name == "run_autotune") {
+        auto platform = create_platform();
+        const HardwareProfile hw = platform->detect();
+        Settings settings;
+        settings.load(fs::join(paths_.config, "settings.json"));
+        auto res = AutoTuner::run(paths_, hw, settings);
+        if (!res.ok()) return fail_exec(res.status.message);
+        AutoTuner::apply(settings, *res);
+        settings.save(fs::join(paths_.config, "settings.json"));
+        exec.created_file = fs::join(paths_.config, "autotuner.json");
+        exec.data = res->to_json();
+        exec.output = "AutoTuner optimized settings: " + res->summary;
+        return exec;
+    }
+
+    if (name == "workspace_patch") {
+        const std::string rel = args["path"].as_string("");
+        const std::string find_str = args["find"].as_string("");
+        const std::string rep_str = args["replace"].as_string("");
+        auto res = dev_workspace_patch(paths_, rel, find_str, rep_str);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.output = std::move(*res);
+        return exec;
+    }
+
+    if (name == "github_upload_file") {
+        Credentials local_creds;
+        if (!mcp_creds_) local_creds.load(fs::join(paths_.config, "credentials.json"));
+        const Credentials& creds = mcp_creds_ ? *mcp_creds_ : local_creds;
+        std::unique_ptr<HttpTransport> owned_http;
+        HttpTransport* http = mcp_http_;
+        if (!http) {
+            owned_http = make_http_transport();
+            http = owned_http.get();
+        }
+        const std::string repo = args["repo"].as_string("").empty() ? creds.github_repo : args["repo"].as_string("");
+        const std::string branch =
+            args["branch"].as_string("").empty() ? creds.github_branch : args["branch"].as_string("");
+        const std::string repo_path = args["repo_path"].as_string("");
+        const std::string content = args["content"].as_string("");
+        const std::string msg = args["commit_message"].as_string("tegranova: patch via agent");
+        auto res = dev_github_upload(*http, creds.github_token, repo, branch, repo_path, content, msg);
+        if (!res.ok()) return fail_exec(res.status.message);
+        exec.data["repo"] = res->repo;
+        exec.data["path"] = res->path;
+        exec.data["branch"] = res->branch;
+        exec.data["commit_sha"] = res->commit_sha;
+        exec.data["html_url"] = res->html_url;
+        exec.output = "Committed " + res->repo + "/" + res->path + " @ " + res->commit_sha;
+        return exec;
+    }
+
     for (const auto& b : mcp_bindings_) {
         if (b.full_name == name) {
             if (!mcp_ || !mcp_http_) return fail_exec("MCP HTTP transport unavailable (offline).");
@@ -893,7 +999,13 @@ std::string ToolRegistry::compact_prompt_catalog() const {
         "rag_query(query,top_k)\n"
         "list_workflows()\n"
         "run_workflow(id,input)\n"
-        "compile_model(model_path,target,mode,kv_quant)";
+        "compile_model(model_path,target,mode,kv_quant)\n"
+        "hardware_inspect()\n"
+        "run_diagnostics()\n"
+        "read_app_logs(max_lines)\n"
+        "run_autotune()\n"
+        "workspace_patch(path,find,replace)\n"
+        "github_upload_file(repo_path,content,commit_message)";
     for (size_t i = 0; i < mcp_bindings_.size() && i < 12; ++i) {
         out += "\n" + mcp_bindings_[i].full_name + "(...)";
     }

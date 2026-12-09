@@ -663,9 +663,10 @@ void UiRenderer::draw_dashboard(Canvas& c) {
     }
 
     const float btn_y = overview.y + S(116.0f);
-    button(c, Rect{pad_x, btn_y, S(225.0f), S(36.0f)}, T("Y  Browse Hugging Face", "Y  Hugging Face öffnen"), true);
-    button(c, Rect{pad_x + S(237.0f), btn_y, S(190.0f), S(36.0f)}, T("A  Installed models", "A  Installierte Modelle"), false);
-    button(c, Rect{pad_x + S(439.0f), btn_y, S(172.0f), S(36.0f)}, T("X  Setup guide", "X  Einrichtung"), false);
+    button(c, Rect{pad_x, btn_y, S(215.0f), S(36.0f)}, T("Y  Browse Hugging Face", "Y  Hugging Face öffnen"), true);
+    button(c, Rect{pad_x + S(227.0f), btn_y, S(182.0f), S(36.0f)}, T("A  Installed models", "A  Installierte Modelle"), false);
+    button(c, Rect{pad_x + S(421.0f), btn_y, S(162.0f), S(36.0f)}, T("X  Setup guide", "X  Einrichtung"), false);
+    button(c, Rect{pad_x + S(595.0f), btn_y, S(178.0f), S(36.0f)}, T("R  Auto-Tune Switch", "R  Auto-Optimierung"), false);
 
     // Zone 2: 6 Quick-Launch Studio Cells (crisp flat hairline tiles, zero tinted square icon slop)
     const float tile_gap = S(12.0f);
@@ -723,9 +724,10 @@ void UiRenderer::draw_dashboard(Canvas& c) {
         {T("Hardware", "Hardware"), state_.device_name + " (" + state_.mode_label + ")"},
         {T("Memory", "Speicher"), state_.ram_text + "  /  App Heap " + state_.ram_free_text},
         {T("Compute", "Rechenweg"), state_.backend_name + " (" + state_.compute_mode + ")  /  Ctx " + ctx_str},
-        {T("Throughput", "Leistung"), speed_val},
-        {T("Storage & Input", "SD & Tastatur"),
-         state_.storage_text + (state_.use_builtin_keyboard ? "  /  Built-in VKB" : "  /  swkbd")},
+        {T("Auto-Tuner", "Auto-Tuner"),
+         state_.autotune_summary.empty() ? speed_val : state_.autotune_summary},
+        {T("Storage & Cloud", "SD & Cloud"),
+         state_.storage_text + (state_.chatgpt_connected ? "  /  ChatGPT OK" : "  /  OpenAPI")},
     };
     float ry = ledger.y + S(46.0f);
     const float row_step = std::min(S(48.0f), (ledger.h - S(58.0f)) / 5.0f);
@@ -781,14 +783,23 @@ void UiRenderer::draw_chat(Canvas& c) {
                   T("Conversations", "Unterhaltungen"));
     button(c, Rect{left.x + S(14.0f), left.y + S(36.0f), left.w - S(28.0f), S(32.0f)}, T("Y  New chat", "Y  Neuer Chat"),
            false);
-    float y = left.y + S(82.0f);
+    button(c, Rect{left.x + S(14.0f), left.y + S(74.0f), left.w - S(28.0f), S(28.0f)},
+           state_.chat_delete_armed ? T("R3  Confirm delete!", "R3  Löschen bestätigen!")
+                                    : T("R3  Delete chat", "R3  Chat löschen"),
+           false);
+    float y = left.y + S(112.0f);
     if (cloud) {
-        paragraph(c, Rect{left.x + S(16.0f), y, left.w - S(32.0f), S(190.0f)},
-                  T("L/R  Choose provider\nA  Change model\nX  Write and send\n\n"
-                    "Prompts are sent to the selected provider. Switching resets the conversation.",
-                    "L/R  Anbieter wählen\nA  Modell ändern\nX  Schreiben und senden\n\n"
-                    "Nachrichten gehen an den gewählten Anbieter. Ein Wechsel startet einen neuen Chat."),
-                  theme_.muted, S(12.5f));
+        paragraph(c, Rect{left.x + S(16.0f), y, left.w - S(32.0f), S(220.0f)},
+                  T("L/R  Switch provider\nA  Change model\nX  Ask + Dev/GitHub tools\nL3  Set OpenAI/GitHub key\n\n"
+                    "Chats persist on SD until deleted.",
+                    "L/R  Anbieter wählen\nA  Modell ändern\nX  Senden (Dev/GitHub)\nL3  OpenAI/GitHub-Key\n\n"
+                    "Chats bleiben dauerhaft gespeichert bis zum Löschen."),
+                  theme_.muted, S(12.0f));
+        hline(c, left.x + S(14.0f), left.bottom() - S(68.0f), left.w - S(28.0f));
+        c.text(font_, state_.chatgpt_connected ? "ChatGPT API: OK" : "ChatGPT: L3 for key", left.x + S(16.0f),
+               left.bottom() - S(54.0f), S(10.5f), state_.chatgpt_connected ? theme_.success : theme_.muted);
+        c.text(font_, state_.github_connected ? "GitHub Sync: OK" : "GitHub: L3 for token", left.x + S(16.0f),
+               left.bottom() - S(32.0f), S(10.5f), state_.github_connected ? theme_.success : theme_.faint);
     } else if (messages.empty()) {
         c.text(font_, T("No saved chats", "Keine gespeicherten Chats"), left.x + S(16.0f), y, S(12.0f), theme_.muted);
     } else {
@@ -806,7 +817,7 @@ void UiRenderer::draw_chat(Canvas& c) {
         c.text(font_, "L / R  " + T("Switch chat", "Chat wechseln") + " (" + std::to_string(state_.chat_archived) + ")",
                left.x + S(16.0f), y + S(62.0f), S(11.0f), theme_.muted);
         hline(c, left.x + S(14.0f), left.bottom() - S(58.0f), left.w - S(28.0f));
-        c.text(font_, T("Chats stored as JSON on SD", "Chats als JSON auf SD-Karte"), left.x + S(16.0f),
+        c.text(font_, T("Permanent JSON storage", "Dauerhaft auf SD gespeichert"), left.x + S(16.0f),
                left.bottom() - S(46.0f), S(10.5f), theme_.muted);
         c.text(font_, "sdmc:/switch/TegraNova/chats", left.x + S(16.0f), left.bottom() - S(28.0f), S(10.0f),
                theme_.faint);

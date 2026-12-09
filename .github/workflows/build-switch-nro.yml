@@ -1,0 +1,33 @@
+name: Build Nintendo Switch NRO (devkitA64)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'include/**'
+      - 'src/**'
+      - 'switch/**'
+      - '.github/workflows/build-switch-nro.yml'
+  workflow_dispatch:
+
+jobs:
+  build-nro:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
+    steps:
+      - name: Checkout TegraNova
+        uses: actions/checkout@v4
+
+      - name: Clean & Cross-Compile TegraNova.nro
+        run: |
+          make -C switch/app clean
+          make -C switch/app -j$(nproc)
+          test -s switch/app/TegraNova.nro
+          ls -lh switch/app/TegraNova.nro
+
+      - name: Upload TegraNova.nro Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TegraNova-Switch-NRO
+          path: switch/app/TegraNova.nro

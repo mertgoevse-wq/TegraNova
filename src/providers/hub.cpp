@@ -378,13 +378,14 @@ std::string hub_param_hint(const std::string& id) {
 }
 
 Result<std::vector<UiHubRow>> hub_search_hf(HttpTransport& transport, const std::string& endpoint,
-                                            const std::string& token, const std::string& query, int limit) {
+                                            const std::string& token, const std::string& query, int limit,
+                                            const std::string& library_filter, const std::string& task_filter) {
     HuggingFaceClient client(transport, endpoint, token);
     HubFilters f;
     f.search = query;
     f.limit = limit;
-    f.task = "text-generation";
-    f.library = "gguf";
+    f.task = task_filter;
+    f.library = library_filter;
     auto found = client.search(f);
     if (!found.ok()) return Result<std::vector<UiHubRow>>::failure(found.status);
 
@@ -405,11 +406,14 @@ Result<std::vector<UiHubRow>> hub_search_hf(HttpTransport& transport, const std:
 }
 
 Result<std::vector<UiHubRow>> hub_search_civitai(HttpTransport& transport, const std::string& endpoint,
-                                                 const std::string& token, const std::string& query, int limit) {
+                                                 const std::string& token, const std::string& query, int limit,
+                                                 const std::string& types, bool include_nsfw) {
     CivitaiClient client(transport, endpoint, token);
     CivitaiFilters f;
     f.query = query;
     f.limit = limit;
+    f.types = types;
+    f.include_nsfw = include_nsfw;
     auto found = client.search(f);
     if (!found.ok()) return Result<std::vector<UiHubRow>>::failure(found.status);
 

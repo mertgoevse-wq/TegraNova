@@ -51,6 +51,8 @@ struct Settings {
     std::string persona = "agent";
     bool show_thinking = false;
     bool use_builtin_keyboard = true;
+    bool allow_unfiltered_hub = false;
+    std::string autotune_summary;
 
     Json extra = Json::object();
 
@@ -69,6 +71,9 @@ struct Credentials {
     std::string civitai_token;
     std::string api_token;  // bearer token for the local API; generated on first enable
     std::string gemini_api_key;
+    std::string github_token;
+    std::string github_repo = "mertgoevse-wq/TegraNova";
+    std::string github_branch = "main";
     Json cloud_keys = Json::object();  // provider ID to API key
     Json mcp_tokens = Json::object();  // MCP server ID to bearer token / key
     bool hf_token_set() const { return !hf_token.empty(); }

@@ -111,6 +111,15 @@ private:
     ApiExchange handle_rag_query(const std::string& body);
     ApiExchange handle_workflows_list();
     ApiExchange handle_workflows_run(const std::string& body);
+    ApiExchange handle_openapi_spec();
+    ApiExchange handle_dev_inspect();
+    ApiExchange handle_dev_diagnose();
+    ApiExchange handle_dev_autotune();
+    ApiExchange handle_dev_logs();
+    ApiExchange handle_dev_patch(const std::string& body);
+    ApiExchange handle_dev_github_sync(const std::string& body);
+    ApiExchange handle_chats_list();
+    ApiExchange handle_chats_delete(const std::string& id);
 
     ApiConfig config_;
     ApiDependencies deps_;

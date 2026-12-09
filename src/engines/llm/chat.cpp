@@ -167,6 +167,57 @@ Status ChatArchive::save(const ChatSession& chat) const {
     return save_archive_file(fs::join(dir_, "active.txt"), file);
 }
 
+Status ChatArchive::remove(const std::string& id_or_file) const {
+    std::string file = id_or_file;
+    if (file.size() < 5 || file.compare(file.size() - 5, 5, ".json") != 0) file += ".json";
+    if (!chat_file(file)) return Status::error(Code::InvalidArgument, "Invalid chat archive identifier");
+    const std::string path = fs::join(dir_, file);
+    const std::string bak = path + ".bak";
+    if (!fs::exists(path) && !fs::exists(bak)) {
+        return Status::error(Code::NotFound, "Archived chat not found: " + file);
+    }
+    if (fs::exists(path)) {
+        const auto rm = fs::remove_file(path);
+        if (!rm.ok()) return rm;
+    }
+    if (fs::exists(bak)) {
+        const auto rm = fs::remove_file(bak);
+        if (!rm.ok()) return rm;
+    }
+    const std::string active_path = fs::join(dir_, "active.txt");
+    const auto active = fs::read_file(fs::exists(active_path) ? active_path : active_path + ".bak");
+    if (active.ok() && *active == file) {
+        const auto remaining = list();
+        if (remaining.ok() && !remaining->empty()) {
+            const auto st = save_archive_file(active_path, remaining->front());
+            if (!st.ok()) return st;
+        } else {
+            if (fs::exists(active_path)) fs::remove_file(active_path);
+            if (fs::exists(active_path + ".bak")) fs::remove_file(active_path + ".bak");
+        }
+    }
+    return Status::success();
+}
+
+Result<std::vector<ChatSummary>> ChatArchive::summaries() const {
+    auto files = list();
+    if (!files.ok()) return Result<std::vector<ChatSummary>>::failure(files.status);
+    std::vector<ChatSummary> out;
+    for (const auto& file : *files) {
+        auto chat = open(file);
+        if (!chat.ok()) continue;
+        ChatSummary s;
+        s.file = file;
+        s.id = chat->id();
+        s.title = chat->title();
+        s.model_path = chat->model_path();
+        s.updated_at = chat->updated_at_;
+        s.message_count = chat->history().size();
+        out.push_back(std::move(s));
+    }
+    return Result<std::vector<ChatSummary>>::success(std::move(out));
+}
+
 Result<ChatSession> ChatArchive::restore() const {
     const auto active_path = fs::join(dir_, "active.txt");
     const auto active = fs::read_file(fs::exists(active_path) ? active_path : active_path + ".bak");

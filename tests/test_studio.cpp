@@ -47,7 +47,8 @@ TEST_CASE(studio_hosted_routes_only_include_supported_cloud_providers) {
     CHECK_EQ(std::string(studio_cloud_provider(0).id), std::string("kilo"));
     CHECK_EQ(std::string(studio_cloud_provider(1).id), std::string("nim"));
     CHECK_EQ(std::string(studio_cloud_provider(4).id), std::string("openrouter"));
-    CHECK_EQ(std::string(studio_cloud_provider(5).id), std::string("kilo"));
+    CHECK_EQ(std::string(studio_cloud_provider(5).id), std::string("openai"));
+    CHECK_EQ(std::string(studio_cloud_provider(6).id), std::string("kilo"));
 }
 
 TEST_CASE(nano_banana_rejects_bad_base64_and_keeps_key_out_of_url) {

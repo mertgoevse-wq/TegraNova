@@ -12,7 +12,10 @@ extern "C" {
 }
 #endif
 
+#include "tn/autotuner.hpp"
 #include "tn/chat.hpp"
+#include "tn/dev_agent.hpp"
+#include "tn/diag.hpp"
 #include "tn/fs.hpp"
 #include "tn/log.hpp"
 #include "tn/memory_store.hpp"
@@ -370,6 +373,7 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
         return ex;
     }
     if (method == "GET" && (path == "/ui" || path == "/ui/")) return handle_web_ui();
+    if (method == "GET" && path == "/openapi.json") return handle_openapi_spec();
     if (config_.require_token) {
         std::string provided;
         for (const auto& kv : headers) {
@@ -400,15 +404,26 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
     if (method == "POST" && path == "/api/rag/query") return handle_rag_query(body);
     if (method == "GET" && path == "/api/workflows") return handle_workflows_list();
     if (method == "POST" && path == "/api/workflows/run") return handle_workflows_run(body);
+    if (method == "GET" && path == "/api/dev/inspect") return handle_dev_inspect();
+    if (method == "POST" && path == "/api/dev/diagnose") return handle_dev_diagnose();
+    if (method == "POST" && path == "/api/dev/autotune") return handle_dev_autotune();
+    if (method == "GET" && path == "/api/dev/logs") return handle_dev_logs();
+    if (method == "POST" && path == "/api/dev/patch") return handle_dev_patch(body);
+    if (method == "POST" && path == "/api/dev/github-sync") return handle_dev_github_sync(body);
+    if (method == "GET" && path == "/api/chats") return handle_chats_list();
+    if (method == "DELETE" && path.rfind("/api/chats/", 0) == 0) return handle_chats_delete(path.substr(11));
     if (method == "GET" && path == "/") {
         Json root = Json::object();
         root["name"] = "TegraNova AI Studio";
         root["version"] = kVersionString;
         root["web_companion"] = "/ui";
+        root["openapi_schema"] = "/openapi.json";
         root["ollama_compatible_endpoints"] =
             Json::array({"/api/tags", "/api/show", "/api/generate", "/api/chat", "/api/ps", "/api/version"});
-        root["studio_endpoints"] = Json::array({"/ui", "/api/tools", "/api/tools/run", "/api/rag/reindex",
-                                                "/api/rag/query", "/api/workflows", "/api/workflows/run"});
+        root["studio_endpoints"] = Json::array(
+            {"/ui", "/openapi.json", "/api/tools", "/api/tools/run", "/api/rag/reindex", "/api/rag/query",
+             "/api/workflows", "/api/workflows/run", "/api/dev/inspect", "/api/dev/diagnose", "/api/dev/autotune",
+             "/api/dev/logs", "/api/dev/patch", "/api/dev/github-sync", "/api/chats"});
         ex.body = root.dump();
         return ex;
     }
@@ -983,7 +998,7 @@ main{max-width:1080px;margin:0 auto;padding:18px}.tabs{display:flex;gap:8px;marg
 </style></head><body><header><div class="brand"><b>TegraNova</b> AI Studio &mdash; Web Companion</div>
 <div class="tok"><input id="tok" type="password" placeholder="Bearer token" size="22"><button onclick="saveTok()">Connect</button><span id="st" class="muted">Offline</span></div></header>
 <main><div class="tabs"><button class="tab sec act" onclick="showTab('rag',this)">Knowledge RAG</button><button class="tab sec" onclick="showTab('wf',this)">Workflows</button>
-<button class="tab sec" onclick="showTab('tools',this)">Tools</button><button class="tab sec" onclick="showTab('chat',this)">Local Chat</button></div>
+<button class="tab sec" onclick="showTab('tools',this)">Tools</button><button class="tab sec" onclick="showTab('chat',this)">Local Chat</button><button class="tab sec" onclick="showTab('dev',this)">Dev / ChatGPT / AutoTune</button></div>
 <section id="rag" class="grid"><div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
 <strong>BM25 Workspace &amp; PDF Search</strong><button class="sec" onclick="ragReindex()">Reindex Switch</button></div>
 <div style="display:flex;gap:8px;margin-bottom:10px"><input id="rq" style="flex:1" placeholder="Search workspace, PDFs, artifacts..." value="TegraNova"><button onclick="ragQuery()">Query</button></div>
@@ -996,16 +1011,28 @@ main{max-width:1080px;margin:0 auto;padding:18px}.tabs{display:flex;gap:8px;marg
 <textarea id="targs" rows="6" style="width:100%">{"expression":"(6 * 7) + 100"}</textarea><pre id="tout" class="mono" style="margin-top:10px">Output appears here.</pre></div></section>
 <section id="chat" class="card hide"><strong>Direct Model Chat (/api/chat)</strong><div style="display:flex;gap:8px;margin:10px 0">
 <input id="cmsg" style="flex:1" placeholder="Ask local GGUF model..."><button onclick="sendChat()">Send</button></div><pre id="cout" class="mono">Load a GGUF model on Switch first to chat via LAN API.</pre></section>
+<section id="dev" class="grid hide"><div class="card"><strong>ChatGPT Action &amp; Switch Self-Tuning</strong>
+<div class="muted" style="margin:6px 0">Import <code>/openapi.json</code> into ChatGPT Custom GPT Actions or Developer Mode with your Bearer token.</div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+<button onclick="devCall('/api/dev/inspect','GET')">Inspect Hardware</button>
+<button onclick="devCall('/api/dev/autotune','POST')">Run Auto-Tuner</button>
+<button class="sec" onclick="devCall('/api/dev/diagnose','POST')">Save Diagnostics</button>
+<button class="sec" onclick="loadChats()">Refresh Chats</button></div>
+<div id="clist" style="margin-top:8px"></div></div>
+<div class="card"><strong>Dev &amp; Auto-Tuner Telemetry</strong><pre id="dout" class="mono">Run Inspect Hardware or Auto-Tuner.</pre></div></section>
 </main>)HTML"
         R"HTML(<script>
 const $=id=>document.getElementById(id);$('tok').value=localStorage.getItem('tn_tok')||'';
 function hdr(){const t=$('tok').value.trim();return t?{'Authorization':'Bearer '+t,'Content-Type':'application/json'}:{'Content-Type':'application/json'};}
 async function api(p,opt={}){const r=await fetch(p,{headers:hdr(),...opt});const tx=await r.text();let j={};try{j=JSON.parse(tx)}catch{j={raw:tx}}return{status:r.status,ok:r.ok,data:j};}
 function saveTok(){localStorage.setItem('tn_tok',$('tok').value.trim());boot();}
-function showTab(id,el){['rag','wf','tools','chat'].forEach(t=>$(t).classList.toggle('hide',t!==id));document.querySelectorAll('.tab').forEach(b=>b.classList.remove('act'));el.classList.add('act');}
+function showTab(id,el){['rag','wf','tools','chat','dev'].forEach(t=>$(t).classList.toggle('hide',t!==id));document.querySelectorAll('.tab').forEach(b=>b.classList.remove('act'));el.classList.add('act');}
 async function boot(){const v=await api('/api/version');$('st').textContent=v.ok?('Connected v'+(v.data.version||'?')):'HTTP '+v.status;
 const w=await api('/api/workflows');if(w.ok&&w.data.workflows){$('wlist').innerHTML=w.data.workflows.map(x=>`<div class="item" onclick="$('wid').value='${x.id}'"><b>${x.id}</b> <span class="muted">(${x.steps} steps)</span><div class="muted">${x.description||''}</div></div>`).join('');}
 const tl=await api('/api/tools');if(tl.ok&&tl.data.tools){$('tlist').innerHTML=tl.data.tools.map(x=>`<div class="item" onclick="$('tname').value='${x.name}'"><b>${x.name}</b><div class="muted">${x.description||''}</div></div>`).join('');}}
+async function devCall(p,m){const r=await api(p,{method:m,body:m==='POST'?'{}':undefined});$('dout').textContent=JSON.stringify(r.data,null,2);}
+async function loadChats(){const r=await api('/api/chats');if(r.ok&&r.data.chats){$('clist').innerHTML=r.data.chats.map(c=>`<div class="item" style="display:flex;justify-content:space-between;align-items:center"><span><b>${c.title}</b> <span class="muted">(${c.scope}, ${c.messages} msgs)</span></span><button class="sec" onclick="delChat('${c.id}')">Delete</button></div>`).join('');}}
+async function delChat(id){await api('/api/chats/'+encodeURIComponent(id),{method:'DELETE'});loadChats();}
 async function ragReindex(){const r=await api('/api/rag/reindex',{method:'POST',body:'{}'});$('rctx').textContent=JSON.stringify(r.data,null,2);}
 async function ragQuery(){const r=await api('/api/rag/query',{method:'POST',body:JSON.stringify({query:$('rq').value,top_k:4})});
 $('rctx').textContent=r.data.context||JSON.stringify(r.data,null,2);
@@ -1211,6 +1238,219 @@ ApiExchange ApiServer::handle_workflows_run(const std::string& body) {
     out["created_files"] = std::move(files);
     out["steps"] = std::move(steps);
     if (!rr.ok) ex.status = 400;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_openapi_spec() {
+    ApiExchange ex;
+    Json spec = Json::object();
+    spec["openapi"] = "3.1.0";
+    Json info = Json::object();
+    info["title"] = "TegraNova Switch Dev & AI Bridge";
+    info["version"] = kVersionString;
+    info["description"] = "Direct ChatGPT Custom GPT / MCP Action bridge to Nintendo Switch V1 hardware, logs, AutoTuner, sandbox patching, and GitHub sync.";
+    spec["info"] = std::move(info);
+
+    Json paths = Json::object();
+    auto add_op = [&](const char* path, const char* method, const char* op_id, const char* summary) {
+        if (!paths.contains(path)) paths[path] = Json::object();
+        Json op = Json::object();
+        op["operationId"] = op_id;
+        op["summary"] = summary;
+        Json resp = Json::object();
+        Json ok = Json::object();
+        ok["description"] = "JSON response";
+        resp["200"] = std::move(ok);
+        op["responses"] = std::move(resp);
+        paths[path][method] = std::move(op);
+    };
+    add_op("/api/dev/inspect", "get", "inspectHardware", "Inspect Switch CPU, GPU, RAM, storage, settings, AutoTuner state, and installed assets.");
+    add_op("/api/dev/diagnose", "post", "runDiagnostics", "Run full hardware/software diagnostics and save report.json.");
+    add_op("/api/dev/autotune", "post", "runAutoTune", "Benchmark CPU thread scaling, tune KV cache & Hybrid+Stream settings, and persist.");
+    add_op("/api/dev/logs", "get", "readLogs", "Read recent Switch log lines with secrets redacted.");
+    add_op("/api/dev/patch", "post", "patchWorkspaceFile", "Apply a search-and-replace patch to a workspace source file.");
+    add_op("/api/dev/github-sync", "post", "githubSyncFile", "Commit and push a file/patch to GitHub REST API (triggers NRO CI rebuild).");
+    add_op("/api/tools", "get", "listTools", "List all available built-in and MCP tools.");
+    add_op("/api/tools/run", "post", "runTool", "Execute any sandboxed TegraNova tool by name.");
+    add_op("/api/rag/query", "post", "queryRag", "Query offline BM25 index across workspace, docs, and chats.");
+    add_op("/api/workflows/run", "post", "runWorkflow", "Execute an offline multi-step workflow.");
+    add_op("/api/chats", "get", "listChats", "List persistent local and Cloud/ChatGPT chats.");
+    add_op("/api/chats/{id}", "delete", "deleteChat", "Explicitly delete a persisted chat archive by ID.");
+    add_op("/api/chat", "post", "localChat", "Send a prompt to the loaded local GGUF engine.");
+    spec["paths"] = std::move(paths);
+
+    Json bearer = Json::object();
+    bearer["type"] = "http";
+    bearer["scheme"] = "bearer";
+    Json schemes = Json::object();
+    schemes["bearerAuth"] = std::move(bearer);
+    Json comps = Json::object();
+    comps["securitySchemes"] = std::move(schemes);
+    spec["components"] = std::move(comps);
+    ex.body = spec.dump(2);
+    return ex;
+}
+
+ApiExchange ApiServer::handle_dev_inspect() {
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    auto res = dev_hardware_inspect(paths);
+    ApiExchange ex;
+    if (!res.ok()) {
+        ex.status = 500;
+        ex.body = error_body(res.status.message, 500).dump();
+        return ex;
+    }
+    ex.body = res->dump(2);
+    return ex;
+}
+
+ApiExchange ApiServer::handle_dev_diagnose() {
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    auto platform = create_platform();
+    const HardwareProfile hw = platform->detect();
+    const DiagReport rep = collect_diagnostics(hw, "tegranova-api");
+    const std::string out_path = fs::join(paths.diagnostics, "report.json");
+    rep.write(out_path);
+    ApiExchange ex;
+    Json out = rep.to_json();
+    out["saved_path"] = out_path;
+    ex.body = out.dump(2);
+    return ex;
+}
+
+ApiExchange ApiServer::handle_dev_autotune() {
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    auto platform = create_platform();
+    const HardwareProfile hw = platform->detect();
+    Settings settings;
+    settings.load(fs::join(paths.config, "settings.json"));
+    auto res = AutoTuner::run(paths, hw, settings);
+    ApiExchange ex;
+    if (!res.ok()) {
+        ex.status = 500;
+        ex.body = error_body(res.status.message, 500).dump();
+        return ex;
+    }
+    AutoTuner::apply(settings, *res);
+    settings.save(fs::join(paths.config, "settings.json"));
+    ex.body = res->to_json().dump(2);
+    return ex;
+}
+
+ApiExchange ApiServer::handle_dev_logs() {
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    auto res = dev_read_logs(paths, 120);
+    ApiExchange ex;
+    Json out = Json::object();
+    out["ok"] = res.ok();
+    out["logs"] = res.ok() ? *res : res.status.message;
+    ex.body = out.dump(2);
+    return ex;
+}
+
+ApiExchange ApiServer::handle_dev_patch(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok() || !parsed->is_object()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    const std::string path = (*parsed)["path"].as_string("");
+    const std::string find_s = (*parsed)["find"].as_string("");
+    const std::string rep_s = (*parsed)["replace"].as_string("");
+    auto res = dev_workspace_patch(paths, path, find_s, rep_s);
+    if (!res.ok()) {
+        ex.status = 400;
+        ex.body = error_body(res.status.message, 400).dump();
+        return ex;
+    }
+    Json out = Json::object();
+    out["ok"] = true;
+    out["message"] = *res;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_dev_github_sync(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok() || !parsed->is_object()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    Credentials creds;
+    creds.load(fs::join(paths.config, "credentials.json"));
+    auto http = make_http_transport();
+    const std::string repo = (*parsed)["repo"].as_string("").empty() ? creds.github_repo : (*parsed)["repo"].as_string("");
+    const std::string branch = (*parsed)["branch"].as_string("").empty() ? creds.github_branch : (*parsed)["branch"].as_string("");
+    const std::string repo_path = (*parsed)["repo_path"].as_string("");
+    const std::string content = (*parsed)["content"].as_string("");
+    const std::string msg = (*parsed)["commit_message"].as_string("tegranova: sync via api");
+    auto res = dev_github_upload(*http, creds.github_token, repo, branch, repo_path, content, msg);
+    if (!res.ok()) {
+        ex.status = res.status.code == Code::Auth ? 401 : 400;
+        ex.body = error_body(res.status.message, ex.status).dump();
+        return ex;
+    }
+    Json out = Json::object();
+    out["ok"] = true;
+    out["repo"] = res->repo;
+    out["path"] = res->path;
+    out["branch"] = res->branch;
+    out["commit_sha"] = res->commit_sha;
+    out["html_url"] = res->html_url;
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_chats_list() {
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    Json arr = Json::array();
+    auto append_scope = [&](const std::string& dir, const char* scope) {
+        ChatArchive arc(dir);
+        auto sums = arc.summaries();
+        if (!sums.ok()) return;
+        for (const auto& s : *sums) {
+            Json cj = Json::object();
+            cj["id"] = s.id;
+            cj["file"] = s.file;
+            cj["title"] = s.title;
+            cj["model"] = s.model_path;
+            cj["updated_at"] = s.updated_at;
+            cj["messages"] = static_cast<uint64_t>(s.message_count);
+            cj["scope"] = scope;
+            arr.push_back(std::move(cj));
+        }
+    };
+    append_scope(paths.chats, "local");
+    append_scope(fs::join(paths.chats, "cloud"), "cloud");
+    ApiExchange ex;
+    Json out = Json::object();
+    out["chats"] = std::move(arr);
+    ex.body = out.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_chats_delete(const std::string& id) {
+    const Paths paths = deps_.paths ? *deps_.paths : Paths::from_root(!config_.data_root.empty() ? fs::dirname(config_.data_root) : "data");
+    Status st = ChatArchive(paths.chats).remove(id);
+    if (st.code == Code::NotFound) {
+        st = ChatArchive(fs::join(paths.chats, "cloud")).remove(id);
+    }
+    ApiExchange ex;
+    if (!st.ok()) {
+        ex.status = st.code == Code::NotFound ? 404 : 400;
+        ex.body = error_body(st.message, ex.status).dump();
+        return ex;
+    }
+    Json out = Json::object();
+    out["ok"] = true;
+    out["deleted"] = id;
     ex.body = out.dump();
     return ex;
 }
