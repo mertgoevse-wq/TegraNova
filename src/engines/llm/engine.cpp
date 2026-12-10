@@ -1614,6 +1614,8 @@ int32_t Engine::select_token(const GenerationParams& params, const std::vector<i
 
 Result<GenerationStats> Engine::generate_ids(const std::vector<int32_t>& prompt, const GenerationParams& params,
                                              const TokenCallback& on_token, const CancelFn& should_cancel) {
+    // One KV cache and one streaming buffer: only one completion may run.
+    std::lock_guard<std::mutex> lock(generate_mutex_);
     GenerationStats stats;
     stats.peak_memory_bytes = memory_bytes();
     if (prompt.empty()) return Result<GenerationStats>::failure(Code::InvalidArgument, "empty prompt");

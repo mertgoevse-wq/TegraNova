@@ -42,6 +42,27 @@ extern "C" {
 namespace tn {
 namespace {
 
+// The engine bound to the request that the current thread is serving. Each
+// request runs on its own thread, so the binding is thread local. The shared
+// owner is kept for the duration of the request, so a model reload on the UI
+// thread cannot pull the weights out from under a running completion.
+std::shared_ptr<Engine>& active_engine_ref() {
+    static thread_local std::shared_ptr<Engine> engine;
+    return engine;
+}
+
+// Raw fallback for owners that only have an Engine* (the host tests and the
+// CLI). The pointer is captured under the engine mutex at request start.
+Engine*& active_engine_raw() {
+    static thread_local Engine* engine = nullptr;
+    return engine;
+}
+
+Engine* active_engine() {
+    if (auto& shared = active_engine_ref()) return shared.get();
+    return active_engine_raw();
+}
+
 constexpr size_t kMaxBody = 8u * 1024 * 1024;
 
 Json error_body(const std::string& message, int status) {
@@ -217,8 +238,17 @@ Status ApiServer::start() {
     }
     listen_fd_ = static_cast<int>(fd);
     running_.store(true);
-    // Console builds never start a thread: the UI loop drives poll() instead.
-    if (!config_.poll_driven) accept_thread_ = std::thread([this, listen_fd = listen_fd_] { accept_loop(listen_fd); });
+    // The accept loop runs on a platform thread unless the owner drives it
+    // from its own loop (poll_driven). On the console this keeps the UI
+    // responsive while a phone or laptop talks to the API.
+    if (!config_.poll_driven) {
+        if (!accept_thread_.start([this, listen_fd = listen_fd_] { accept_loop(listen_fd); })) {
+            // No thread available: fall back to the poll-driven mode so the
+            // server is still usable.
+            config_.poll_driven = true;
+            TN_WARN("api", "could not start the accept thread, falling back to poll-driven mode");
+        }
+    }
     TN_INFO("api", "listening on %s:%u (token %s)", config_.lan ? "0.0.0.0" : "127.0.0.1", port_,
             config_.require_token ? "required" : "not required");
     return Status::success();
@@ -228,11 +258,11 @@ void ApiServer::stop() {
     // Order matters: the accept loop notices stop_ within kAcceptPollMs, so the
     // join is bounded and the listener is only closed once nothing reads it.
     stop_.store(true);
-    if (accept_thread_.joinable()) accept_thread_.join();
+    accept_thread_.join();
     {
         std::lock_guard<std::mutex> lock(workers_mutex_);
         for (auto& t : workers_)
-            if (t.joinable()) t.join();
+            if (t) t->join();
         workers_.clear();
     }
     if (listen_fd_ >= 0) {
@@ -245,7 +275,15 @@ void ApiServer::stop() {
 void ApiServer::set_engine(Engine* engine) {
     std::lock_guard<std::mutex> lock(engine_mutex_);
     deps_.engine = engine;
+    engine_shared_.reset();
     config_.model_name = engine ? fs::basename(engine->info().path) : "none";
+}
+
+void ApiServer::set_engine_shared(std::shared_ptr<Engine> engine) {
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    engine_shared_ = std::move(engine);
+    deps_.engine = engine_shared_.get();
+    config_.model_name = deps_.engine ? fs::basename(deps_.engine->info().path) : "none";
 }
 
 bool ApiServer::poll(int timeout_ms) {
@@ -271,8 +309,17 @@ void ApiServer::accept_loop(int listen_fd) {
         if (client == kInvalidSocket) continue;
         set_recv_timeout(client, kRecvTimeoutMs);
         const std::string peer_ip = peer_address(peer);
+        auto worker = std::make_unique<BackgroundThread>();
+        worker->set_name("api-worker");
+        const bool started = worker->start([this, client, peer_ip] { serve_connection(static_cast<int>(client), peer_ip); });
         std::lock_guard<std::mutex> lock(workers_mutex_);
-        workers_.emplace_back([this, client, peer_ip] { serve_connection(static_cast<int>(client), peer_ip); });
+        if (started) {
+            workers_.push_back(std::move(worker));
+        } else {
+            // No worker thread available: serve inline so the request is not
+            // silently dropped.
+            serve_connection(static_cast<int>(client), peer_ip);
+        }
     }
 }
 
@@ -370,6 +417,21 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
                              const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
                              bool is_loopback) {
     ApiExchange ex;
+    // Bind the engine for the duration of this request. When the owner used
+    // set_engine_shared, the shared owner keeps the weights alive even if the
+    // UI thread swaps the model mid-request.
+    {
+        std::lock_guard<std::mutex> lock(engine_mutex_);
+        active_engine_ref() = engine_shared_;
+        if (!active_engine_ref()) active_engine_ref() = deps_.engine_ref;
+        active_engine_raw() = active_engine_ref() ? nullptr : deps_.engine;
+    }
+    struct EngineUnpin {
+        ~EngineUnpin() {
+            active_engine_ref().reset();
+            active_engine_raw() = nullptr;
+        }
+    } engine_unpin;
     if (!is_loopback && !config_.lan) {
         ex.status = 403;
         ex.body = error_body("LAN access is disabled (loopback only)", 403).dump();
@@ -461,8 +523,8 @@ ApiExchange ApiServer::handle_version() {
 ApiExchange ApiServer::handle_tags() {
     ApiExchange ex;
     Json arr = Json::array();
-    if (deps_.engine) {
-        const ModelInfo& info = deps_.engine->info();
+    if (active_engine()) {
+        const ModelInfo& info = active_engine()->info();
         Json m = Json::object();
         m["name"] = config_.model_name;
         m["model"] = config_.model_name;
@@ -485,11 +547,11 @@ ApiExchange ApiServer::handle_tags() {
 ApiExchange ApiServer::handle_ps() {
     ApiExchange ex;
     Json arr = Json::array();
-    if (deps_.engine) {
+    if (active_engine()) {
         Json m = Json::object();
         m["name"] = config_.model_name;
         m["model"] = config_.model_name;
-        m["size"] = deps_.engine->memory_bytes();
+        m["size"] = active_engine()->memory_bytes();
         m["digest"] = "";
         m["details"] = Json::object();
         m["expires_at"] = "never (process lifetime)";
@@ -509,16 +571,16 @@ ApiExchange ApiServer::handle_show(const std::string& body) {
         ex.body = error_body("invalid JSON body", 400).dump();
         return ex;
     }
-    if (!deps_.engine) {
+    if (!active_engine()) {
         ex.status = 503;
         ex.body = error_body("no model loaded", 503).dump();
         return ex;
     }
-    const ModelInfo& info = deps_.engine->info();
+    const ModelInfo& info = active_engine()->info();
     Json j = Json::object();
     j["modelfile"] = "# TegraNova: model loaded directly from GGUF\nFROM " + info.path;
     j["parameters"] = "temperature 0.7\ntop_k 40\ntop_p 0.95";
-    j["template"] = deps_.engine->tokenizer().chat_template_source();
+    j["template"] = active_engine()->tokenizer().chat_template_source();
     Json details = Json::object();
     details["format"] = "gguf";
     details["family"] = info.arch;
@@ -539,7 +601,7 @@ ApiExchange ApiServer::handle_generate(const std::string& body) {
         ex.body = error_body("invalid JSON body", 400).dump();
         return ex;
     }
-    if (!deps_.engine) {
+    if (!active_engine()) {
         ex.status = 503;
         ex.body = error_body("no model loaded", 503).dump();
         return ex;
@@ -555,15 +617,15 @@ ApiExchange ApiServer::handle_generate(const std::string& body) {
     GenerationParams params = params_from_json(req["options"], GenerationParams{});
     if (params.max_tokens <= 0) params.max_tokens = 128;
     if (!req["system"].as_string("").empty()) {
-        prompt = deps_.engine->chat_template().format({{"system", req["system"].as_string("")}, {"user", prompt}});
+        prompt = active_engine()->chat_template().format({{"system", req["system"].as_string("")}, {"user", prompt}});
     }
-    std::lock_guard<std::mutex> lock(engine_mutex_);
+    std::lock_guard<std::mutex> lock(generation_mutex_);
     if (stream) {
         ex.stream = true;
         ex.content_type = "application/x-ndjson";
         std::vector<std::string> chunks;
         const std::string model = config_.model_name;
-        auto stats = deps_.engine->generate_text(
+        auto stats = active_engine()->generate_text(
             prompt, params,
             [&](int32_t, const std::string& piece) {
                 Json line = Json::object();
@@ -594,7 +656,7 @@ ApiExchange ApiServer::handle_generate(const std::string& body) {
         return ex;
     }
     std::string text;
-    auto stats = deps_.engine->generate_text(
+    auto stats = active_engine()->generate_text(
         prompt, params,
         [&](int32_t, const std::string& piece) {
             text += piece;
@@ -625,7 +687,7 @@ ApiExchange ApiServer::handle_chat(const std::string& body) {
         ex.body = error_body("messages[] is required", 400).dump();
         return ex;
     }
-    if (!deps_.engine) {
+    if (!active_engine()) {
         ex.status = 503;
         ex.body = error_body("no model loaded", 503).dump();
         return ex;
@@ -635,18 +697,18 @@ ApiExchange ApiServer::handle_chat(const std::string& body) {
     for (size_t i = 0; i < arr.size(); ++i) {
         messages.push_back(ChatMessage{arr[i]["role"].as_string("user"), arr[i]["content"].as_string("")});
     }
-    const std::string prompt = deps_.engine->chat_template().format(messages);
+    const std::string prompt = active_engine()->chat_template().format(messages);
     const bool stream = (*parsed)["stream"].as_bool(true);
     GenerationParams params = params_from_json((*parsed)["options"], GenerationParams{});
     if (params.max_tokens <= 0) params.max_tokens = 256;
-    std::lock_guard<std::mutex> lock(engine_mutex_);
+    std::lock_guard<std::mutex> lock(generation_mutex_);
     if (stream) {
         ex.stream = true;
         ex.content_type = "application/x-ndjson";
         std::vector<std::string> chunks;
         const std::string model = config_.model_name;
         std::string emitted;
-        auto stats = deps_.engine->generate_text(
+        auto stats = active_engine()->generate_text(
             prompt, params,
             [&](int32_t, const std::string& piece) {
                 emitted += piece;
@@ -682,7 +744,7 @@ ApiExchange ApiServer::handle_chat(const std::string& body) {
         return ex;
     }
     std::string text;
-    auto stats = deps_.engine->generate_text(
+    auto stats = active_engine()->generate_text(
         prompt, params,
         [&](int32_t, const std::string& piece) {
             text += piece;
@@ -839,12 +901,12 @@ ApiExchange ApiServer::handle_delete(const std::string& body) {
     }
     std::string name = (*parsed)["model"].as_string("");
     if (name.empty()) name = (*parsed)["name"].as_string("");
-    if (name.empty() || !deps_.engine) {
+    if (name.empty() || !active_engine()) {
         ex.status = 400;
         ex.body = error_body("model is required", 400).dump();
         return ex;
     }
-    const std::string target = deps_.engine->info().path;
+    const std::string target = active_engine()->info().path;
     const std::string base = fs::basename(target);
     // Never delete a file the caller did not name: the loaded engine is the only
     // model this endpoint may remove.
@@ -880,7 +942,7 @@ ApiExchange ApiServer::handle_openai_models() {
     Json j = Json::object();
     j["object"] = "list";
     Json data = Json::array();
-    if (deps_.engine) {
+    if (active_engine()) {
         Json m = Json::object();
         m["id"] = config_.model_name;
         m["object"] = "model";
@@ -901,7 +963,7 @@ ApiExchange ApiServer::handle_openai_chat(const std::string& body) {
         ex.body = error_body("messages[] is required", 400).dump();
         return ex;
     }
-    if (!deps_.engine) {
+    if (!active_engine()) {
         ex.status = 503;
         ex.body = error_body("no model loaded", 503).dump();
         return ex;
@@ -911,15 +973,15 @@ ApiExchange ApiServer::handle_openai_chat(const std::string& body) {
         messages.push_back(ChatMessage{(*parsed)["messages"][i]["role"].as_string("user"),
                                        (*parsed)["messages"][i]["content"].as_string("")});
     }
-    const std::string prompt = deps_.engine->chat_template().format(messages);
+    const std::string prompt = active_engine()->chat_template().format(messages);
     GenerationParams params = params_from_json((*parsed)["options"], GenerationParams{});
     if ((*parsed)["max_tokens"].is_number()) params.max_tokens = static_cast<int32_t>((*parsed)["max_tokens"].as_int(128));
     if ((*parsed)["temperature"].is_number()) params.temperature = static_cast<float>((*parsed)["temperature"].as_double(0.7));
     const bool stream = (*parsed)["stream"].as_bool(false);
-    std::lock_guard<std::mutex> lock(engine_mutex_);
+    std::lock_guard<std::mutex> lock(generation_mutex_);
     if (!stream) {
         std::string text;
-        auto stats = deps_.engine->generate_text(
+        auto stats = active_engine()->generate_text(
             prompt, params,
             [&](int32_t, const std::string& piece) {
                 text += piece;
@@ -954,7 +1016,7 @@ ApiExchange ApiServer::handle_openai_chat(const std::string& body) {
     }
     ex.stream = true;
     ex.content_type = "text/event-stream";
-    auto stats = deps_.engine->generate_text(
+    auto stats = active_engine()->generate_text(
         prompt, params,
         [&](int32_t, const std::string& piece) {
             Json j = Json::object();
@@ -1007,7 +1069,7 @@ ApiExchange ApiServer::handle_openai_completions(const std::string& body) {
         ex.body = error_body("invalid JSON body", 400).dump();
         return ex;
     }
-    if (!deps_.engine) {
+    if (!active_engine()) {
         ex.status = 503;
         ex.body = error_body("no model loaded", 503).dump();
         return ex;
@@ -1030,10 +1092,10 @@ ApiExchange ApiServer::handle_openai_completions(const std::string& body) {
     if ((*parsed)["temperature"].is_number()) params.temperature = static_cast<float>((*parsed)["temperature"].as_double(0.7));
     const bool stream = (*parsed)["stream"].as_bool(false);
 
-    std::lock_guard<std::mutex> lock(engine_mutex_);
+    std::lock_guard<std::mutex> lock(generation_mutex_);
     if (!stream) {
         std::string text;
-        auto stats = deps_.engine->generate_text(
+        auto stats = active_engine()->generate_text(
             prompt, params,
             [&](int32_t, const std::string& piece) {
                 text += piece;
@@ -1065,7 +1127,7 @@ ApiExchange ApiServer::handle_openai_completions(const std::string& body) {
     }
     ex.stream = true;
     ex.content_type = "text/event-stream";
-    auto stats = deps_.engine->generate_text(
+    auto stats = active_engine()->generate_text(
         prompt, params,
         [&](int32_t, const std::string& piece) {
             Json j = Json::object();
@@ -1143,14 +1205,14 @@ ApiExchange ApiServer::handle_anthropic_count_tokens(const std::string& body) {
         ex.body = error_body("messages[] is required", 400).dump();
         return ex;
     }
-    if (!deps_.engine) {
+    if (!active_engine()) {
         ex.status = 503;
         ex.body = error_body("no model loaded", 503).dump();
         return ex;
     }
     const auto messages = anthropic_messages_from_json(*parsed);
-    const std::string prompt = deps_.engine->chat_template().format(messages);
-    const uint32_t tokens = static_cast<uint32_t>(deps_.engine->tokenizer().encode(prompt).size());
+    const std::string prompt = active_engine()->chat_template().format(messages);
+    const uint32_t tokens = static_cast<uint32_t>(active_engine()->tokenizer().encode(prompt).size());
     Json j = Json::object();
     j["input_tokens"] = tokens;
     ex.body = j.dump();
@@ -1165,7 +1227,7 @@ ApiExchange ApiServer::handle_anthropic_messages(const std::string& body) {
         ex.body = error_body("messages[] is required", 400).dump();
         return ex;
     }
-    if (!deps_.engine) {
+    if (!active_engine()) {
         ex.status = 503;
         ex.body = error_body("no model loaded", 503).dump();
         return ex;
@@ -1176,7 +1238,7 @@ ApiExchange ApiServer::handle_anthropic_messages(const std::string& body) {
         ex.body = error_body("messages[] must not be empty", 400).dump();
         return ex;
     }
-    const std::string prompt = deps_.engine->chat_template().format(messages);
+    const std::string prompt = active_engine()->chat_template().format(messages);
     GenerationParams params = params_from_json((*parsed)["options"], GenerationParams{});
     if ((*parsed)["max_tokens"].is_number()) params.max_tokens = static_cast<int32_t>((*parsed)["max_tokens"].as_int(256));
     if ((*parsed)["temperature"].is_number()) params.temperature = static_cast<float>((*parsed)["temperature"].as_double(0.7));
@@ -1184,10 +1246,10 @@ ApiExchange ApiServer::handle_anthropic_messages(const std::string& body) {
     const bool stream = (*parsed)["stream"].as_bool(false);
     const std::string model = (*parsed)["model"].is_string() ? (*parsed)["model"].as_string() : config_.model_name;
 
-    std::lock_guard<std::mutex> lock(engine_mutex_);
+    std::lock_guard<std::mutex> lock(generation_mutex_);
     if (!stream) {
         std::string text;
-        auto stats = deps_.engine->generate_text(
+        auto stats = active_engine()->generate_text(
             prompt, params,
             [&](int32_t, const std::string& piece) {
                 text += piece;
@@ -1219,7 +1281,7 @@ ApiExchange ApiServer::handle_anthropic_messages(const std::string& body) {
     }
     ex.stream = true;
     ex.content_type = "text/event-stream";
-    auto stats = deps_.engine->generate_text(
+    auto stats = active_engine()->generate_text(
         prompt, params,
         [&](int32_t, const std::string& piece) {
             Json start = Json::object();

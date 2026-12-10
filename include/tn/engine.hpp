@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <map>
+#include <mutex>
 #include <random>
 #include <string>
 #include <vector>
@@ -285,6 +286,8 @@ private:
     uint32_t pos_ = 0;
     std::atomic<bool> cancel_{false};
     mutable std::mt19937_64 rng_{std::random_device{}()};
+    // Serialises generation: one KV cache, one streaming buffer.
+    mutable std::mutex generate_mutex_;
     bool bind_error_ = false;
     std::string bind_error_message_;
     uint32_t gpu_layers_ = 0;

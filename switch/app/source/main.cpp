@@ -68,7 +68,7 @@ bool g_fb_ready = false;
 bool g_frame_presented = false;
 PadState g_pad;
 Font g_font;
-std::unique_ptr<Engine> g_engine;
+std::shared_ptr<Engine> g_engine;
 UiState g_state;
 Screen g_screen = Screen::Dashboard;
 int g_selected_model = 0;
@@ -496,9 +496,13 @@ Status api_start(const Paths& paths, const Settings& settings) {
     config.require_token = settings.api_token_required;
     config.token = creds.api_token;
     config.data_root = paths.models;
-    config.poll_driven = true;
+    // The console runs the accept loop on a libnx thread so the UI stays
+    // responsive while a phone or laptop talks to the API. The engine is
+    // shared, so a model reload cannot free the weights under a request.
+    config.poll_driven = false;
     ApiDependencies deps;
     deps.engine = g_engine.get();
+    deps.engine_ref = g_engine;
     deps.paths = g_paths ? g_paths : &paths;
     deps.memory = &g_memory;
     auto server = std::make_unique<ApiServer>(config, deps);
@@ -547,7 +551,7 @@ void api_toggle_lan(const Paths& paths, Settings& settings) {
 // unload paths replace g_engine in several places.
 void api_service() {
     if (!g_api) return;
-    g_api->set_engine(g_engine.get());
+    g_api->set_engine_shared(g_engine);
     g_api->poll(0);
 }
 
@@ -748,10 +752,10 @@ void select_lora(const HardwareProfile& hw, const Paths& paths, const Settings& 
         g_state.notice_tone = "danger";
         opts.lora_path.clear();
         auto fallback = Engine::load(base, opts, &hw);
-        if (fallback.ok()) g_engine = std::move(*fallback);
+        if (fallback.ok()) g_engine = std::shared_ptr<Engine>(std::move(*fallback));
         return;
     }
-    g_engine = std::move(*loaded);
+    g_engine = std::shared_ptr<Engine>(std::move(*loaded));
     g_state.notice = opts.lora_path.empty() ? "Base model restored" : "Loaded " + g_engine->info().lora_name;
     g_state.notice_tone = "success";
 }
@@ -1243,7 +1247,7 @@ void load_model(Canvas& canvas, const HardwareProfile& hw, const Paths& paths, S
     bool passed = false;
     run_self_test(paths, want, **engine, settings.language, message, passed);
     if (!passed) return show_error(Status(Code::Unsupported, message));
-    g_engine = std::move(*engine);
+    g_engine = std::shared_ptr<Engine>(std::move(*engine));
     settings.last_model = g_engine->info().path;
     save_settings(settings, paths);
     pulse_rumble(false);

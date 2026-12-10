@@ -40,6 +40,8 @@
 #include "tn/plugin_installer.hpp"
 #include "tn/rag.hpp"
 #include "tn/safety.hpp"
+#include "tn/tnx.hpp"
+#include "tn/tnx_convert.hpp"
 #include "tn/workflows.hpp"
 #include "tn/platform.hpp"
 #include "tn/quant.hpp"
@@ -108,6 +110,9 @@ struct Args {
     std::string kv_quant = "fp32";
     std::string compute_mode;
     std::string target = "glsl";
+    int shard_mib = 2048;
+    std::string kind;
+    bool no_digest = false;
     bool stream_layers = false;
     uint32_t max_resident_layers = 0;
     double hybrid_split = 1.0;
@@ -178,6 +183,9 @@ bool parse_args(int argc, char** argv, int start, Args& a) {
         else if (s == "--end-image") a.end_image = a.next(i, argc, argv, ok);
         else if (s == "--kv-quant") a.kv_quant = a.next(i, argc, argv, ok);
         else if (s == "--int8-activations") a.int8_activations = true;
+        else if (s == "--shard-mib") a.shard_mib = std::atoi(a.next(i, argc, argv, ok).c_str());
+        else if (s == "--kind") a.kind = a.next(i, argc, argv, ok);
+        else if (s == "--no-digest") a.no_digest = true;
         else if (s == "--compute-mode") a.compute_mode = a.next(i, argc, argv, ok);
         else if (s == "--target") a.target = a.next(i, argc, argv, ok);
         else if (s == "--stream-layers") a.stream_layers = true;
@@ -337,11 +345,106 @@ int cmd_inspect(const Args& a) {
     return 0;
 }
 
-int cmd_run(const Args& a) {
-    if (a.model.empty()) {
-        std::fprintf(stderr, "error: --model is required\n");
-        return 2;
+// TNX container commands: pack a model into the unified container, inspect
+// it, and verify the payload digests.
+int cmd_tnx(const Args& a, const std::string& mode) {
+    if (mode == "pack" || mode == "convert") {
+        if (a.model.empty() || a.out.empty()) {
+            std::fprintf(stderr, "error: tnx pack --model FILE --out FILE.tnx [--shard-mib N] [--kind KIND]\n");
+            return 2;
+        }
+        tnx::ConvertOptions options;
+        options.source_path = a.model;
+        options.output_path = a.out;
+        options.shard_bytes = static_cast<uint64_t>(a.shard_mib > 0 ? a.shard_mib : 2048) * 1024 * 1024;
+        options.kind = tnx::model_kind_from_name(a.kind);
+        options.compute_digests = !a.no_digest;
+        auto report = tnx::convert_gguf(options);
+        if (!report.ok()) {
+            std::fprintf(stderr, "error: %s\n", report.status.message.c_str());
+            return 1;
+        }
+        Json j = Json::object();
+        j["manifest"] = a.out;
+        j["tensors"] = static_cast<uint64_t>(report->tensors);
+        j["shards"] = static_cast<uint64_t>(report->shards);
+        j["payload_bytes"] = report->payload_bytes;
+        j["layer_groups"] = static_cast<uint64_t>(report->layer_groups);
+        j["quantization"] = report->quantization;
+        j["architecture"] = report->architecture;
+        std::printf("%s\n", j.dump(2).c_str());
+        return 0;
     }
+    if (mode == "inspect") {
+        if (a.model.empty()) {
+            std::fprintf(stderr, "error: tnx inspect --model FILE.tnx\n");
+            return 2;
+        }
+        const tnx::InspectResult result = tnx::inspect(a.model);
+        if (!result.ok) {
+            std::fprintf(stderr, "error: %s\n", result.error.c_str());
+            return 1;
+        }
+        const tnx::Manifest& m = result.manifest;
+        Json j = Json::object();
+        j["kind"] = tnx::model_kind_name(m.kind);
+        j["name"] = m.name;
+        j["architecture"] = m.architecture;
+        j["quantization"] = m.quantization;
+        j["source_format"] = m.source_format;
+        j["source_model"] = m.source_model;
+        j["created_at"] = m.created_at;
+        j["total_payload_bytes"] = m.total_payload_bytes;
+        j["max_group"] = static_cast<uint64_t>(m.max_group);
+        j["tensor_count"] = static_cast<uint64_t>(m.tensors.size());
+        j["shard_count"] = static_cast<uint64_t>(m.shards.size());
+        Json shards = Json::array();
+        for (const auto& s : m.shards) {
+            Json sj = Json::object();
+            sj["file"] = s.file;
+            sj["bytes"] = s.bytes;
+            sj["sha256"] = s.sha256;
+            shards.push_back(sj);
+        }
+        j["shards"] = shards;
+        if (a.json) {
+            std::printf("%s\n", j.dump(2).c_str());
+        } else {
+            std::printf("kind:        %s\n", tnx::model_kind_name(m.kind));
+            std::printf("architecture: %s\n", m.architecture.c_str());
+            std::printf("quantization: %s\n", m.quantization.c_str());
+            std::printf("tensors:     %zu\n", m.tensors.size());
+            std::printf("shards:      %zu\n", m.shards.size());
+            std::printf("payload:     %.1f MiB\n", static_cast<double>(m.total_payload_bytes) / (1024.0 * 1024.0));
+            for (const auto& s : m.shards) {
+                std::printf("  %s  %.1f MiB\n", s.file.c_str(), static_cast<double>(s.bytes) / (1024.0 * 1024.0));
+            }
+        }
+        return 0;
+    }
+    if (mode == "verify") {
+        if (a.model.empty()) {
+            std::fprintf(stderr, "error: tnx verify --model FILE.tnx\n");
+            return 2;
+        }
+        const tnx::VerifyReport report = tnx::verify(a.model);
+        Json j = Json::object();
+        j["ok"] = report.ok;
+        j["checked_tensors"] = report.checked_tensors;
+        j["mismatched_tensors"] = report.mismatched_tensors;
+        j["missing_tensors"] = report.missing_tensors;
+        j["checked_bytes"] = report.checked_bytes;
+        Json problems = Json::array();
+        for (const auto& p : report.problems) problems.push_back(p);
+        j["problems"] = problems;
+        std::printf("%s\n", j.dump(2).c_str());
+        return report.ok ? 0 : 1;
+    }
+    std::fprintf(stderr, "error: unknown tnx mode '%s' (pack|inspect|verify)\n", mode.c_str());
+    return 2;
+}
+
+int cmd_run(const Args& a) {
     if (a.prompt.empty()) {
         std::fprintf(stderr, "error: --prompt is required\n");
         return 2;
@@ -1698,6 +1801,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (cmd == "info") return cmd_info();
+    if (cmd == "tnx") {
+        const std::string mode = a.positional.empty() ? std::string("inspect") : a.positional[0];
+        return cmd_tnx(a, mode);
+    }
     if (cmd == "inspect") return cmd_inspect(a);
     if (cmd == "models") return cmd_models(a);
     if (cmd == "library") return cmd_library(a);
