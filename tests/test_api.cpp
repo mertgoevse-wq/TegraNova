@@ -313,3 +313,98 @@ TEST_CASE(api_web_companion_ui_and_tools_rag_workflow_routes) {
     CHECK(fs::exists(created));
     fs::remove_file(created);
 }
+
+TEST_CASE(api_anthropic_messages_endpoint_is_compatible) {
+    const std::string model = "tn_api_anthropic.gguf";
+    CHECK(tn_test::write_tiny_llama_model(model, "llama", false, 4, 256));
+    {
+        Engine::Options opts;
+        opts.n_ctx = 64;
+        opts.n_threads = 1;
+        auto engine = Engine::load(model, opts);
+        if (!engine.ok()) {
+            tn_test::report_failure(__FILE__, __LINE__, "engine load failed: " + engine.status.message);
+            return;
+        }
+        ApiConfig cfg;
+        cfg.require_token = false;
+        ApiServer server(cfg, ApiDependencies{});
+        server.set_engine(engine->get());
+
+        const std::string body =
+            R"({"model":"claude-3-5-sonnet","max_tokens":8,"system":"You are terse.","messages":[
+                {"role":"user","content":"hi"}]})";
+        ApiExchange ex = server.handle("POST", "/v1/messages", "", {}, body, true);
+        CHECK_EQ(ex.status, 200);
+        Json j = body_json(ex);
+        if (ex.status != 200) { tn_test::report_failure(__FILE__, __LINE__, "anthropic body: " + ex.body); }
+        CHECK_EQ(j["type"].as_string(""), std::string("message"));
+        CHECK_EQ(j["role"].as_string(""), std::string("assistant"));
+        CHECK(j["content"].is_array());
+        CHECK_EQ(j["content"].size(), static_cast<size_t>(1));
+        CHECK_EQ(j["content"][0]["type"].as_string(""), std::string("text"));
+        CHECK(j["usage"]["input_tokens"].as_int(0) >= 0);
+        CHECK(j["usage"]["output_tokens"].as_int(0) >= 0);
+        CHECK(!j["stop_reason"].as_string("").empty());
+
+        // Content blocks instead of a plain string.
+        const std::string blocks =
+            R"({"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]})";
+        ApiExchange ex2 = server.handle("POST", "/v1/messages", "", {}, blocks, true);
+        CHECK_EQ(ex2.status, 200);
+
+        // Missing messages is an honest 400.
+        ApiExchange bad = server.handle("POST", "/v1/messages", "", {}, "{}", true);
+        CHECK_EQ(bad.status, 400);
+
+        // count_tokens reports the prompt size.
+        ApiExchange cnt = server.handle("POST", "/v1/messages/count_tokens", "", {}, body, true);
+        CHECK_EQ(cnt.status, 200);
+        CHECK(body_json(cnt)["input_tokens"].as_int(0) > 0);
+    }
+    fs::remove_file(model);
+}
+
+TEST_CASE(api_openai_completions_endpoint_is_compatible) {
+    const std::string model = "tn_api_completions.gguf";
+    CHECK(tn_test::write_tiny_llama_model(model, "llama", false, 4, 256));
+    {
+        Engine::Options opts;
+        opts.n_ctx = 64;
+        opts.n_threads = 1;
+        auto engine = Engine::load(model, opts);
+        if (!engine.ok()) {
+            tn_test::report_failure(__FILE__, __LINE__, "engine load failed: " + engine.status.message);
+            return;
+        }
+        ApiConfig cfg;
+        cfg.require_token = false;
+        ApiServer server(cfg, ApiDependencies{});
+        server.set_engine(engine->get());
+
+        ApiExchange ex = server.handle("POST", "/v1/completions", "", {}, R"({"prompt":"hello","max_tokens":4})", true);
+        CHECK_EQ(ex.status, 200);
+        Json j = body_json(ex);
+        CHECK_EQ(j["object"].as_string(""), std::string("text_completion"));
+        CHECK_EQ(j["choices"].size(), static_cast<size_t>(1));
+        CHECK(j["choices"][0].is_object());
+        CHECK(!j["choices"][0]["text"].as_string("").empty());
+        CHECK(j["usage"]["total_tokens"].as_int(0) > 0);
+
+        ApiExchange bad = server.handle("POST", "/v1/completions", "", {}, "{}", true);
+        CHECK_EQ(bad.status, 400);
+    }
+    fs::remove_file(model);
+}
+
+TEST_CASE(api_root_lists_the_compatible_surfaces) {
+    ApiConfig cfg;
+    cfg.require_token = false;
+    ApiServer server(cfg, ApiDependencies{});
+    ApiExchange root = get(server, "/");
+    CHECK_EQ(root.status, 200);
+    Json j = body_json(root);
+    CHECK(j["openai_compatible_endpoints"].is_array());
+    CHECK(j["anthropic_compatible_endpoints"].is_array());
+    CHECK(j["anthropic_compatible_endpoints"].size() >= 1u);
+}

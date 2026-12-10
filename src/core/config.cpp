@@ -44,6 +44,8 @@ Json Settings::to_json() const {
     j["use_builtin_keyboard"] = use_builtin_keyboard;
     j["allow_unfiltered_hub"] = allow_unfiltered_hub;
     j["autotune_summary"] = autotune_summary;
+    j["cpu_scheduling"] = cpu_scheduling;
+    j["cpu_boost"] = cpu_boost;
     j["extra"] = extra;
     return j;
 }
@@ -86,6 +88,8 @@ Settings Settings::from_json(const Json& j) {
     s.show_thinking = j["show_thinking"].as_bool(false);
     s.use_builtin_keyboard = j["use_builtin_keyboard"].as_bool(true);
     s.allow_unfiltered_hub = j["allow_unfiltered_hub"].as_bool(false);
+    s.cpu_scheduling = j["cpu_scheduling"].as_string("auto");
+    s.cpu_boost = j["cpu_boost"].as_bool(true);
     s.autotune_summary = j["autotune_summary"].as_string("");
     s.extra = j["extra"];
     return s;
@@ -130,6 +134,9 @@ Status Settings::validate() {
         compute_mode = "cpu";
     }
     if (kv_quant != "fp32" && kv_quant != "fp16" && kv_quant != "q8_0" && kv_quant != "q4_0") kv_quant = "fp32";
+    if (cpu_scheduling != "auto" && cpu_scheduling != "fast_only" && cpu_scheduling != "all_cores") {
+        cpu_scheduling = "auto";
+    }
     if (persona != "agent" && persona != "default" && persona != "coder" && persona != "planner" &&
         persona != "creative" && persona != "fast") {
         persona = "agent";

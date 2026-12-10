@@ -108,7 +108,10 @@ private:
     ApiExchange handle_delete(const std::string& body);
     ApiExchange handle_openai_models();
     ApiExchange handle_openai_chat(const std::string& body);
+    ApiExchange handle_openai_completions(const std::string& body);
     ApiExchange handle_openai_images(const std::string& body);
+    ApiExchange handle_anthropic_messages(const std::string& body);
+    ApiExchange handle_anthropic_count_tokens(const std::string& body);
     ApiExchange handle_web_ui();
     ApiExchange handle_tools_list();
     ApiExchange handle_tools_run(const std::string& body);

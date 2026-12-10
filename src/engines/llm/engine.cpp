@@ -11,6 +11,7 @@
 #include <numeric>
 #include <random>
 
+#include "tn/cpu_plan.hpp"
 #include "tn/json.hpp"
 #include "tn/log.hpp"
 #include "tn/lora.hpp"
@@ -440,6 +441,15 @@ Result<std::unique_ptr<Engine>> Engine::load(const std::string& path, const Opti
     info.stream_buffer_bytes = layer_streaming ? (max_layer_bytes + 4096) : 0;
 
     engine->pool_.set_concurrency(options.n_threads);
+    {
+        // Helper workers (tokenizer, HTTP, file encodes) run on the slow cores
+        // when the OS grants them, so they never steal cycles from the matvec
+        // kernels on the fast cores.
+        const unsigned helpers = options.n_helper_threads ? options.n_helper_threads
+                                                         : plan_helper_workers(engine->pool_.topology(), "auto");
+        engine->pool_.set_helper_workers(helpers);
+        info.warnings.push_back("cpu topology: " + describe_topology(engine->pool_.topology()));
+    }
     engine->gpu_layers_ = options.gpu_layers;
     engine->hybrid_gpu_split_ = options.hybrid_gpu_split;
     engine->ffn_sparsity_threshold_ = options.ffn_sparsity_threshold;

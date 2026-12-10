@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "tn/cpu_plan.hpp"
 #include "tn/fs.hpp"
 #include "tn/memory.hpp"
 #include "tn/safety.hpp"
@@ -62,6 +63,20 @@ DiagReport collect_diagnostics(const HardwareProfile& hw, const std::string& bui
         std::snprintf(mask, sizeof(mask), "0x%llx", static_cast<unsigned long long>(hw.cpu.allowed_core_mask));
         add("cpu_core_mask", "Allowed core mask", hw.cpu.allowed_core_mask ? mask : "unavailable",
             hw.cpu.allowed_core_mask ? "measured" : "unavailable");
+
+        // Core classes of the Tegra X1 and what this process may use.
+        CoreTopology topo;
+        topo.fast_core_count = 4;  // Cortex-A57 application cores
+        topo.slow_core_count = 4;  // Cortex-A53 system cores
+        topo.process_mask = hw.cpu.allowed_core_mask;
+        topo.mask_known = hw.cpu.allowed_core_mask != 0;
+        add("cpu_fast_cores", "Fast cores (A57) in mask", format_core_mask(topo.fast_mask()),
+            topo.mask_known ? "measured" : "unavailable");
+        add("cpu_slow_cores", "Slow cores (A53) in mask", format_core_mask(topo.slow_mask()),
+            topo.mask_known ? "measured" : "unavailable");
+        add("cpu_slow_usable", "A53 cores usable by this title", yes_no(topo.slow_cores_usable()),
+            topo.mask_known ? "measured" : "unavailable");
+        add("cpu_plan", "Core plan", describe_topology(topo), topo.mask_known ? "measured" : "assumed");
     }
     add("cpu_freq", "CPU clock", hw.cpu.frequency_hz ? human_hz(hw.cpu.frequency_hz) : "unknown",
         hw.cpu.frequency_measured ? "measured" : "unavailable");

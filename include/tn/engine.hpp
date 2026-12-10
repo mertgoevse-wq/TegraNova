@@ -136,6 +136,7 @@ class Engine {
 public:
     struct Options {
         uint32_t n_threads = 0;   // 0 = auto
+        uint32_t n_helper_threads = 0;  // 0 = auto (one per usable slow core)
         uint32_t n_ctx = 0;       // 0 = min(n_ctx_train, 2048)
         bool keep_file_open = false;
         bool verbose = false;

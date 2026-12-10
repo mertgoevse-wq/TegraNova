@@ -400,7 +400,10 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
     if (method == "DELETE" && path == "/api/delete") return handle_delete(body);
     if (method == "GET" && path == "/v1/models") return handle_openai_models();
     if (method == "POST" && path == "/v1/chat/completions") return handle_openai_chat(body);
+    if (method == "POST" && path == "/v1/completions") return handle_openai_completions(body);
     if (method == "POST" && path == "/v1/images/generations") return handle_openai_images(body);
+    if (method == "POST" && path == "/v1/messages") return handle_anthropic_messages(body);
+    if (method == "POST" && path == "/v1/messages/count_tokens") return handle_anthropic_count_tokens(body);
     if (method == "GET" && path == "/api/tools") return handle_tools_list();
     if (method == "POST" && path == "/api/tools/run") return handle_tools_run(body);
     if (method == "POST" && path == "/api/rag/reindex") return handle_rag_reindex();
@@ -430,6 +433,9 @@ ApiExchange ApiServer::route(const std::string& method, const std::string& path,
         root["openapi_schema"] = "/openapi.json";
         root["ollama_compatible_endpoints"] =
             Json::array({"/api/tags", "/api/show", "/api/generate", "/api/chat", "/api/ps", "/api/version"});
+        root["openai_compatible_endpoints"] =
+            Json::array({"/v1/models", "/v1/chat/completions", "/v1/completions", "/v1/images/generations"});
+        root["anthropic_compatible_endpoints"] = Json::array({"/v1/messages", "/v1/messages/count_tokens"});
         root["studio_endpoints"] = Json::array(
             {"/ui", "/openapi.json", "/api/tools", "/api/tools/run", "/api/rag/reindex", "/api/rag/query",
              "/api/workflows", "/api/workflows/run", "/api/plugins", "/api/plugins/install", "/api/plugins/remove",
@@ -987,6 +993,279 @@ ApiExchange ApiServer::handle_openai_images(const std::string&) {
     err["type"] = "not_implemented";
     j["error"] = err;
     ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_openai_completions(const std::string& body) {
+    // Legacy OpenAI text completion endpoint. The prompt is a plain string
+    // (or an array of strings); the answer is returned in the same shape the
+    // OpenAI clients expect.
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok()) {
+        ex.status = 400;
+        ex.body = error_body("invalid JSON body", 400).dump();
+        return ex;
+    }
+    if (!deps_.engine) {
+        ex.status = 503;
+        ex.body = error_body("no model loaded", 503).dump();
+        return ex;
+    }
+    std::string prompt;
+    if ((*parsed)["prompt"].is_string()) {
+        prompt = (*parsed)["prompt"].as_string();
+    } else if ((*parsed)["prompt"].is_array()) {
+        for (size_t i = 0; i < (*parsed)["prompt"].size(); ++i) {
+            if (i) prompt += "\n";
+            prompt += (*parsed)["prompt"][i].as_string();
+        }
+    } else {
+        ex.status = 400;
+        ex.body = error_body("prompt is required", 400).dump();
+        return ex;
+    }
+    GenerationParams params = params_from_json((*parsed)["options"], GenerationParams{});
+    if ((*parsed)["max_tokens"].is_number()) params.max_tokens = static_cast<int32_t>((*parsed)["max_tokens"].as_int(128));
+    if ((*parsed)["temperature"].is_number()) params.temperature = static_cast<float>((*parsed)["temperature"].as_double(0.7));
+    const bool stream = (*parsed)["stream"].as_bool(false);
+
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    if (!stream) {
+        std::string text;
+        auto stats = deps_.engine->generate_text(
+            prompt, params,
+            [&](int32_t, const std::string& piece) {
+                text += piece;
+                return true;
+            },
+            true);
+        if (!stats.ok()) {
+            ex.status = 500;
+            ex.body = error_body(stats.status.message, 500).dump();
+            return ex;
+        }
+        Json j = Json::object();
+        j["id"] = "cmpl-tegranova";
+        j["object"] = "text_completion";
+        j["created"] = 0;
+        j["model"] = config_.model_name;
+        Json choice = Json::object();
+        choice["index"] = 0;
+        choice["text"] = text;
+        choice["finish_reason"] = stats->context_full ? "length" : "stop";
+        j["choices"] = Json::array({choice});
+        Json usage = Json::object();
+        usage["prompt_tokens"] = stats->prompt_tokens;
+        usage["completion_tokens"] = stats->generated_tokens;
+        usage["total_tokens"] = stats->prompt_tokens + stats->generated_tokens;
+        j["usage"] = usage;
+        ex.body = j.dump();
+        return ex;
+    }
+    ex.stream = true;
+    ex.content_type = "text/event-stream";
+    auto stats = deps_.engine->generate_text(
+        prompt, params,
+        [&](int32_t, const std::string& piece) {
+            Json j = Json::object();
+            j["id"] = "cmpl-tegranova";
+            j["object"] = "text_completion";
+            j["created"] = 0;
+            j["model"] = config_.model_name;
+            Json choice = Json::object();
+            choice["index"] = 0;
+            choice["text"] = piece;
+            choice["finish_reason"] = nullptr;
+            j["choices"] = Json::array({choice});
+            ex.chunks.push_back("data: " + j.dump(-1) + "\n\n");
+            return true;
+        },
+        true);
+    Json done = Json::object();
+    Json choice = Json::object();
+    choice["index"] = 0;
+    choice["text"] = "";
+    choice["finish_reason"] = stats.ok() && stats->context_full ? "length" : "stop";
+    done["choices"] = Json::array({choice});
+    ex.chunks.push_back("data: " + done.dump(-1) + "\n\n");
+    ex.chunks.push_back("data: [DONE]\n\n");
+    return ex;
+}
+
+namespace {
+
+// Anthropic sends the system prompt as a top-level field, the turns as an
+// array of {role, content} blocks. The content may be a plain string or an
+// array of blocks with a "text" field.
+std::vector<ChatMessage> anthropic_messages_from_json(const Json& parsed) {
+    std::vector<ChatMessage> messages;
+    if (parsed["system"].is_string()) {
+        messages.push_back(ChatMessage{"system", parsed["system"].as_string()});
+    } else if (parsed["system"].is_array()) {
+        std::string sys;
+        for (size_t i = 0; i < parsed["system"].size(); ++i) {
+            if (parsed["system"][i].is_string()) {
+                sys += parsed["system"][i].as_string();
+            } else if (parsed["system"][i]["text"].is_string()) {
+                sys += parsed["system"][i]["text"].as_string();
+            }
+        }
+        if (!sys.empty()) messages.push_back(ChatMessage{"system", sys});
+    }
+    const Json& arr = parsed["messages"];
+    for (size_t i = 0; i < arr.size(); ++i) {
+        ChatMessage m;
+        m.role = arr[i]["role"].as_string("user");
+        if (arr[i]["content"].is_string()) {
+            m.content = arr[i]["content"].as_string();
+        } else if (arr[i]["content"].is_array()) {
+            for (size_t b = 0; b < arr[i]["content"].size(); ++b) {
+                const Json& block = arr[i]["content"][b];
+                if (block["type"].as_string("text") == "text" && block["text"].is_string()) {
+                    if (!m.content.empty()) m.content += "\n";
+                    m.content += block["text"].as_string();
+                }
+            }
+        }
+        messages.push_back(m);
+    }
+    return messages;
+}
+
+}  // namespace
+
+ApiExchange ApiServer::handle_anthropic_count_tokens(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok() || !(*parsed)["messages"].is_array()) {
+        ex.status = 400;
+        ex.body = error_body("messages[] is required", 400).dump();
+        return ex;
+    }
+    if (!deps_.engine) {
+        ex.status = 503;
+        ex.body = error_body("no model loaded", 503).dump();
+        return ex;
+    }
+    const auto messages = anthropic_messages_from_json(*parsed);
+    const std::string prompt = deps_.engine->chat_template().format(messages);
+    const uint32_t tokens = static_cast<uint32_t>(deps_.engine->tokenizer().encode(prompt).size());
+    Json j = Json::object();
+    j["input_tokens"] = tokens;
+    ex.body = j.dump();
+    return ex;
+}
+
+ApiExchange ApiServer::handle_anthropic_messages(const std::string& body) {
+    ApiExchange ex;
+    auto parsed = Json::parse(body);
+    if (!parsed.ok() || !(*parsed)["messages"].is_array()) {
+        ex.status = 400;
+        ex.body = error_body("messages[] is required", 400).dump();
+        return ex;
+    }
+    if (!deps_.engine) {
+        ex.status = 503;
+        ex.body = error_body("no model loaded", 503).dump();
+        return ex;
+    }
+    const auto messages = anthropic_messages_from_json(*parsed);
+    if (messages.empty()) {
+        ex.status = 400;
+        ex.body = error_body("messages[] must not be empty", 400).dump();
+        return ex;
+    }
+    const std::string prompt = deps_.engine->chat_template().format(messages);
+    GenerationParams params = params_from_json((*parsed)["options"], GenerationParams{});
+    if ((*parsed)["max_tokens"].is_number()) params.max_tokens = static_cast<int32_t>((*parsed)["max_tokens"].as_int(256));
+    if ((*parsed)["temperature"].is_number()) params.temperature = static_cast<float>((*parsed)["temperature"].as_double(0.7));
+    if ((*parsed)["top_p"].is_number()) params.top_p = static_cast<float>((*parsed)["top_p"].as_double(0.95));
+    const bool stream = (*parsed)["stream"].as_bool(false);
+    const std::string model = (*parsed)["model"].is_string() ? (*parsed)["model"].as_string() : config_.model_name;
+
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    if (!stream) {
+        std::string text;
+        auto stats = deps_.engine->generate_text(
+            prompt, params,
+            [&](int32_t, const std::string& piece) {
+                text += piece;
+                return true;
+            },
+            true);
+        if (!stats.ok()) {
+            ex.status = 500;
+            ex.body = error_body(stats.status.message, 500).dump();
+            return ex;
+        }
+        Json j = Json::object();
+        j["id"] = "msg_tegranova";
+        j["type"] = "message";
+        j["role"] = "assistant";
+        j["model"] = model;
+        Json block = Json::object();
+        block["type"] = "text";
+        block["text"] = text;
+        j["content"] = Json::array({block});
+        j["stop_reason"] = stats->context_full ? "max_tokens" : "end_turn";
+        j["stop_sequence"] = nullptr;
+        Json usage = Json::object();
+        usage["input_tokens"] = stats->prompt_tokens;
+        usage["output_tokens"] = stats->generated_tokens;
+        j["usage"] = usage;
+        ex.body = j.dump();
+        return ex;
+    }
+    ex.stream = true;
+    ex.content_type = "text/event-stream";
+    auto stats = deps_.engine->generate_text(
+        prompt, params,
+        [&](int32_t, const std::string& piece) {
+            Json start = Json::object();
+            start["type"] = "message_start";
+            Json message = Json::object();
+            message["id"] = "msg_tegranova";
+            message["type"] = "message";
+            message["role"] = "assistant";
+            message["model"] = model;
+            Json content = Json::array();
+            Json block = Json::object();
+            block["type"] = "text";
+            block["text"] = "";
+            content.push_back(block);
+            message["content"] = content;
+            Json usage = Json::object();
+            usage["input_tokens"] = 0;
+            usage["output_tokens"] = 0;
+            message["usage"] = usage;
+            start["message"] = message;
+            ex.chunks.push_back("event: message_start\ndata: " + start.dump(-1) + "\n\n");
+
+            Json delta = Json::object();
+            delta["type"] = "content_block_delta";
+            Json d = Json::object();
+            d["type"] = "text_delta";
+            d["text"] = piece;
+            delta["delta"] = d;
+            ex.chunks.push_back("event: content_block_delta\ndata: " + delta.dump(-1) + "\n\n");
+            return true;
+        },
+        true);
+    Json stop = Json::object();
+    stop["type"] = "message_delta";
+    Json delta = Json::object();
+    delta["stop_reason"] = stats.ok() && stats->context_full ? "max_tokens" : "end_turn";
+    delta["stop_sequence"] = nullptr;
+    stop["delta"] = delta;
+    Json usage = Json::object();
+    usage["output_tokens"] = stats.ok() ? stats->generated_tokens : 0;
+    stop["usage"] = usage;
+    ex.chunks.push_back("event: message_delta\ndata: " + stop.dump(-1) + "\n\n");
+
+    Json end = Json::object();
+    end["type"] = "message_stop";
+    ex.chunks.push_back("event: message_stop\ndata: " + end.dump(-1) + "\n\n");
     return ex;
 }
 

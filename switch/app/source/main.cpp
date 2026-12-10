@@ -24,6 +24,7 @@
 #include "tn/cloud_chat.hpp"
 #include "tn/compat.hpp"
 #include "tn/config.hpp"
+#include "tn/cpu_plan.hpp"
 #include "tn/dev_agent.hpp"
 #include "tn/diag.hpp"
 #include "tn/engine.hpp"
@@ -47,6 +48,7 @@
 #include "tn/smoke_test.hpp"
 #include "tn/studio_image.hpp"
 #include "tn/tools.hpp"
+#include "tn/thread_pool.hpp"
 #include "tn/ui.hpp"
 #include "tn/workflows.hpp"
 #include "tn/version.hpp"
@@ -723,6 +725,7 @@ void select_lora(const HardwareProfile& hw, const Paths& paths, const Settings& 
     Engine::Options opts;
     opts.n_ctx = g_engine->n_ctx();
     opts.n_threads = settings.threads;
+    opts.n_helper_threads = plan_helper_workers(ThreadPool::detect_topology(), settings.cpu_scheduling);
     opts.kv_quant = parse_kv_quant(settings.kv_quant);
     if (parse_compute_mode(settings.compute_mode) == ComputeMode::HybridStreaming) {
         opts.allow_layer_streaming = true;
@@ -790,6 +793,7 @@ tn::Result<std::unique_ptr<Engine>> load_selected(const HardwareProfile& hw, con
     Engine::Options opts;
     opts.n_ctx = settings.context;
     opts.n_threads = settings.threads;  // 0 uses every core allowed by Horizon
+    opts.n_helper_threads = plan_helper_workers(ThreadPool::detect_topology(), settings.cpu_scheduling);
     opts.kv_quant = parse_kv_quant(settings.kv_quant);
     opts.hybrid_gpu_split = 1.0f;
 
@@ -1841,6 +1845,15 @@ int main(int argc, char** argv) {
     Settings settings;
     load_settings(&settings, paths);
     settings.validate();
+    // Horizon's boost clock raises the CPU frequency but throttles the GPU.
+    // Only ask for it when the GPU is not carrying compute work.
+    {
+        const bool gpu_compute = settings.compute_mode == "gpu_exp" || settings.compute_mode == "hybrid_exp" ||
+                                 settings.compute_mode == "hybrid_stream";
+        const bool boosted = horizon_set_cpu_boost(settings.cpu_boost && !gpu_compute);
+        TN_INFO("app", "cpu scheduling '%s', boost %s", settings.cpu_scheduling.c_str(),
+                boosted ? "on" : "unavailable");
+    }
     if (g_safe_mode) {
         settings.theme = "midnight";
         settings.last_model.clear();

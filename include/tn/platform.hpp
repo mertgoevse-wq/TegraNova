@@ -127,6 +127,11 @@ public:
 std::unique_ptr<Platform> create_platform();
 #ifdef __SWITCH__
 uint64_t horizon_allowed_core_mask();
+// Asks Horizon for the boost clock (ApmCpuBoostMode_FastLoad). Returns false
+// when the applet service refuses the request.
+bool horizon_set_cpu_boost(bool enabled);
+// Reads back the affinity mask the kernel granted to a thread.
+uint64_t horizon_thread_affinity(uint32_t thread_handle);
 #endif
 
 // Estimates usable model memory: heap granted minus runtime reserve.

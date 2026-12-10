@@ -81,9 +81,9 @@ inline std::vector<std::string> tm_byte_level_tokens() {
 // q8 stores every 2-D tensor as Q8_0; 1-D norms stay F32 because the engine
 // reads them as plain floats. Row widths must be a multiple of 32.
 inline bool write_tiny_model(const std::string& path, const std::string& arch, bool qk_norm, uint32_t head_dim,
-                             uint32_t n_embd, uint32_t n_ff, uint32_t n_head, bool q8) {
+                             uint32_t n_embd, uint32_t n_ff, uint32_t n_head, bool q8, uint32_t ctx = 32) {
     constexpr uint32_t kVocab = 256;
-    constexpr uint32_t kCtx = 32;
+    const uint32_t kCtx = ctx;
     const uint32_t kEmbd = n_embd;
     const uint32_t kHead = n_head;
     const uint32_t attention_width = kHead * head_dim;
@@ -214,8 +214,8 @@ inline bool write_tiny_model(const std::string& path, const std::string& arch, b
 }
 
 inline bool write_tiny_llama_model(const std::string& path, const std::string& arch = "llama",
-                                   bool qk_norm = false, uint32_t head_dim = 4) {
-    return write_tiny_model(path, arch, qk_norm, head_dim, 8, 16, 2, false);
+                                   bool qk_norm = false, uint32_t head_dim = 4, uint32_t ctx = 32) {
+    return write_tiny_model(path, arch, qk_norm, head_dim, 8, 16, 2, false, ctx);
 }
 
 }  // namespace tn_test

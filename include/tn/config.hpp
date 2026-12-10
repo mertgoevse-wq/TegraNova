@@ -54,6 +54,13 @@ struct Settings {
     bool allow_unfiltered_hub = false;
     std::string autotune_summary;
 
+    // CPU placement policy: "auto" (fast cores + helpers on the slow cores
+    // when the OS allows), "fast_only" (A57 only) or "all_cores" (fast cores
+    // for compute, slow cores for helpers, and the caller's core shared).
+    std::string cpu_scheduling = "auto";
+    // Ask Horizon for the CPU boost clock while the app runs.
+    bool cpu_boost = true;
+
     Json extra = Json::object();
 
     Json to_json() const;

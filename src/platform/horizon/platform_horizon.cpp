@@ -198,7 +198,33 @@ private:
 uint64_t horizon_allowed_core_mask() {
     u64 mask = 0;
     if (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) return 0;
-    return mask & 0xFu;
+    // The mask lists every core ID the kernel allows for this process.
+    // On the Switch that is the four Cortex-A57 application cores (bits 0-3).
+    // Bits 4-7 would be the Cortex-A53 system cores; retail Horizon usually
+    // does not grant them to a title, so the mask is returned unmodified and
+    // the caller decides what to do with it.
+    return mask;
+}
+
+bool horizon_set_cpu_boost(bool enabled) {
+    // ApmCpuBoostMode_FastLoad raises the CPU clock but throttles the GPU to
+    // its minimum. That is the right trade-off for the CPU backend and the
+    // wrong one for the experimental GPU backend, so the caller decides.
+    const ApmCpuBoostMode mode = enabled ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal;
+    const ::Result rc = appletSetCpuBoostMode(mode);
+    if (R_FAILED(rc)) {
+        TN_WARN("platform", "appletSetCpuBoostMode(%d) failed: 0x%x", static_cast<int>(mode), rc);
+        return false;
+    }
+    TN_INFO("platform", "CPU boost mode set to %s", enabled ? "fast-load" : "normal");
+    return true;
+}
+
+uint64_t horizon_thread_affinity(uint32_t thread_handle) {
+    s32 preferred = 0;
+    u64 mask = 0;
+    if (R_FAILED(svcGetThreadCoreMask(&preferred, &mask, reinterpret_cast<Handle>(thread_handle)))) return 0;
+    return mask;
 }
 
 std::unique_ptr<Platform> create_platform() { return std::make_unique<HorizonPlatform>(); }

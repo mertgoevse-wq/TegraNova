@@ -1,4 +1,5 @@
 // Thread pool and shared benchmark record writer.
+//
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tn/thread_pool.hpp"
 
@@ -22,25 +23,54 @@ struct ThreadPool::Worker {
     Thread thread{};
     ThreadPool* pool;
     unsigned index;
+    bool helper;
 
     static void entry(void* arg) {
         auto& worker = *static_cast<Worker*>(arg);
-        worker.pool->worker_loop(worker.index);
+        if (worker.helper)
+            worker.pool->helper_loop(worker.index);
+        else
+            worker.pool->worker_loop(worker.index);
     }
 };
 #endif
 
-unsigned ThreadPool::detect_cores() {
+CoreTopology ThreadPool::detect_topology() {
+    CoreTopology topo;
 #ifdef __SWITCH__
+    topo.fast_core_count = 4;   // Cortex-A57 application cores
+    topo.slow_core_count = 4;   // Cortex-A53 system cores
     const auto mask = horizon_allowed_core_mask();
-    return mask ? static_cast<unsigned>(__builtin_popcountll(mask)) : 1;
+    topo.process_mask = mask;
+    topo.mask_known = mask != 0;
+    // In applet mode the applet host shares the A57s with the title, so one
+    // core stays free for Horizon. In application mode (title override) the
+    // OS runs on the A53s and all four A57s belong to the title.
+    const AppletType applet = appletGetAppletType();
+    if (applet != AppletType_Application && applet != AppletType_SystemApplication) {
+        topo.fast_core_count = 3;
+    }
 #else
-    const auto count = std::thread::hardware_concurrency();
-    return std::clamp(count, 1u, 16u);
+    unsigned hc = std::thread::hardware_concurrency();
+    if (hc == 0) hc = 1;
+    topo.fast_core_count = hc;
+    topo.slow_core_count = 0;
+    topo.process_mask = 0;
+    topo.mask_known = false;
 #endif
+    return topo;
 }
 
-ThreadPool::ThreadPool(unsigned threads) { set_concurrency(threads); }
+unsigned ThreadPool::detect_cores() {
+    const CoreTopology topo = detect_topology();
+    const uint32_t usable = topo.usable_count();
+    return usable ? usable : 1u;
+}
+
+ThreadPool::ThreadPool(unsigned threads) {
+    topology_ = detect_topology();
+    set_concurrency(threads);
+}
 ThreadPool::~ThreadPool() { stop_workers(); }
 
 void ThreadPool::stop_workers() {
@@ -49,7 +79,8 @@ void ThreadPool::stop_workers() {
         stop_ = true;
     }
     start_cv_.notify_all();
-    for (auto& worker : workers_) {
+    done_cv_.notify_all();
+    for (auto& worker : compute_workers_) {
 #ifdef __SWITCH__
         threadWaitForExit(&worker->thread);
         threadClose(&worker->thread);
@@ -57,7 +88,16 @@ void ThreadPool::stop_workers() {
         worker.join();
 #endif
     }
-    workers_.clear();
+    for (auto& worker : helper_workers_) {
+#ifdef __SWITCH__
+        threadWaitForExit(&worker->thread);
+        threadClose(&worker->thread);
+#else
+        worker.join();
+#endif
+    }
+    compute_workers_.clear();
+    helper_workers_.clear();
 }
 
 void ThreadPool::set_concurrency(unsigned threads) {
@@ -68,33 +108,81 @@ void ThreadPool::set_concurrency(unsigned threads) {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_ = false;
     }
+
+    const unsigned compute_workers = plan_compute_workers(threads);
+    const unsigned helper_workers = helper_workers_requested_;
+
+    // The plan decides which core each worker gets. It is a pure function, so
+    // the same policy is unit tested on the host.
+    const CoreTopology topo = topology_;
 #ifdef __SWITCH__
-    // The calling thread participates. Start one worker per other allowed core.
-    // Core 3 is Horizon's system/applet core: workers stay on 0..2 so an
-    // applet-mode launch cannot starve the OS. Pool workers only run matvec
-    // row ranges; the 256 KiB stack is headroom for LTO-inlined kernels.
-    const auto mask = horizon_allowed_core_mask();
     const auto caller_core = svcGetCurrentProcessorNumber();
-    for (unsigned core = 0; core <= kMaxPinnedCore && concurrency() < threads; ++core) {
-        if (core == caller_core || (mask & (1ull << core)) == 0) continue;
+#else
+    const unsigned caller_core = 0xFFFFFFFFu;
+#endif
+    const auto plan = plan_core_assignments(topo, compute_workers, helper_workers, caller_core);
+
+    unsigned compute_index = 0;
+    unsigned helper_index = 0;
+    for (const auto& assignment : plan) {
+#ifdef __SWITCH__
         auto worker = std::make_unique<Worker>();
         worker->pool = this;
-        worker->index = static_cast<unsigned>(workers_.size());
-        if (R_FAILED(threadCreate(&worker->thread, Worker::entry, worker.get(), nullptr, kWorkerStackBytes, 0x2C,
-                                  static_cast<int>(core))))
+        worker->helper = assignment.role == CoreRole::Helper;
+        worker->index = worker->helper ? helper_index : compute_index;
+        const int priority = assignment.priority;
+        if (R_FAILED(threadCreate(&worker->thread, Worker::entry, worker.get(), nullptr, kWorkerStackBytes, priority,
+                                  static_cast<int>(assignment.core))))
             continue;
-        // threadCreate already records the preferred core; the explicit mask
-        // keeps the worker on that single core if the scheduler migrates it.
-        svcSetThreadCoreMask(worker->thread.handle, core, 1ull << core);
+        // threadCreate records the preferred core; the explicit mask keeps the
+        // worker on that core if the scheduler migrates it. The kernel clamps
+        // the mask to the process core mask, so an out-of-range request is
+        // harmless - it simply keeps the default affinity.
+        svcSetThreadCoreMask(worker->thread.handle, static_cast<int>(assignment.core),
+                              static_cast<u32>(assignment.affinity));
+        svcSetThreadPriority(worker->thread.handle, static_cast<u32>(priority));
         if (R_FAILED(threadStart(&worker->thread))) {
             threadClose(&worker->thread);
             continue;
         }
-        workers_.push_back(std::move(worker));
-    }
+        if (worker->helper) {
+            helper_workers_.push_back(std::move(worker));
+            ++helper_index;
+        } else {
+            compute_workers_.push_back(std::move(worker));
+            ++compute_index;
+        }
 #else
-    for (unsigned i = 0; i + 1 < threads; ++i) workers_.emplace_back([this, i] { worker_loop(i); });
+        if (assignment.role == CoreRole::Helper) {
+            helper_workers_.emplace_back([this, helper_index] { helper_loop(helper_index); });
+            ++helper_index;
+        } else {
+            compute_workers_.emplace_back([this, compute_index] { worker_loop(compute_index); });
+            ++compute_index;
+        }
 #endif
+    }
+}
+
+void ThreadPool::set_helper_workers(unsigned count) {
+    helper_workers_requested_ = std::clamp(count, 0u, 8u);
+    set_concurrency(concurrency());
+}
+
+bool ThreadPool::submit_background(std::function<void()> job) {
+    if (!job) return false;
+    if (helper_workers_.empty()) return false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        jobs_.push_back(std::move(job));
+    }
+    start_cv_.notify_all();
+    return true;
+}
+
+void ThreadPool::wait_background() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    done_cv_.wait(lock, [&] { return jobs_.empty() && jobs_running_ == 0; });
 }
 
 void ThreadPool::run_range(int64_t begin, int64_t end, const std::function<void(int64_t, int64_t)>& fn) {
@@ -125,9 +213,30 @@ void ThreadPool::worker_loop(unsigned index) {
     }
 }
 
+void ThreadPool::helper_loop(unsigned /*index*/) {
+    while (true) {
+        std::function<void()> job;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            start_cv_.wait(lock, [&] { return stop_ || !jobs_.empty(); });
+            if (stop_ && jobs_.empty()) return;
+            if (jobs_.empty()) continue;
+            job = jobs_.front();
+            jobs_.erase(jobs_.begin());
+            ++jobs_running_;
+        }
+        if (job) job();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            --jobs_running_;
+        }
+        done_cv_.notify_all();
+    }
+}
+
 void ThreadPool::parallel_for(int64_t count, const std::function<void(int64_t, int64_t)>& fn) {
     if (count <= 0) return;
-    const int64_t parts = static_cast<int64_t>(workers_.size()) + 1;
+    const int64_t parts = static_cast<int64_t>(compute_workers_.size()) + 1;
     if (parts <= 1 || count < parts * 4) {
         fn(0, count);
         return;
@@ -138,7 +247,7 @@ void ThreadPool::parallel_for(int64_t count, const std::function<void(int64_t, i
         fn_ = &fn;
         count_ = count;
         chunk_ = chunk;
-        pending_ = static_cast<int>(workers_.size());
+        pending_ = static_cast<int>(compute_workers_.size());
         ++epoch_;
     }
     start_cv_.notify_all();

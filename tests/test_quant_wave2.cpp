@@ -435,9 +435,9 @@ TEST_CASE(quant_q6_K_dequant_and_matvec_match_reference) {
 
 TEST_CASE(thread_pool_horizon_stack_and_core_policy) {
     // The audit requirement is a 256 KiB stack for recursive parsers and HTTP
-    // workers, and workers pinned to cores 0..2 so core 3 stays for Horizon.
+    // workers. The core placement moved to tn/cpu_plan.hpp: compute workers
+    // take the fast cores the OS allows, helper workers take the slow ones.
     CHECK_EQ(ThreadPool::kWorkerStackBytes, 256u * 1024u);
-    CHECK_EQ(ThreadPool::kMaxPinnedCore, 2u);
     ThreadPool pool(3);
     CHECK(pool.concurrency() <= 3u);
     std::vector<int> hits(64, 0);
